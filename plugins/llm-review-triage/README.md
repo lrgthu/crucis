@@ -1,4 +1,4 @@
-# LLM Review Triage & Soul Guard (`v1.0.0`)
+# LLM Review Triage & Soul Guard (`v1.1.1`)
 
 Standalone, **strictly on-demand** plugin (`0` bytes of Always-On `rules/AGENTS.md` overhead; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
 

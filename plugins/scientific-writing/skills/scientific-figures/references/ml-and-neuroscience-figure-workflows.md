@@ -42,14 +42,14 @@ uv run "$ATLAS_CLI" fig1 \
 # (Add --neuro for Neuroscience / Brain / fMRI / EEG / Spiking papers)
 uv run "$ATLAS_CLI" fig1 --neuro --role prior-vs-ours,analysis-finding --tier oral,spotlight --limit 8
 
-# 1B. Fetch top 2-3 CC-licensed reference thumbnails to /tmp and inspect via read_file
+# 1B. Fetch top 2-3 CC-licensed reference thumbnails to local cache (or --out-dir ./figures/refs) and inspect via read_file
 uv run "$ATLAS_CLI" fig1 --fetch iclr26-1449,icml26-0825 --thumb
 
 # 1C. Pull parametric compiling TikZ templates (ML/Systems) or vector SVG Bioicons (Neuro/Bio)
-uv run "$ATLAS_CLI" tikz --q "attention transformer" --limit 6
-uv run "$ATLAS_CLI" tikz --pull flash-attention --out-dir /tmp/tikz_ref
+uv run "$ATLAS_CLI" tikz --query "attention transformer" --limit 6
+uv run "$ATLAS_CLI" tikz --pull flash-attention --out-dir ./figures/tikz_ref
 
-uv run "$ATLAS_CLI" bioicons --q "macaque mouse neuron" --free-only --limit 8
+uv run "$ATLAS_CLI" bioicons --query "macaque mouse neuron" --free-only --limit 8
 uv run "$ATLAS_CLI" bioicons --pull Macaque,Pyramidal_Neuron --out-dir ./figures/icons
 ```
 

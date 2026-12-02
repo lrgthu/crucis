@@ -27,8 +27,8 @@ Load the reference module(s) matching your current ideation step, and validate c
 2. **[Strong Inference & Anti-LLM-Slop Audit](./references/strong-inference-and-anti-slop-audit.md)** — **Read when generating or critiquing candidate mechanisms**: Platt's competing-hypothesis trees ($H_1, H_2, H_0$), Si et al.'s **7 Empirical AI-Ideation Failure Modes (F1–F7)**, and Lipton & Steinhardt's **4 Scholarship Traps (T1–T4)** (Explanation vs. Speculation, Bundle-of-Tricks soup, Spurious Mathiness, Anthropomorphic/Suitcase words).
 3. **[Crucial Experiment Spec, Compute-Matched Baselines & Reviewer Murder Board](./references/crucial-experiment-and-murder-board.md)** — **Read when finalizing proposals or transitioning to code**: Designing `<4 hr` *Experimentum Crucis* kill tests, Melis-style compute/tuning-matched simple baselines, Pairwise Reviewer Pre-Mortem ("Murder Board"), and Uri Alon's **Cloud Pivot Plan ($A \to \text{Cloud} \to C$)**.
 4. **Bundled CLI Validator & Pareto Ranker (`<SKILL_DIR>/scripts/lint_research_ideas.py`)**:
-   - `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" --init-template /tmp/ideas_spec.json` — Writes a starter candidate-portfolio JSON template.
-   - `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" /tmp/ideas_spec.json --markdown-out ./ideation_murder_board.md --strict` — Validates completeness, flags anthropomorphic/suitcase buzzwords and semantic duplicates, computes the non-dominated **Alon Pareto Frontier**, and renders a structured **Murder-Board Decision Brief**.
+   - `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" --init-template ./ideation/ideas_spec.json` — Writes a starter candidate-portfolio JSON template (use `<Artifact Directory Path>/scratch/` when no workspace is open).
+   - `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --markdown-out ./ideation/ideation_murder_board.md --strict` — Validates completeness, flags anthropomorphic/suitcase buzzwords and semantic duplicates, computes the non-dominated **Alon Pareto Frontier**, and renders a structured **Murder-Board Decision Brief**.
 
 ---
 

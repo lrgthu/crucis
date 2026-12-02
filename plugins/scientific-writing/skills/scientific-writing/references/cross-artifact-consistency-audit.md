@@ -94,7 +94,7 @@ Before declaring any manuscript, revision, or rebuttal complete (and during **An
    - [ ] Zero `CROSS_TABLE_VALUE_CONFLICT` warnings in `lint_manuscript_visuals.py`: every shared `(Dataset, Region/Subset, Baseline, Metric)` cell matches across all tables sharing a protocol.
    - [ ] Any table using a modified feature rank, subset mask, split, or aggregation formula carries an explicit **`Protocol ID` badge (`P2`)** in its caption and headers, with pairing boundaries stated explicitly.
 3. **Matrix 3 — `Rendered Figures ⇄ Tables (Visual Value & Rank Lock)`**:
-   - [ ] Call `read_file` on every rendered `.png`/`.pdf` figure (main + supplement!) and cross-check bar heights, dot coordinates, reference lines, and legend labels against the corresponding table cells.
+   - [ ] Call `read_file` on every rendered `.png` figure preview (main + supplement!) and cross-check bar heights, dot coordinates, reference lines, and legend labels against the corresponding table cells.
    - [ ] Verify that every subgroup/baseline discussed in the text or companion table is actually plotted in the figure panel (no missing strata!).
 4. **Matrix 4 — `Captions & Prose Claims ⇄ Stratified Subgroups (Zero Sign Inversion)`**:
    - [ ] Check every directional claim (`"A outperforms B on X"`, `"universal gain across cohorts"`, `"monotonic improvement"`): verify that **every** named subgroup `X` actually satisfies `A > B` in the corresponding table/panel!

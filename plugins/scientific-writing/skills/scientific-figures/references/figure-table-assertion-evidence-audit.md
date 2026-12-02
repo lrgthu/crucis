@@ -36,7 +36,7 @@ Before inspecting individual tick marks or colors, audit the **collective set of
 
 ## 3. Level 2 Audit: The 5-Gate Visual-by-Visual Inspection Protocol
 
-Inspect **every Figure, every Sub-Panel (`a, b, c...`), and every Table** individually against Gates 1–5 (calling `read_file` on rendered `.png`/`.pdf` images whenever available):
+Inspect **every Figure, every Sub-Panel (`a, b, c...`), and every Table** individually against Gates 1–5 (calling `read_file` on rendered `.png` figure images—or cropped figure PNGs extracted by `paper-processing` on manuscript PDFs—whenever available):
 
 ### Gate 1: Existence & Medium Necessity (`有没有必要存在？删掉故事会不会断？`)
 - **The Deletion Counterfactual Test (Schimel; Cargill & O'Connor)**:

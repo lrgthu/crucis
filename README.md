@@ -175,12 +175,12 @@ GRAPH_CLI="plugins/research-literature/skills/scholarly-graph-audit/scripts"
 uv run "$GRAPH_CLI/scholarly_graph.py" lineage \
   --seeds "arXiv:2305.18290" "arXiv:2203.02155" \
   --max-per-group 12 \
-  --output /tmp/dpo_lineage.json
+  --output ./literature/dpo_lineage.json
 
-uv run "$GRAPH_CLI/render_citation_map.py" /tmp/dpo_lineage.json \
+uv run "$GRAPH_CLI/render_citation_map.py" ./literature/dpo_lineage.json \
   --mode standalone \
   --title "RLHF & DPO Citation Lineage" \
-  --output /tmp/dpo_citation_map.html
+  --output ./literature/dpo_citation_map.html
 ```
 
 ### 2. Audit In-Text Citation Stance, LaTeX `\cite{}` Sentences & Retractions (Scite Pattern)
@@ -188,13 +188,13 @@ uv run "$GRAPH_CLI/render_citation_map.py" /tmp/dpo_lineage.json \
 # Corpus-wide citation context + Crossref Retraction Watch audit
 uv run "$GRAPH_CLI/scholarly_graph.py" citation-audit "arXiv:2305.18290" \
   --max-citing 50 \
-  --output /tmp/dpo_audit.json
+  --output ./literature/dpo_audit.json
 
 # Extract verbatim \cite{} sentences + resolved bibliography keys directly from any arXiv .tar.gz source
 uv run "$GRAPH_CLI/scholarly_graph.py" tex-context \
   --arxiv "2305.18290" \
   --query "ouyang" \
-  --output /tmp/dpo_tex_cites.json
+  --output ./literature/dpo_tex_cites.json
 ```
 
 ### 3. Verify `.bib` Files, Lint `.tex` Citations, Catch Hallucinations & Upgrade Stale Preprints
@@ -203,7 +203,7 @@ uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
   --bib references.bib \
   --tex-dir ./manuscript \
   --output-bib references_verified.bib \
-  --report /tmp/bib_audit_report.json
+  --report ./literature/bib_audit_report.json
 ```
 - Flags fabricated/unresolvable entries as `UNVERIFIED_HALLUCINATION_RISK` and author collisions as `METADATA_AUTHOR_MISMATCH`.
 - Flags retracted/withdrawn works via OpenAlex `is_retracted`, Crossref Retraction Watch, and OpenReview (`RETRACTED_OR_WITHDRAWN`).
@@ -215,7 +215,7 @@ uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
 WF_CLI="plugins/research-literature/skills/literature-evidence-workflow/scripts"
 
 uv run "$WF_CLI/unpack_paper_corpus.py" \
-  --from-json /tmp/dpo_lineage.json \
+  --from-json ./literature/dpo_lineage.json \
   --max-papers 15 \
   --out-dir ./literature/corpus
 
@@ -240,11 +240,11 @@ uv run "$SCICOMP_CLI/audit_scientific_python.py" --strict ./my-experiment
 IDEATION_CLI="plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
 
 # Generate a structured candidate-portfolio JSON template
-uv run "$IDEATION_CLI" --init-template /tmp/candidate_ideas.json
+uv run "$IDEATION_CLI" --init-template ./ideation/candidate_ideas.json
 
 # Validate competing hypotheses, anti-slop terminology, & kill conditions, and render an Alon Pareto Murder-Board brief
-uv run "$IDEATION_CLI" /tmp/candidate_ideas.json \
-  --markdown-out ./ideation_murder_board.md \
+uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json \
+  --markdown-out ./ideation/ideation_murder_board.md \
   --strict
 ```
 
@@ -253,8 +253,8 @@ uv run "$IDEATION_CLI" /tmp/candidate_ideas.json \
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
 
 # Scaffold & summarize an Area-Chair review triage ledger (separating 20% high-ROI substance from overthinking noise)
-uv run "$TRIAGE_CLI" init-ledger /tmp/triage_ledger.json
-uv run "$TRIAGE_CLI" summarize-ledger /tmp/triage_ledger.json --markdown-out ./review_triage_brief.md --strict
+uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
+uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
 
 # Audit a manuscript diff before/after review edits to block stacked hedge chains & apologetic scar tissue
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict

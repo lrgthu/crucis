@@ -116,25 +116,25 @@ WF_CLI="plugins/research-literature/skills/literature-evidence-workflow/scripts"
 uv run "$GRAPH_CLI/scholarly_graph.py" lineage \
   --seeds "arXiv:2305.18290" "arXiv:2203.02155" \
   --max-per-group 12 \
-  --output /tmp/dpo_lineage.json
+  --output ./literature/dpo_lineage.json
 
-uv run "$GRAPH_CLI/render_citation_map.py" /tmp/dpo_lineage.json \
+uv run "$GRAPH_CLI/render_citation_map.py" ./literature/dpo_lineage.json \
   --mode standalone \
-  --output /tmp/dpo_citation_map.html
+  --output ./literature/dpo_citation_map.html
 
 # 2. 审计论文被后续文献如何引用（含自动 arXiv .tex 源码 \cite{} 回退）及撤稿检查
 uv run "$GRAPH_CLI/scholarly_graph.py" citation-audit "arXiv:2305.18290" \
-  --output /tmp/dpo_audit.json
+  --output ./literature/dpo_audit.json
 
 # 3. 核验 references.bib 与 LaTeX 稿件：拦截幻觉/错配、检查撤稿、扫除 [?] 漏引、升级 arXiv/OpenReview 正式版
 uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
   --bib references.bib \
   --tex-dir ./manuscript \
   --output-bib references_verified.bib \
-  --report /tmp/bib_report.json
+  --report ./literature/bib_report.json
 
 # 4. 批量解包候选论文 arXiv LaTeX 源码并编译出版级 Booktabs 对比表
-uv run "$WF_CLI/unpack_paper_corpus.py" --from-json /tmp/dpo_lineage.json --out-dir ./literature/corpus
+uv run "$WF_CLI/unpack_paper_corpus.py" --from-json ./literature/dpo_lineage.json --out-dir ./literature/corpus
 uv run "$WF_CLI/compile_evidence_matrix.py" ./literature/extractions.json --out-dir ./literature/matrix
 
 # 5. 一键初始化可复现科研 Python 仓库 + 静态审计数值隐患与 Google 风格违规
@@ -144,13 +144,13 @@ uv run "$SCICOMP_CLI/audit_scientific_python.py" --strict ./my-experiment
 
 # 6. 第 0 环候选 Idea 强推论完整性校验、反黑话扫描与 Alon 帕累托决策表生成
 IDEATION_CLI="plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
-uv run "$IDEATION_CLI" --init-template /tmp/candidate_ideas.json
-uv run "$IDEATION_CLI" /tmp/candidate_ideas.json --markdown-out ./ideation_murder_board.md --strict
+uv run "$IDEATION_CLI" --init-template ./ideation/candidate_ideas.json
+uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json --markdown-out ./ideation/ideation_murder_board.md --strict
 
 # 7. 独立外审意见 Area-Chair 分诊与改稿前后“防免责声明体”中英双语 Diff 审计
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
-uv run "$TRIAGE_CLI" init-ledger /tmp/triage_ledger.json
-uv run "$TRIAGE_CLI" summarize-ledger /tmp/triage_ledger.json --markdown-out ./review_triage_brief.md --strict
+uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
+uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
 
 # 8. ML/Neuroscience 科研图表资产自动路由 + LaTeX 全文/跨表一致性与去 AI 腔静态审计

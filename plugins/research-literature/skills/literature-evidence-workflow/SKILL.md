@@ -1,12 +1,14 @@
 ---
 name: literature-evidence-workflow
 description: >
-  Executes iterative multi-hop deep literature pursuit for fine-grained research
-  questions hard to capture with keywords (Undermind pattern), unpacks candidate
-  papers into a local arXiv LaTeX/full-text corpus, orchestrates parallel
-  subagent screening and provenance-anchored structured evidence matrix
-  extraction (Elicit pattern), and bridges evidence matrices directly into
-  Schimel OCAR Funnels, taxonomic Related Work sections, and Booktabs tables.
+  Executes iterative multi-hop deep literature pursuit with positive/negative
+  SPECTER2 seeds (Undermind pattern), unpacks arXiv .tar.gz LaTeX corpora
+  (chaining into paper-finder + paper-processing for non-arXiv PDFs and
+  supplements), orchestrates parallel subagent screening and mechanistic
+  evidence matrix extraction (Elicit pattern), and compiles Schimel OCAR
+  Funnels, taxonomic Related Work sections, and Booktabs LaTeX tables. Pair
+  with dataset-curator + curated-dataset-viewer when interactive sidecar
+  table filtering or Excel (.xlsx) export of quantitative measurements is needed.
 ---
 
 # Iterative Deep Literature Pursuit & Parallel Evidence Matrix Skill
@@ -55,7 +57,7 @@ Never extract comparison tables from chunked RAG snippets or memory. Always unpa
 
 ```bash
 uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
-  --from-json /tmp/round2_lineage.json \
+  --from-json ./literature/round2_lineage.json \
   --roles seed ancestor frontier semantic_sibling \
   --max-papers 20 \
   --out-dir ./literature/corpus

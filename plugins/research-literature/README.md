@@ -1,6 +1,6 @@
-# Research Literature Intelligence (`v1.0.0`)
+# Research Literature Intelligence (`v1.2.0`)
 
-Global Antigravity plugin (`isGlobal: true`) bridging raw scholarly database APIs (`science` plugin) and downstream manuscript/figure synthesis (`scientific-writing` plugin) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + arXiv LaTeX/HTML + Crossref / Retraction Watch):
+Global Stage-1 plugin bridging scholarly literature/domain databases (`scientific-literature`, `neuroscience-datasets`, `genomics`, `chemistry`, `structural-biology`) and downstream manuscript/figure synthesis (`scientific-writing`) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + OpenReview + arXiv LaTeX/HTML + Crossref / Retraction Watch):
 
 1. **`scholarly-graph-audit` Skill** (`skills/scholarly-graph-audit/SKILL.md` + `scripts/`):
    - **Seed-to-Lineage Mapping (`lineage`)**: Absorbs **ResearchRabbit 2.0 & Litmaps**—computes co-cited foundational ancestors, bibliographic-coupling frontier descendants, SPECTER2 positive/negative embedding neighbors, and recurring key authors across Semantic Scholar + OpenAlex.

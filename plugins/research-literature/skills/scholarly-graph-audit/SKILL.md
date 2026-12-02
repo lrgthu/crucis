@@ -6,8 +6,10 @@ description: >
   neighbors, and recurring authors — ResearchRabbit / Litmaps pattern), renders
   interactive HTML citation network/timeline maps, audits verbatim in-text
   citing contexts, functional intents, arXiv LaTeX \cite{} sentences, and
-  Crossref/OpenAlex retraction notices (Scite pattern), and verifies/upgrades
-  canonical .bib bibliographies with zero hallucinated citations.
+  Crossref/OpenAlex retraction notices (Scite pattern), and runs deterministic
+  zero-hallucination .bib/.tex verification and arXiv/OpenReview preprint-to-published
+  upgrades. Escalate to citation-checker + citation-check-viewer when full-PDF
+  manuscript claim-entailment fact-checking is requested.
 ---
 
 # Scholarly Graph, Citation Stance Audit & `.bib` Verification Skill
@@ -40,14 +42,14 @@ SCRIPT_DIR="<SKILL_DIR>/scripts"
 
 ### 1. Seed-to-Lineage Mapping (`lineage` — ResearchRabbit / Litmaps Engine)
 
-Given 1–6 seed papers (DOIs, `arXiv:xxxx.xxxxx`, OpenAlex `W...`, S2 IDs, or exact titles) and optional `--negatives` (off-topic papers to steer SPECTER2 away from adjacent subfields):
+Given 1–6 seed papers (DOIs, `arXiv:xxxx.xxxxx`, OpenAlex `W...`, S2 IDs, or exact titles) and optional `--negatives` (off-topic papers to steer SPECTER2 away from adjacent subfields), write outputs into `./literature/` (or `<Artifact Directory Path>/scratch/` if no workspace is open—never `/tmp`):
 
 ```bash
 uv run "$SCRIPT_DIR/scholarly_graph.py" lineage \
   --seeds "arXiv:1706.03762" "arXiv:2005.14165" \
   --negatives "arXiv:2010.11929" \
   --max-per-group 15 \
-  --output /tmp/lineage_graph.json
+  --output ./literature/lineage_graph.json
 ```
 
 **What it computes:**
@@ -63,10 +65,10 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" lineage \
 Whenever exploring a new research topic from seed papers or asked to visualize citation relationships, compile a self-contained, theme-aware interactive HTML map (supports **Timeline `X = Year`** and **Force Network** layouts, role filters, search, pan/zoom, and click-to-inspect drawer):
 
 ```bash
-uv run "$SCRIPT_DIR/render_citation_map.py" /tmp/lineage_graph.json \
+uv run "$SCRIPT_DIR/render_citation_map.py" ./literature/lineage_graph.json \
   --mode standalone \
   --title "Topic Citation Lineage Map" \
-  --output citation_map.html
+  --output ./literature/citation_map.html
 ```
 - **Standard Browser / CLI Agents (Claude Code, Codex, Cursor)**: Save `citation_map.html` in the workspace/output directory so the user can open it directly in any browser (works offline with built-in fallback styles).
 - **Antigravity IDE Inline / Artifact View**: Render with `--mode inline` ($\le 395\text{px}$ height) or `--mode standalone`, write the resulting HTML into `<Artifact Directory Path>/citation_map.html` via native `write_file` with `ArtifactMetadata: {UserFacing: true, RequestFeedback: false}`, and embed inline via `<agent-embed src="file:///<Artifact Directory Path>/citation_map.html"></agent-embed>` when using `inline` mode.
@@ -82,13 +84,13 @@ Before relying on a prior paper's claim, choosing baselines, or framing `Related
 #    (Automatically falls back to extracting verbatim \cite{} sentences from top citing arXiv .tex sources if S2 throttles!)
 uv run "$SCRIPT_DIR/scholarly_graph.py" citation-audit "arXiv:2305.18290" \
   --max-citing 80 \
-  --output /tmp/citation_audit.json
+  --output ./literature/citation_audit.json
 
 # B. Direct LaTeX-source \cite{} sentence extraction (works even on brand-new arXiv preprints!)
 uv run "$SCRIPT_DIR/scholarly_graph.py" tex-context \
   --arxiv "2402.03300" \
   --query "rafailov" \
-  --output /tmp/tex_cite_contexts.json
+  --output ./literature/tex_cite_contexts.json
 ```
 
 **Agent Interpretation Protocol (Beyond Raw Tallies):**
@@ -112,13 +114,13 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
   --bib path/to/references.bib \
   --tex-dir path/to/manuscript_tex_dir \
   --output-bib path/to/references_verified.bib \
-  --report /tmp/bib_audit_report.json
+  --report ./literature/bib_audit_report.json
 
 # Or resolve & generate verified BibTeX from DOIs / arXiv IDs / OpenReview URLs / titles
 uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
   --ids "arXiv:2305.18290" "https://openreview.net/forum?id=ljNZyrAlaa" "10.1038/s41586-021-03819-2" \
-  --output-bib /tmp/new_refs.bib \
-  --report /tmp/new_refs_report.json
+  --output-bib ./literature/new_refs.bib \
+  --report ./literature/new_refs_report.json
 ```
 
 **Status Codes & Pre-Submission Checks:**

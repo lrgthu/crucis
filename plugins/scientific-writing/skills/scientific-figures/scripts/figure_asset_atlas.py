@@ -34,7 +34,6 @@ import os
 import pathlib
 import re
 import sys
-import tempfile
 import time
 from typing import Any
 
@@ -525,7 +524,7 @@ def _run_fig1_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict[str
     index_data = fetch_cached_json(f"{site}/index.json", cache_dir / "fig1_atlas_index.json", refresh=args.refresh)
 
     if args.fetch:
-        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else pathlib.Path(tempfile.gettempdir()) / "fig1_atlas_refs"
+        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else cache_dir / "fig1_atlas_refs"
         fetched: list[dict[str, Any]] = []
         for raw_pid in args.fetch.split(","):
             pid = raw_pid.strip()
@@ -580,7 +579,7 @@ def _run_tikz_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict[str
     catalog = fetch_cached_json(f"{raw_base}/catalog.json", cache_dir / "opentikz_catalog.json", refresh=args.refresh)
 
     if args.pull:
-        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else pathlib.Path(tempfile.gettempdir()) / "opentikz_pulled"
+        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else cache_dir / "opentikz_pulled"
         by_id = {str(it.get("id")): it for it in catalog}
         pulled: list[dict[str, Any]] = []
         for raw_tid in args.pull.split(","):
@@ -629,7 +628,7 @@ def _run_bioicons_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict
     icons = fetch_cached_json(f"{raw_base}/icons.json", cache_dir / "bioicons_index.json", refresh=args.refresh)
 
     if args.pull:
-        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else pathlib.Path(tempfile.gettempdir()) / "bioicons_pulled"
+        out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else cache_dir / "bioicons_pulled"
         by_name = {str(it.get("name", "")).lower(): it for it in icons}
         pulled: list[dict[str, Any]] = []
         for raw_name in args.pull.split(","):
@@ -675,7 +674,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fig1 = sub.add_parser("fig1", help="Search Fig1-Atlas (17.5k ML + 300 NeuroAI Figure 1s)")
     p_fig1.add_argument("--role", default="", help="Comma-separated roles (e.g. prior-vs-ours,concept,analysis-finding)")
     p_fig1.add_argument("--tags", default="", help="Comma-separated argument/domain tags")
-    p_fig1.add_argument("--q", default="", help="Free-text search keywords")
+    p_fig1.add_argument("--q", "--query", dest="q", default="", help="Free-text search keywords")
     p_fig1.add_argument("--venue", default="", help="Venue filter (ICLR, ICML, NeurIPS)")
     p_fig1.add_argument("--tier", default="", help="Comma-separated tiers (e.g. oral,spotlight)")
     p_fig1.add_argument("--hosted", action="store_true", help="Only entries with CC-hosted images")
@@ -687,14 +686,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_fig1.add_argument("--out-dir", default="", help="Directory for fetched images")
 
     p_tikz = sub.add_parser("tikz", help="Search & pull compiling LaTeX/TikZ templates from OpenTikZ (CC0+MIT)")
-    p_tikz.add_argument("--q", default="", help="Search query (e.g. transformer, attention, lora, pipeline)")
+    p_tikz.add_argument("--q", "--query", dest="q", default="", help="Search query (e.g. transformer, attention, lora, pipeline)")
     p_tikz.add_argument("--type", default="", help="Filter by type: template | example | icon")
     p_tikz.add_argument("--limit", type=int, default=12, help="Max results (1..200)")
     p_tikz.add_argument("--pull", default="", help="Comma-separated OpenTikZ IDs to download (.tex + edit_contract)")
     p_tikz.add_argument("--out-dir", default="", help="Destination directory for pulled TikZ files")
 
     p_bio = sub.add_parser("bioicons", help="Search & pull vector SVG neuroscience/bio icons from Bioicons")
-    p_bio.add_argument("--q", default="", help="Search query (e.g. macaque, mouse, neuron, cortex, eeg)")
+    p_bio.add_argument("--q", "--query", dest="q", default="", help="Search query (e.g. macaque, mouse, neuron, cortex, eeg)")
     p_bio.add_argument("--category", default="", help="Category substring (e.g. Animals, Human_physiology, Lab_apparatus)")
     p_bio.add_argument("--free-only", action="store_true", help="Restrict to CC0 / MIT / BSD icons requiring zero attribution")
     p_bio.add_argument("--limit", type=int, default=15, help="Max results (1..200)")

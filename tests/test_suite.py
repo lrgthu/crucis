@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -130,6 +131,12 @@ class TestPluginAndSkillManifests(unittest.TestCase):
                 pjson["version"],
                 f"Version drift between marketplace.json and {pdir}/plugin.json",
             )
+            preadme = (pdir / "README.md").read_text(encoding="utf-8")
+            self.assertIn(
+                f"`v{pjson['version']}`",
+                preadme,
+                f"Version drift between {pdir}/plugin.json ({pjson['version']}) and {pdir}/README.md",
+            )
             rule_file = pdir / "rules" / "AGENTS.md"
             if rule_file.is_file():
                 rbytes = len(rule_file.read_bytes())
@@ -167,6 +174,25 @@ class TestPluginAndSkillManifests(unittest.TestCase):
 
         triage_md = (REPO_ROOT / "plugins/llm-review-triage/skills/llm-review-triage/SKILL.md").read_text(encoding="utf-8")
         self.assertIn("lint_manuscript_visuals.py", triage_md)
+
+    def test_zero_broken_markdown_links_and_zero_tmp_paths_in_docs(self) -> None:
+        link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
+        for md in REPO_ROOT.rglob("*.md"):
+            txt = md.read_text(encoding="utf-8")
+            self.assertNotIn(
+                "/tmp/",
+                txt,
+                f"Ephemeral /tmp/ path found in {md.relative_to(REPO_ROOT)}; use workspace or artifact scratch paths",
+            )
+            for m in link_re.finditer(txt):
+                target = m.group(1).strip()
+                if target.startswith(("http://", "https://", "mailto:", "file://", "sidecar://", "conversation://", "customization://")):
+                    continue
+                resolved = (md.parent / target).resolve()
+                self.assertTrue(
+                    resolved.exists(),
+                    f"Broken Markdown link in {md.relative_to(REPO_ROOT)}: {target} -> {resolved}",
+                )
 
 
 class TestBibtexAndIdentifierEdgeCases(unittest.TestCase):
@@ -985,6 +1011,14 @@ class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
         self.assertGreaterEqual(rep_slop["counts"]["ai_slop_tells"], 2)
         rep_suppressed = lmv.lint_tex_source(sloppy_tex, check_deslop=False)
         self.assertTrue(rep_suppressed["clean"])
+
+    def test_figure_asset_atlas_cli_accepts_both_q_and_query_flags(self) -> None:
+        parser = faa.build_parser()
+        for subcmd in ("fig1", "tikz", "bioicons"):
+            args_short = parser.parse_args([subcmd, "--q", "sparse"])
+            args_long = parser.parse_args([subcmd, "--query", "sparse"])
+            self.assertEqual(args_short.q, "sparse")
+            self.assertEqual(args_long.q, "sparse")
 
 
 if __name__ == "__main__":

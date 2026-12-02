@@ -1,4 +1,4 @@
-# Scientific Ideation & Strong Inference (`v1.0.0`)
+# Scientific Ideation & Strong Inference (`v1.1.0`)
 
 Global Stage-0 plugin bundling the **`scientific-ideation`** skill plus an **Always-On Global Rule (`rules/AGENTS.md`)** for research problem selection, non-trivial hypothesis generation, scoop-resistant novelty grounding, reviewer pre-mortem ("Murder Board"), and rapid falsification design:
 
@@ -11,4 +11,5 @@ Global Stage-0 plugin bundling the **`scientific-ideation`** skill plus an **Alw
 ## Seamless Upstream/Downstream Bridges
 
 - **Stage 0 ⇄ Stage 1 (`research-literature`)**: Grounds every candidate idea in live `scholarly_graph.py lineage` + `citation-audit` failure-mode contexts before scoring novelty (zero armchair hallucinated gaps).
+- **Stage 0 ⇄ Domain Overlays (`neuroscience-datasets`, `genomics`, `chemistry`, `pubmed-database`)**: Locks verified sample sizes ($N$), canonical holdout splits, and confound/leakage guards via `query_kb.py` before proposing neural Crucial Experiments.
 - **Stage 0 → Stage 2 (`scientific-computing`)**: Hands the winning hypothesis's **Crucial Experiment** (`kill_condition`, synthetic/toy oracle, compute-matched baseline) directly into a clean, seeded Python falsification script.

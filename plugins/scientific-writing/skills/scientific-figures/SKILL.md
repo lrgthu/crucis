@@ -26,7 +26,7 @@ description: >-
 
 ### Phase 0: Visual-by-Visual Assertion-Evidence Audit Gate (Mandatory Before Designing or Revising)
 
-Consult [figure-table-assertion-evidence-audit.md](./references/figure-table-assertion-evidence-audit.md). For **every** candidate or existing Figure, Sub-panel (`a, b, c...`), and Table (inspecting rendered `.png`/`.pdf` images via `read_file` and LaTeX `visual_inventory` when auditing existing drafts), demand crisp answers to **Five Gates—if Gates 1–4 fail, do NOT polish the plot; refactor, inline, or cut it**:
+Consult [figure-table-assertion-evidence-audit.md](./references/figure-table-assertion-evidence-audit.md). For **every** candidate or existing Figure, Sub-panel (`a, b, c...`), and Table (inspecting rendered `.png` figure previews via `read_file` and LaTeX `visual_inventory`—or decomposing multi-page manuscript `.pdf`s via `paper-processing` when available—when auditing existing drafts), demand crisp answers to **Five Gates—if Gates 1–4 fail, do NOT polish the plot; refactor, inline, or cut it**:
 
 1. **Gate 1 — Existence & Medium Necessity (Schimel · Cargill & O'Connor)**: Does deleting it break a deductive step in `OCAR` / `ABT`? Is the medium justified ($\le 3\text{–}4$ numbers / flat insensitivity $\rightarrow$ **inline prose**; exact decimal comparison $\rightarrow$ **Table**; trends, scaling, distributions, Pareto frontiers $\rightarrow$ **Figure**; **zero duplicate table + plot**)?
 2. **Gate 2 — One-Sentence Claim / Message (Doumont · Alley)**: Write **one complete, verb-driven conclusion sentence** (*what it proves*, never a topic header like `"Ablation study"` or `"Results on X"`). *Doumont's Guillotine*: if no clear 1-sentence claim exists, re-slice around the governing variable or delete the visual.
@@ -100,7 +100,7 @@ First, **auto-dispatch by domain & visual kind** via [ml-and-neuroscience-figure
 
 ### Phase 5: Mandatory Post-Render Visual Inspection Gate
 
-After executing any figure generation script, **ALWAYS call `read_file` on the rendered `.png` (or rasterized `.pdf` preview)** and pass all 10 checks before delivering:
+After executing any figure generation script, **ALWAYS export a lossless `.png` (`≥300 DPI`) alongside vector `.pdf`/`.svg` and call `read_file` on the rendered `.png`** to pass all 10 checks before delivering:
 - [ ] **Zero `Wrong` / `Bad` defects**: No negative KDE tails, `>100%` pies, truncated linear bars, log-scale amount bars, radius-scaled bubbles, or overlapping-CI significance guesses?
 - [ ] **Proportional & Balanced Typography**: Text (`7–9 pt` paper / `14–18 pt` slide) and markers balanced and legible when viewed at true `3.5 in` / `7.0 in` physical width; zero rotated category labels?
 - [ ] **Zero Collisions / Clipping**: No cut-off labels, colliding direct annotations, or legends occluding data?
