@@ -9,7 +9,7 @@
 
 面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端科研智能体技能套件（Skill Suite）**。
 
-当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`10` 个基于 `uv` 的零配置 Python CLI）：
+当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`11` 个基于 `uv` 的零配置 Python CLI）：
 
 ```text
 原始好奇心 / 种子论文 / 实验反常现象
@@ -153,9 +153,12 @@ uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
 
-# 8. ML/Neuroscience 科研图表资产自动路由 + LaTeX 全文/跨表一致性与去 AI 腔静态审计
+# 8. 单源结果编译 LaTeX \Metric{...} 宏与断言翻转/异质性诊断 + 图表资产自动路由与全文静态审计
+METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json
 uv run "$FIG_CLI" route --task "画一张猕猴 V4 Utah array 与人类 7T fMRI 脑编码对比的 Figure 1 范式主图"
 uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
 uv run "$LINT_CLI" ./manuscript/main.tex

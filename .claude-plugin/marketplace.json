@@ -5,8 +5,8 @@
     "url": "https://github.com/lrgthu"
   },
   "metadata": {
-    "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, anti-patchwork scholarly writing & 5-gate assertion-evidence figures, and Area-Chair triage for external LLM/LRM peer reviews.",
-    "version": "2.3.0"
+    "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim macro compilation & anti-patchwork scholarly writing, 5-gate + blind-readout publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
+    "version": "2.4.0"
   },
   "plugins": [
     {
@@ -19,22 +19,22 @@
     {
       "name": "research-literature",
       "source": "./plugins/research-literature",
-      "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), iterative deep recall & parallel evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
-      "version": "1.2.0",
+      "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), disconfirming-counterexample deep recall & parallel evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
+      "version": "1.3.0",
       "license": "MIT"
     },
     {
       "name": "scientific-computing",
       "source": "./plugins/scientific-computing",
       "description": "Stage-2 reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including research repository scaffolding and an AST-based scientific Python static auditor.",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "license": "MIT"
     },
     {
       "name": "scientific-writing",
       "source": "./plugins/scientific-writing",
-      "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Cross-Artifact Numeric/Protocol Consistency, De-Slop prose cleaning, Olson ABT/Narrative Spectrum, 5-Gate Assertion-Evidence Figure/Table Audit, Automatic ML & Neuroscience Visual Routing (Fig1-Atlas, OpenTikZ, Bioicons, python-ggseg, yabplot, pycortex, mne), and Wilke + Rougier figure & Booktabs engineering.",
-      "version": "1.9.1",
+      "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim Macro Compilation & Weight-Covariance Decomposition, De-Slop prose cleaning, Olson ABT/Narrative Spectrum, 5-Gate + Blind-Reader Figure/Table Audit, Automatic ML & Neuroscience Visual Routing, and Wilke + Rougier figure & Booktabs engineering.",
+      "version": "2.0.0",
       "license": "MIT"
     },
     {

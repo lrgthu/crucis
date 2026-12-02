@@ -8,6 +8,9 @@ Provides:
 """
 
 from __future__ import annotations
+
+from typing import Any
+
 import matplotlib as mpl
 import numpy as np
 
@@ -132,3 +135,54 @@ def add_perpendicular_grid(ax: mpl.axes.Axes, vary_along: str = "y") -> None:
 def repeatable_rng(seed: int = 42) -> np.random.Generator:
     """Return a seeded Generator so jitter/bootstrap/draws are pixel-repeatable (Wilke Ch. 28)."""
     return np.random.default_rng(seed)
+
+
+def check_text_overlaps(
+    fig: mpl.figure.Figure, pad_px: float = 1.0
+) -> list[str]:
+    """Detects overlapping visible Text artists or canvas clipping at physical size.
+
+    Args:
+        fig: Matplotlib Figure to inspect prior to final export.
+        pad_px: Minimum pixel clearance required between distinct text bboxes.
+
+    Returns:
+        List of human-readable warning strings (`TEXT_OVERLAP` or `CANVAS_CLIP`);
+        empty list when all visible text labels are cleanly separated inside canvas.
+
+    Raises:
+        ValueError: If pad_px is negative, out of bounds, or NaN.
+    """
+    if not 0.0 <= pad_px <= 100.0:
+        raise ValueError(f"pad_px must lie in [0.0, 100.0], got {pad_px!r}.")
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    canvas_bbox = fig.bbox
+    boxes: list[tuple[str, Any]] = []
+    for txt in fig.findobj(mpl.text.Text):
+        label = txt.get_text().strip()
+        if not txt.get_visible() or not label:
+            continue
+        bb = txt.get_window_extent(renderer=renderer)
+        if bb.width <= 0.5 or bb.height <= 0.5:
+            continue
+        boxes.append((label[:28], bb))
+
+    issues: list[str] = []
+    for idx, (lbl_a, bb_a) in enumerate(boxes):
+        if (
+            bb_a.x0 < canvas_bbox.x0 - 1.0
+            or bb_a.y0 < canvas_bbox.y0 - 1.0
+            or bb_a.x1 > canvas_bbox.x1 + 1.0
+            or bb_a.y1 > canvas_bbox.y1 + 1.0
+        ):
+            issues.append(f"CANVAS_CLIP: {lbl_a!r} extends outside figure bounds.")
+        for lbl_b, bb_b in boxes[idx + 1 :]:
+            if (
+                bb_a.x0 - pad_px < bb_b.x1
+                and bb_a.x1 + pad_px > bb_b.x0
+                and bb_a.y0 - pad_px < bb_b.y1
+                and bb_a.y1 + pad_px > bb_b.y0
+            ):
+                issues.append(f"TEXT_OVERLAP: {lbl_a!r} collides with {lbl_b!r}.")
+    return issues

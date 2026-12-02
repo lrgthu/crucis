@@ -9,7 +9,7 @@
 
 An end-to-end, **zero-subscription open-stack research skill suite** for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
-Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills + `10` standalone `uv` Python CLIs):
+Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills + `11` standalone `uv` Python CLIs):
 
 ```text
 Raw Curiosity / Seed Papers / Observed Anomaly
@@ -112,7 +112,7 @@ scientific-research-skills/
         └── skills/
             ├── scientific-writing/
             │   ├── SKILL.md
-            │   ├── scripts/lint_manuscript_visuals.py
+            │   ├── scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}
             │   └── references/{macro-structure-and-sections.md, micro-style-flow-and-condensing.md, scfl-editing-and-examples.md, cross-artifact-consistency-audit.md}
             └── scientific-figures/
                 ├── SKILL.md
@@ -260,10 +260,16 @@ uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-ou
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
 ```
 
-### 8. Auto-Route ML/Neuroscience `Figure 1` Assets & Lint Manuscript Visual/Table Consistency
+### 8. Compile Single-Source `\Metric{...}` Macros, Diagnose Sign Reversals & Auto-Route Figures
 ```bash
+METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+
+# Compile results JSON -> LaTeX \Metric{<id>} macros + decompose pooled-vs-macro weight reversals + diff across rounds
+uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json
 
 # Auto-route a visualization task & search Oral/Spotlight Figure 1 exemplars, OpenTikZ templates, or Bioicons SVGs
 uv run "$FIG_CLI" route --task "Design Figure 1 architecture diagram for sparse KV-cache transformer routing"

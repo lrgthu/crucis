@@ -1,8 +1,8 @@
-# Scientific Writing & Figures (Global Research Communication Suite `v1.9.1`)
+# Scientific Writing & Figures (Global Research Communication Suite `v2.0.0`)
 
 Global plugin bundling **`scientific-writing`** (which **automatically co-invokes `scientific-figures`**) and **`scientific-figures`** plus a unified **Always-On Global Rule (`rules/AGENTS.md`)** for scholarly writing, scientific storytelling, `De-Slop` prose cleaning, cross-artifact numeric/protocol consistency auditing, visual-by-visual figure/table assertion-evidence auditing, and **zero-prompt content-based ML & Neuroscience figure routing**:
 
-1. **`scientific-writing` Skill** (`skills/scientific-writing/SKILL.md` + `references/` + `scripts/lint_manuscript_visuals.py`):
+1. **`scientific-writing` Skill** (`skills/scientific-writing/SKILL.md` + `references/` + `scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}`):
    - Operationalizes **Joshua Schimel's *Writing Science***, **Randy Olson's *Houston, We Have a Narrative*** (`WSP`, Dobzhansky Template, `AAA ↔ ABT ↔ DHY` Narrative Spectrum, Goldilocks `iABT → cABT → kABT`, honest `Agon` null/boundary reframing), **Margaret Cargill & Patrick O'Connor's Figure-First Storyboarding**, and **George D. Gopen & Judith A. Swan's *"The Science of Scientific Writing"*** across papers, grant proposals (`ABDCE`), **Author Rebuttals**, and **Oral Research Talks / Elevator Pitches**.
    - Enforces the **Anti-Patchwork Holistic Reconstruction Protocol**, **Cross-Artifact Numeric, Protocol & Directional Consistency Audit** (`Protocol P1/P2` identity binding, macro-vs-micro aggregation lock, zero pooled-vs-stratified sign inversions), **Anti-AI-Slop (`De-Slop`) Sweep**, and **8 Laws of Prose ⇄ Visual Symbiosis** (with `lint_manuscript_visuals.py`).
    - Includes a **Conditional Bidirectional Bridge** to `research-literature` (`scholarly-graph-audit` & `literature-evidence-workflow`) for `Intro`/`Related Work`/`Rebuttal` literature grounding, $H_1 \to H_2$ pivot realignment, and final `.bib` verification, while keeping pure `SCFL` prose polishing on a zero-latency fast path.

@@ -41,8 +41,8 @@ When a research question is too specific, cross-disciplinary, or mechanism-defin
    - Run lightweight candidate recall across arXiv, OpenAlex, and `scholarly_graph.py resolve` (plus `pubmed-database`, `literature-search-biorxiv`, and `literature-search-europepmc` when installed and the topic spans neuroscience, biology, or medicine).
 3. **Positive + Negative Seed Graph Pursuit (Round 2+ Snowballing)**:
    - Screen Round 1 abstracts against the rubric:
-     - Promote **true hits** to `--seeds` (`positivePaperIds`).
-     - Promote **near-miss false positives** (wrong subfield sharing the same buzzwords!) to `--negatives` (`negativePaperIds`).
+     - Promote **true hits**—*including* **same-split, same-metric counterexamples that report null or opposite conclusions**—to `--seeds` (`positivePaperIds`). Disconfirming papers under matched protocols are your highest-value reads and can save an entire redundant experiment!
+     - Promote **only off-topic lexical false positives** (wrong subfield sharing the same buzzwords) to `--negatives` (`negativePaperIds`). **Never** push genuine empirical counterexamples into `--negatives`.
    - Run `uv run "$GRAPH_SCRIPTS/scholarly_graph.py" lineage --seeds ... --negatives ... --output round2_lineage.json` (see `scholarly-graph-audit` skill) to pull **Co-Cited Roots**, **Active Frontier**, and **SPECTER2 Semantic Siblings**.
 4. **Explicit Saturation / Stopping Rule**:
    - Repeat snowball expansion on newly discovered high-relevance seeds until inspecting the top-20 newly surfaced graph neighbors yields **$<10\%$ ($\le 1\text{–}2$) new on-rubric papers**. Report the exact recall funnel (`Total Surfaced -> Abstract Screened -> Full-Text Included`) to the user.

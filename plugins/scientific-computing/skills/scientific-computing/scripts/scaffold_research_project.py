@@ -617,7 +617,8 @@ def _render_docs_map(spec: ScaffoldSpec, today: datetime.date) -> dict[str, str]
         "results/figures/.gitkeep": "",
         "results/tables/.gitkeep": "",
         "doc/notebook.md": (
-            f"# Computational Research Log — {spec.dist_name}\n\n"
+            f"# Computational Research & Decision Log — {spec.dist_name}\n\n"
+            "Record hypothesis-changing observations here (`Prior H1/H2` | `Run Provenance` | `Verdict: Confirmed / Refuted / Exploratory Post-Hoc` | `Next Decision`).\n\n"
             f"## {today.isoformat()}\n- Initialized reproducible project scaffold.\n"
         ),
         "doc/CHANGELOG.md": "# Changelog\n\n## [0.1.0] - Initial Scaffold\n",

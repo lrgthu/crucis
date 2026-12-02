@@ -57,6 +57,18 @@ Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTIO
       "type": "string",
       "description": "Benchmarks, model parameter scales, or sample sizes evaluated."
     },
+    "underlying_cohort_id": {
+      "type": "string",
+      "description": "Canonical shared cohort/subject pool identifier if applicable (e.g., 'NSD-8subj', 'ADNI-1', 'OpenWebText') to expose multi-paper pseudo-replication."
+    },
+    "intervention_axis": {
+      "type": "string",
+      "description": "Exact isolated variable or ablation manipulated in key controls (to check whether a decisive H1-vs-H2 control was already run)."
+    },
+    "split_and_inference_unit": {
+      "type": "string",
+      "description": "Holdout split and unit of statistical inference (e.g., 'shared1000, paired across N=8 subjects' or '5 seeds on standard test')."
+    },
     "primary_metric_delta": {
       "type": "string",
       "description": "Headline effect size / delta over named baseline (or '[not reported in abstract]' if abstract_only)."

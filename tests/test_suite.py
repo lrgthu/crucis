@@ -32,6 +32,7 @@ GRAPH_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-a
 MAP_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-audit/scripts/render_citation_map.py"
 MATRIX_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/literature-evidence-workflow/scripts/compile_evidence_matrix.py"
 VISUAL_LINT_SCRIPT = REPO_ROOT / "plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+METRICS_COMPILE_SCRIPT = REPO_ROOT / "plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_ATLAS_SCRIPT = REPO_ROOT / "plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 SCAFFOLD_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/scripts/scaffold_research_project.py"
 PY_AUDIT_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py"
@@ -52,6 +53,7 @@ sg = load_module("scholarly_graph", GRAPH_SCRIPT)
 rcm = load_module("render_citation_map", MAP_SCRIPT)
 cem = load_module("compile_evidence_matrix", MATRIX_SCRIPT)
 lmv = load_module("lint_manuscript_visuals", VISUAL_LINT_SCRIPT)
+cmm = load_module("compile_manuscript_metrics", METRICS_COMPILE_SCRIPT)
 faa = load_module("figure_asset_atlas", FIG_ATLAS_SCRIPT)
 srp = load_module("scaffold_research_project", SCAFFOLD_SCRIPT)
 asp = load_module("audit_scientific_python", PY_AUDIT_SCRIPT)
@@ -1019,6 +1021,59 @@ class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
             args_long = parser.parse_args([subcmd, "--query", "sparse"])
             self.assertEqual(args_short.q, "sparse")
             self.assertEqual(args_long.q, "sparse")
+
+
+class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
+    def test_compiler_passes_strict_scientific_python_audit(self) -> None:
+        rep = asp.audit_target(METRICS_COMPILE_SCRIPT)
+        self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
+
+    def test_starter_template_compiles_clean_latex_macros(self) -> None:
+        rep = cmm.compile_registry(cmm._STARTER_TEMPLATE)
+        self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
+        tex = cmm.render_latex_macros(rep)
+        self.assertIn(r"\providecommand{\Metric}[1]", tex)
+        self.assertIn(r"\csname srsmetric@nsd_v4_delta_r2\endcsname{0.0180}", tex)
+        self.assertIn(r"\csname srsmetric@nsd_v4_delta_r2:pooled\endcsname", tex)
+        codes = {w["code"] for w in rep["warnings"]}
+        self.assertIn("SINGLE_COHORT_EVIDENCE_MONOCULTURE", codes)
+
+    def test_kitagawa_weight_covariance_sign_reversal_and_loco_leverage(self) -> None:
+        # Exact 9:1 trial-weight Simpson reversal (+0.04 on S1, -0.06 on S2 -> pooled +0.03 vs macro -0.01)
+        dec = cmm.decompose_unit_effects([0.04, -0.06], [900.0, 100.0])
+        self.assertAlmostEqual(dec.macro_mean, -0.01, places=9)
+        self.assertAlmostEqual(dec.pooled_weighted, 0.03, places=9)
+        self.assertAlmostEqual(dec.weight_covariance_shift, 0.04, places=9)
+        self.assertTrue(dec.pooled_vs_macro_sign_flip)
+        self.assertEqual(dec.diagnosis, "ARITHMETIC_WEIGHT_REVERSAL")
+
+        # Single-subject outlier driving positive mean while 3 others are negative -> LOCO flips sign!
+        dec_loco = cmm.decompose_unit_effects([0.20, -0.02, -0.02, -0.02])
+        self.assertGreater(dec_loco.pooled_weighted, 0.0)
+        self.assertLess(dec_loco.loco_min_pooled, 0.0)
+        self.assertTrue(dec_loco.loco_sign_flip)
+        self.assertEqual(dec_loco.diagnosis, "SINGLE_UNIT_OUTLIER_LEVERAGE")
+
+    def test_diff_registries_auto_triages_tier1_vs_tier3_and_harking(self) -> None:
+        old_reg = json.loads(json.dumps(cmm._STARTER_TEMPLATE))
+        # Minor shift keeping all claims True -> TIER_1_NUMERIC_SYNC
+        new_tier1 = json.loads(json.dumps(cmm._STARTER_TEMPLATE))
+        new_tier1["provenance"]["git_sha"] = "b2c3d4e"
+        new_tier1["metrics"][0]["unit_deltas"] = [0.025, 0.018, 0.014, 0.022, 0.012, 0.019, 0.017, 0.021]
+        d_t1 = cmm.diff_registries(old_reg, new_tier1)
+        self.assertEqual(d_t1["recommended_revision_tier"], "TIER_1_NUMERIC_SYNC")
+        self.assertEqual(len(d_t1["flipped_claims"]), 0)
+
+        # Round-2 reveals negative effect on Subject 5 -> C2_universal_subject_gain flips -> TIER_3!
+        new_tier3 = json.loads(json.dumps(cmm._STARTER_TEMPLATE))
+        new_tier3["provenance"]["git_sha"] = "c3d4e5f"
+        new_tier3["metrics"][0]["unit_deltas"] = [0.024, 0.019, 0.015, 0.021, -0.008, 0.018, 0.016, 0.020]
+        new_tier3["claims"][0]["exploratory_post_hoc"] = True
+        rep_t3 = cmm.compile_registry(new_tier3)
+        self.assertTrue(any(w["code"] == "POST_HOC_EXPLORATORY_CLAIM" for w in rep_t3["warnings"]))
+        d_t3 = cmm.diff_registries(old_reg, new_tier3)
+        self.assertEqual(d_t3["recommended_revision_tier"], "TIER_3_HOLISTIC_RECONSTRUCTION")
+        self.assertEqual([fc["id"] for fc in d_t3["flipped_claims"]], ["C2_universal_subject_gain"])
 
 
 if __name__ == "__main__":

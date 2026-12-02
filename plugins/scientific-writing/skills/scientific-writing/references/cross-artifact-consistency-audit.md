@@ -59,8 +59,9 @@ Include a compact **Protocol & Pairing Registry** table in your Reproducibility 
 **Never hand-type experimental metrics into `.tex` prose or maintain separate aggregation math across `make_table2.py`, `make_supp_tables.py`, and `plot_fig3.py`.**
 
 1. **One Canonical Metric Reader**: Write **one** shared Python function `load_protocol_metrics(protocol_id)` that reads the authoritative result JSON/Parquet and applies the single canonical aggregation formula.
-2. **Programmatic Emission**:
-   - Generate all main `.tex` tables, supplementary `.tex` tables, figure `.pdf`/`.png` panels, **and** a `\input{generated/metrics_macros.tex}` file (`\newcommand{\valAlphaDivNorm}{0.2106}`) from that single reader.
+2. **Programmatic Emission & Claim/Heterogeneity Compiler (`scripts/compile_manuscript_metrics.py`)**:
+   - Generate all main `.tex` tables, supplementary `.tex` tables, figure `.pdf`/`.png` panels, **and** a `\input{generated/metrics_macros.tex}` file (`\Metric{nsd_v4_delta_r2}`) via `uv run "<WRITING_SKILL_DIR>/scripts/compile_manuscript_metrics.py" compile ./results/metrics_registry.json --tex-macros ./manuscript/generated/metrics_macros.tex --strict`.
+   - Across experimental rounds, run `compile_manuscript_metrics.py diff old_registry.json new_registry.json` to detect flipped claim predicates (`TIER_1_NUMERIC_SYNC` vs. `TIER_3_HOLISTIC_RECONSTRUCTION`), decompose pooled-vs-macro sign flips via $\text{Pooled} - \text{Macro} = \sum_i (w_i - \frac{1}{S})\Delta_i$ (`ARITHMETIC_WEIGHT_REVERSAL` vs. `SINGLE_UNIT_OUTLIER_LEVERAGE`), and flag single-cohort evidence monocultures.
 3. **Hard Cross-Artifact Consistency Test (`pytest` Gate)**:
    Add a deterministic test that fails CI/build immediately if any shared `(protocol, dataset, subset, method, metric)` diverges across tables, macros, or figure data arrays:
 
