@@ -68,8 +68,9 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 - [ ] **Topic-String Audit**: Extracting sentence Topics vertically down each paragraph reveals a clear controlling character/perspective (using strategic passive voice when needed to keep the continuing character in the Topic).
 - [ ] **Janus Relay**: Every sentence places backward-linking **old information** in its Topic (`Stress → Topic` across sentences; `Resolution → Opening` across paragraphs). Off-theme intruder sentences are deleted or relocated.
 
-### Pass 4: `L` — Language & Condensing (Verb-List Audit & Delete-Key Sweep)
+### Pass 4: `L` — Language, Condensing & Anti-AI-Slop (`De-Slop`) Sweep
 - [ ] **Verb-List Audit**: Extracting main verbs vertically shows concrete **Action Verbs** (*limit, inhibit, modify, halve*), eliminating static `is/has` chains, fuzzy verbs (*facilitate, conduct, occur*), and zombie nominalizations (*investigation, enhancement*).
+- [ ] **Anti-AI-Slop (`De-Slop`) Check**: Scrub predictable LLM vocabulary tells (*delve, tapestry, testament, underscores, pivotal, intricate, realm, landscape*), trailing participial filler (*", highlighting its significance / underscoring the need"*), dramatic fragment/binary clichés (*"Not X. Y."*, *"The result? Devastating."*), and em-dash (`---`) overuse.
 - [ ] **Vocabulary & Noun Trains**: Crisp Anglo-Saxon words replace heavy Latinate filler; technical terms sit in the `3`-position when reminding mixed audiences; acronyms are spelled out on first use; 3–4+ word **noun trains** are broken up.
 - [ ] **Delete-Key Condensing & `"But, Yes"`**: Redundancies, obvious statements, empty amplifiers (*very, dramatically, highly*), and metadiscourse (*"In this study, we found..."*) are pruned; limitations use early **`"But, yes"`**, and the Resolution has zero `"more research is needed"`.
 
@@ -128,6 +129,7 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 | **`"Yes, but"` Self-Sabotage Ending** | *Our results show the catalyst selectively reduces $\text{CO}_2$ to ethylene, although industrial membrane durability remains to be validated at multi-week scales.* | **While multi-week membrane durability remains to be validated at pilot scale, our catalyst selectively reduces $\text{CO}_2$ to ethylene at 78% Faradaic efficiency, establishing a viable low-overpotential route to green olefins.** |
 | **Pointer-Topic + Table-Number Echo** | *Table 2 shows the latency results. On 8k tokens our method takes 12.1 ms vs. 18.4 ms for Flash-2, on 32k it takes 49.0 ms vs. 98.2 ms, and on 128k it takes 198 ms vs. 612 ms.* | **Sub-quadratic gating scaled linearly with sequence length, cutting decoding latency from 1.5-fold at 8k tokens to 3.1-fold at 128k tokens relative to Flash-2 (Table 2).** |
 | **Descriptive vs. Declarative Caption** | *Figure 4. Relationship between sparse residual ratio and downstream reasoning accuracy across three model sizes.* | **Figure 4. Isolating 0.2% outlier channels recovers full FP16 reasoning accuracy across 7B–70B models.** *(followed by panel keys, sample size $n$, and CI definition)* |
+| **AI-Slop Prose Tells (`De-Slop`)** | *This paper delves into the intricate tapestry of cortical routing, serving as a testament to sparse coding and underscoring its pivotal importance.* | **Sparse gating accounts for 91% of V4 orientation selectivity without increasing metabolic spike cost.** |
 
 ---
 

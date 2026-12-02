@@ -733,7 +733,35 @@ def lint_abstract_body_numbers(clean_tex: str, has_body: bool) -> list[dict[str,
     return unmatched
 
 
-def lint_tex_source(tex_text: str, check_abstract: bool = True, check_consistency: bool = True) -> dict[str, Any]:
+AI_SLOP_TELLS_RE = re.compile(
+    r"(?:\bdelv(?:e|es|ed|ing)\s+into\b|"
+    r"\bintricate\s+tapestr(?:y|ies)\b|\btapestr(?:y|ies)\s+of\b|"
+    r"\bserves?\s+as\s+a\s+testament\s+to\b|\btestament\s+to\s+the\b|"
+    r"\bnavigat(?:e|es|ing)\s+the\s+(?:complex\s+|evolving\s+)?landscape\b|"
+    r",\s*(?:thereby\s+)?(?:highlighting|underscoring|showcasing)\s+(?:its|the)\s+(?:pivotal\s+|crucial\s+|critical\s+)?(?:importance|significance|potential|utility)\b)",
+    flags=re.IGNORECASE,
+)
+
+
+def lint_ai_slop_tells(prose_only: str) -> list[dict[str, str]]:
+    normalized = re.sub(r"\s+", " ", prose_only)
+    hits: list[dict[str, str]] = []
+    for m in AI_SLOP_TELLS_RE.finditer(normalized):
+        left = max(0, m.start() - 45)
+        right = min(len(normalized), m.end() + 55)
+        hits.append({
+            "match": m.group(0),
+            "excerpt": normalized[left:right].strip(),
+        })
+    return hits[:25]
+
+
+def lint_tex_source(
+    tex_text: str,
+    check_abstract: bool = True,
+    check_consistency: bool = True,
+    check_deslop: bool = True,
+) -> dict[str, Any]:
     clean_tex = strip_comments(tex_text)
 
     sections_index = [(sm.start(), re.sub(r"\s+", " ", sm.group(1)).strip()) for sm in SECTION_HEADING_RE.finditer(clean_tex)]
@@ -873,10 +901,11 @@ def lint_tex_source(tex_text: str, check_abstract: bool = True, check_consistenc
                 }
             )
 
-    # 8. Cross-Artifact Numeric & Protocol Consistency
+    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. Anti-AI-Slop (De-Slop) Tells
     has_body = bool(sections_index or declared_figures or declared_tables)
     cross_table_conflicts = lint_cross_table_consistency(declared_tables) if check_consistency else []
     abstract_unmatched_numbers = lint_abstract_body_numbers(clean_tex, has_body) if check_consistency else []
+    ai_slop_tells = lint_ai_slop_tells(prose_only) if check_deslop else []
 
     return {
         "counts": {
@@ -890,6 +919,7 @@ def lint_tex_source(tex_text: str, check_abstract: bool = True, check_consistenc
             "abstract_narrative_warnings": len(abstract_warnings),
             "cross_table_conflicts": len(cross_table_conflicts),
             "abstract_unmatched_numbers": len(abstract_unmatched_numbers),
+            "ai_slop_tells": len(ai_slop_tells),
         },
         "clean": not (
             orphan_visuals
@@ -900,10 +930,12 @@ def lint_tex_source(tex_text: str, check_abstract: bool = True, check_consistenc
             or abstract_warnings
             or cross_table_conflicts
             or abstract_unmatched_numbers
+            or ai_slop_tells
         ),
         "visual_inventory": visual_inventory,
         "cross_table_conflicts": cross_table_conflicts,
         "abstract_unmatched_numbers": abstract_unmatched_numbers,
+        "ai_slop_tells": ai_slop_tells,
         "orphan_visuals": orphan_visuals,
         "out_of_order_callouts": out_of_order,
         "undefined_visual_refs": undefined_visual_refs,
@@ -915,11 +947,12 @@ def lint_tex_source(tex_text: str, check_abstract: bool = True, check_consistenc
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Audit LaTeX prose <-> figure/table callouts, ordering, captions, Abstract ABT/AAA/DHY narrative, and Cross-Table/Abstract numeric consistency."
+        description="Audit LaTeX prose <-> figure/table callouts, ordering, captions, Abstract ABT/AAA/DHY narrative, De-Slop tells, and Cross-Table/Abstract numeric consistency."
     )
     parser.add_argument("target", help="Path to root main.tex file or manuscript directory")
     parser.add_argument("--no-abstract-lint", action="store_true", help="Skip Abstract AAA/DHY narrative spectrum checks")
     parser.add_argument("--no-consistency-lint", action="store_true", help="Skip cross-table and abstract-body numeric consistency checks")
+    parser.add_argument("--no-deslop-lint", action="store_true", help="Skip AI-slop prose phrase checks")
     parser.add_argument("--output", "-o", help="Optional JSON report output path")
     args = parser.parse_args()
 
@@ -938,6 +971,7 @@ def main() -> None:
         full_tex,
         check_abstract=not args.no_abstract_lint,
         check_consistency=not args.no_consistency_lint,
+        check_deslop=not args.no_deslop_lint,
     )
     out_str = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:

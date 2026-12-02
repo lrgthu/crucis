@@ -44,10 +44,11 @@ Raw Curiosity / Seed Papers / Observed Anomaly
        │    • Narrative Spectrum (`AAA/ABT/DHY`), Dobzhansky Theme, `iABT->cABT->kABT`, Null-Result Reframing & Talks
        │    • Cross-Artifact Numeric/Protocol Consistency (`P1/P2` Lock) & LaTeX Linter (`lint_manuscript_visuals.py`)
        │    • Macro Storytelling (Schimel OCAR / Telegraphed OCAR / ABDCE / LDR / Hourglass / Rebuttals)
-       │    • Reader-Expectation Mechanics (Gopen & Swan Topic -> Action Verb -> Stress + SCFL)
+       │    • Reader-Expectation Mechanics (Gopen & Swan Topic -> Action Verb -> Stress + SCFL + De-Slop)
        └── scientific-figures:
             • 5-Gate Figure/Table Assertion-Evidence Audit (Doumont + Alley + Frankel & DePace + Cargill/Schimel)
-            • Perceptual & Scale Laws (Wilke Ch. 1–29 + Rougier Ten Simple Rules)
+            • Auto-Routed ML & Neuroscience Visual Stack (`figure_asset_atlas.py`: Fig1-Atlas + OpenTikZ + Bioicons + ggseg/yabplot/pycortex/mne)
+            • Perceptual & Scale Laws (Wilke Ch. 1–29 + Rougier Ten Simple Rules + Hero-Panel + `adjustText`)
             • Okabe–Ito CVD-Safe Palettes, Exact Journal Widths, & Clean Booktabs Tables
 
  [Standalone On-Demand: llm-review-triage]  (0 Always-On Rules — Invoked ONLY on External AI Reviews / `/llm-review-triage`)

@@ -31,6 +31,7 @@ GRAPH_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-a
 MAP_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-audit/scripts/render_citation_map.py"
 MATRIX_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/literature-evidence-workflow/scripts/compile_evidence_matrix.py"
 VISUAL_LINT_SCRIPT = REPO_ROOT / "plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+FIG_ATLAS_SCRIPT = REPO_ROOT / "plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 SCAFFOLD_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/scripts/scaffold_research_project.py"
 PY_AUDIT_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py"
 IDEA_LINT_SCRIPT = REPO_ROOT / "plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
@@ -50,6 +51,7 @@ sg = load_module("scholarly_graph", GRAPH_SCRIPT)
 rcm = load_module("render_citation_map", MAP_SCRIPT)
 cem = load_module("compile_evidence_matrix", MATRIX_SCRIPT)
 lmv = load_module("lint_manuscript_visuals", VISUAL_LINT_SCRIPT)
+faa = load_module("figure_asset_atlas", FIG_ATLAS_SCRIPT)
 srp = load_module("scaffold_research_project", SCAFFOLD_SCRIPT)
 asp = load_module("audit_scientific_python", PY_AUDIT_SCRIPT)
 lri = load_module("lint_research_ideas", IDEA_LINT_SCRIPT)
@@ -812,6 +814,126 @@ class TestLLMReviewTriageTools(unittest.TestCase):
         self.assertIn("STACKED_HEDGE_CHAIN", codes)
         self.assertIn("APOLOGETIC_SCAR_TISSUE", codes)
         self.assertIn("ABSTRACT_HOOK_HEDGED", codes)
+
+
+class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
+    def test_figure_asset_atlas_passes_scientific_python_audit(self) -> None:
+        rep = asp.audit_target(FIG_ATLAS_SCRIPT)
+        self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
+
+    def test_auto_router_classifies_ml_neuro_brain_maps_and_ephys(self) -> None:
+        r_ml_fig1 = faa.route_figure_task("Design Figure 1 architecture diagram for sparse KV-cache transformer routing")
+        self.assertEqual(r_ml_fig1["domain"], "ml")
+        self.assertEqual(r_ml_fig1["visual_kind"], "conceptual_figure1_or_schematic")
+        self.assertTrue(any("OpenTikZ" in s for s in r_ml_fig1["recommended_stack"]))
+
+        r_neuro_fig1 = faa.route_figure_task("画一张猕猴 V4 Utah array 与人类 7T fMRI 脑编码对比的 Figure 1 范式主图")
+        self.assertIn(r_neuro_fig1["domain"], {"neuroscience", "neuroai"})
+        self.assertEqual(r_neuro_fig1["visual_kind"], "conceptual_figure1_or_schematic")
+        self.assertTrue(any("Bioicons" in s for s in r_neuro_fig1["recommended_stack"]))
+
+        r_brain_map = faa.route_figure_task("Plot Schaefer cortical parcellation R2 across visual cortex ROIs")
+        self.assertEqual(r_brain_map["visual_kind"], "neuro_anatomical_or_cortical_map")
+        self.assertTrue(any("python-ggseg" in s for s in r_brain_map["recommended_stack"]))
+
+        r_ephys = faa.route_figure_task("Plot Neuropixels single-unit spike raster, PSTH, and MEG scalp topomap")
+        self.assertEqual(r_ephys["visual_kind"], "neuro_electrophysiology_or_population_dynamics")
+        self.assertTrue(any("mne-python" in s for s in r_ephys["recommended_stack"]))
+
+        r_quant = faa.route_figure_task("Plot latency vs accuracy trade-off across eight quantization baselines")
+        self.assertEqual(r_quant["visual_kind"], "quantitative_scientific_chart_or_table")
+        self.assertTrue(any("adjustText" in s for s in r_quant["recommended_stack"]))
+
+    def test_fig1_normative_ranking_neuro_filter_and_rivals_mode(self) -> None:
+        mock_records = [
+            {
+                "id": "neurips26-0001",
+                "venue": "NeurIPS 2026",
+                "tier": "poster",
+                "role": "pipeline",
+                "title": "Generic Sparse Routing Pipeline",
+                "claim": "Our pipeline routes tokens in four stages.",
+                "layout": "boxes and arrows",
+                "tags": ["sparse-routing", "kv-cache"],
+                "img": "cc-by",
+            },
+            {
+                "id": "icml26-0002",
+                "venue": "ICML 2026",
+                "tier": "oral",
+                "role": "prior-vs-ours",
+                "title": "Reversible Token Sketching Under Budget Constraints",
+                "claim": "Eviction drops dormant keys permanently; sketching retains them.",
+                "layout": "2 panels left-to-right",
+                "tags": ["sparse-routing", "memory"],
+                "img": "cc-by",
+            },
+            {
+                "id": "iclr26-0003",
+                "venue": "ICLR 2026",
+                "tier": "spotlight",
+                "role": "analysis-finding",
+                "title": "Cortical fMRI Encoding Under Naturalistic Speech",
+                "claim": "Language cortex tracks multi-timescale predictive residuals.",
+                "layout": "stimulus timeline + flatmap",
+                "tags": ["fmri", "cortex", "sparse-routing"],
+                "img": "cc-by",
+            },
+        ]
+        # Normative ranking boosts Oral prior-vs-ours above Poster Bizzwidget pipeline
+        hits = faa.search_fig1_records(mock_records, faa.Fig1Query(query="sparse routing", limit=5))
+        self.assertEqual(hits[0]["id"], "icml26-0002")
+
+        # --neuro filters strictly to brain/neuroscience entries
+        neuro_hits = faa.search_fig1_records(mock_records, faa.Fig1Query(neuro_only=True, limit=5))
+        self.assertEqual([h["id"] for h in neuro_hits], ["iclr26-0003"])
+
+        # Rivals mode ranks closest exact tag overlap ("sparse-routing" + "kv-cache") first
+        rivals = faa.search_fig1_records(
+            mock_records,
+            faa.Fig1Query(tags=("sparse-routing", "kv-cache"), rivals_mode=True, limit=2),
+        )
+        self.assertEqual(rivals[0]["id"], "neurips26-0001")
+
+    def test_opentikz_bioicons_and_deslop_linter(self) -> None:
+        mock_tikz = [
+            {
+                "id": "flash-attention",
+                "type": "example",
+                "name": "FlashAttention",
+                "path": "examples/flash-attention",
+                "license": "CC0-1.0",
+                "featured": True,
+                "requires": ["tikz"],
+                "tags": ["attention", "hbm"],
+                "domain": ["ml"],
+                "description": "SRAM vs HBM tiled attention.",
+            }
+        ]
+        thits = faa.search_opentikz_catalog(mock_tikz, faa.AssetQuery(query="attention", limit=5))
+        self.assertEqual(len(thits), 1)
+        self.assertEqual(thits[0]["id"], "flash-attention")
+
+        mock_icons = [
+            {"name": "Macaque", "category": "Animals", "license": "cc-0", "author": "Ben-Murrell"},
+            {"name": "Motor_neuron", "category": "Human_physiology", "license": "cc-by-4.0", "author": "DBCLS"},
+        ]
+        free_icons = faa.search_bioicons_catalog(mock_icons, faa.AssetQuery(query="macaque neuron", free_only=True))
+        self.assertEqual([ic["name"] for ic in free_icons], ["Macaque"])
+        self.assertIn("No attribution required", free_icons[0]["attribution"])
+
+        all_icons = faa.search_bioicons_catalog(mock_icons, faa.AssetQuery(query="neuron", free_only=False))
+        self.assertIn("via Bioicons.com (CC-BY-4.0)", all_icons[0]["attribution"])
+
+        sloppy_tex = r"""
+        \section{Introduction}
+        This work delves into the intricate tapestry of sparse attention, highlighting its pivotal importance.
+        """
+        rep_slop = lmv.lint_tex_source(sloppy_tex)
+        self.assertFalse(rep_slop["clean"])
+        self.assertGreaterEqual(rep_slop["counts"]["ai_slop_tells"], 2)
+        rep_suppressed = lmv.lint_tex_source(sloppy_tex, check_deslop=False)
+        self.assertTrue(rep_suppressed["clean"])
 
 
 if __name__ == "__main__":

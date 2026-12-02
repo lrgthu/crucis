@@ -44,10 +44,11 @@
        │    • 叙事光谱诊断（Olson `AAA/ABT/DHY`）、Dobzhansky 核心母题、`iABT->cABT->kABT` 浓缩、阴性结果重构与学术报告编排
        │    • 全文—跨图—跨表数字/聚合口径/协议（`P1/P2`）/结论方向一致性锁死协议与 LaTeX 静态审计器（`lint_manuscript_visuals.py`）
        │    • 宏观叙事结构（Schimel OCAR / 预示型 OCAR / 基金 ABDCE / Nature LDR / 沙漏对称 / Rebuttal 回复）
-       │    • 读者预期句法力学（Gopen & Swan Topic -> 强动作动词 -> Stress 闭合 + SCFL 审校）
+       │    • 读者预期句法力学（Gopen & Swan Topic -> 强动作动词 -> Stress 闭合 + SCFL + De-Slop 去 AI 腔）
        └── scientific-figures:
             • 逐图逐表五门论证检视协议（Doumont 一句话结论 + Alley Assertion-Evidence + Frankel & DePace 视觉推演链 + Cargill 图先行）
-            • 视觉感知与标度铁律（Wilke 第 1–29 章 + Rougier 等《更佳科研图表十诫》）
+            • 零记忆 ML + Neuroscience 自动路由（`figure_asset_atlas.py`：Fig1-Atlas 顶会构图 + OpenTikZ 矢量模板 + Bioicons 脑/动物图标 + ggseg/yabplot/pycortex/mne）
+            • 视觉感知与标度铁律（Wilke 第 1–29 章 + Rougier《十诫》+ Hero-Panel 主次权重 + `adjustText` 防碰撞标注）
             • Okabe–Ito 色觉安全配色、期刊精确栏宽预设与无竖线 Booktabs 三线表规范
 
  [独立按需插件: llm-review-triage] （零常驻规则开销 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
