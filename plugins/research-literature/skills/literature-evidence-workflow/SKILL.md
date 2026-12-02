@@ -36,7 +36,7 @@ When a research question is too specific, cross-disciplinary, or mechanism-defin
    - Explicitly write down **Inclusion Criteria** (must-have problem setting, mathematical structure, or empirical regime) and **Exclusion Criteria** (superficially similar buzzwords that solve a different problem).
 2. **Tri-Framing Query Expansion (Round 1 Broad Recall)**:
    - Decompose the question into **3 orthogonal terminological framings** (e.g., *ML/Deep Learning phrasing* vs. *Optimization/Control/Statistics phrasing* vs. *Phenomenon/Failure-mode phrasing*).
-   - Run lightweight candidate recall across arXiv, OpenAlex, and `scholarly_graph.py resolve`.
+   - Run lightweight candidate recall across arXiv, OpenAlex, and `scholarly_graph.py resolve` (plus `pubmed-database`, `literature-search-biorxiv`, and `literature-search-europepmc` when installed and the topic spans neuroscience, biology, or medicine).
 3. **Positive + Negative Seed Graph Pursuit (Round 2+ Snowballing)**:
    - Screen Round 1 abstracts against the rubric:
      - Promote **true hits** to `--seeds` (`positivePaperIds`).
@@ -65,6 +65,7 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
 What this creates inside `<out-dir>/`:
 - `corpus_manifest.json` summarizing provenance tiers (`latex_source`, `oa_pdf_fulltext`, `abstract_only`).
 - Per-paper folders containing flattened, comment-stripped **`fulltext.tex` + `tables.tex`** (for arXiv papers) or page-stamped **`fulltext.txt` (`=== [Page N] ===`)** (for OA PDFs).
+- **Non-arXiv PDF, Figure & Supplement Fallback (`paper-finder` + `paper-processing`, when installed)**: Whenever key papers have no arXiv `.tex` source (e.g., *Nature*/*Science*/*Cell*/PMC/bioRxiv) or require cropped 300-PPI figures and `.xlsx`/`.csv`/`.zip` supplementary table parsing, download via `paper-finder` (`get_papers.py`) and decompose synchronously in the foreground via `paper-processing` (`process_paper.py`, producing `paper_manifest.json` with normalized `[0, 1]` bounding boxes and parsed supplement sheets) rather than settling for `[abstract-only]`.
 
 ### Step 2.2 — Parallel Subagent Screening & Extraction
 
@@ -88,6 +89,7 @@ Outputs:
 1. `evidence_matrix.csv` — Spreadsheet/programmatic table.
 2. `evidence_matrix.md` — Scannable Markdown table + Verbatim Provenance Audit + Exclusion Log.
 3. `comparison_table.tex` — Publication-ready `booktabs` LaTeX table (`\toprule`/`\midrule`/`\bottomrule`, zero vertical bars, caption ABOVE).
+- **Interactive Quantitative Curation Sidecar (`dataset-curator` + `curated-dataset-viewer`, when installed)**: Use `compile_evidence_matrix.py` for mechanistic `Related Work` comparison matrices and LaTeX Booktabs tables; when curating multi-paper quantitative measurement datasets where the user benefits from interactive side-pane sorting/filtering, bounding-box quote inspection, and `.xlsx` export, pair with `dataset-curator` and open `curated-dataset-viewer` (`open_run` / `update_run` + `sidecar://` link).
 
 ---
 

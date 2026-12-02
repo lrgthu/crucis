@@ -128,3 +128,15 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 - `RETRACTED_OR_WITHDRAWN`: **Block silent citation**—surfaces Crossref/OpenAlex retractions and OpenReview `Withdrawn` notices immediately.
 - `UNVERIFIED_HALLUCINATION_RISK`: Could not be verified across any scholarly index—flag explicitly to the user and **never** include in a final `.bib`.
 - `manuscript_cross_check` (when `--tex-dir` is passed): Reports `undefined_cite_keys_in_tex` (preventing `[?]` in compiled PDFs), `duplicate_work_keys` (same paper cited under two different `.bib` keys), and `unused_bib_keys`.
+
+---
+
+## 5. Ecosystem Routing: Official `scientific-literature` & Domain Databases (When Installed)
+
+Use a strict, non-overlapping division of labor alongside companion skills:
+
+1. **Fast `.bib` / LaTeX Gate vs. Deep PDF Claim-Entailment Sidecar**:
+   - **Default Manuscript & `.bib` Gate (`scholarly_graph.py bib-verify`)**: Deterministic, zero-LLM-cost check for `.bib` existence, author/year accuracy, Crossref/OpenAlex/OpenReview preprint-to-published venue upgrades, retractions, and `.tex` `\cite{}` consistency.
+   - **Full-PDF Claim-Entailment Fact-Checking (`citation-checker` + `citation-check-viewer`)**: When the user asks to verify whether full-text PDFs actually support specific attributed prose claims in a manuscript (or wants interactive PDF evidence highlighting in the Citations Viewer sidecar via `load_audit` + `sidecar://` pill link), delegate claim-entailment verification to `citation-checker` and finish with `citation-check-viewer`.
+2. **Biomedical, Preprint & Domain Recall Expansion**:
+   - Pair `lineage` / `citation-audit` with `pubmed-database`, `literature-search-biorxiv`, `literature-search-europepmc`, and `clinical-trials-database` for life-science, neuroscience, or clinical literature, and pull verified dataset BibTeX keys directly from `neuroscience-datasets` (`query_kb.py --ids <id> --bibtex`) when citing neural benchmarks.

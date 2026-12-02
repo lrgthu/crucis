@@ -117,6 +117,57 @@ class TestPluginAndSkillManifests(unittest.TestCase):
         self.assertIn("MUST** read **BOTH** `scientific-writing`", writing_rules)
         self.assertNotIn("pure prose tasks load `scientific-writing` only", writing_rules)
 
+    def test_always_on_plugin_rules_stay_compact_and_versions_sync(self) -> None:
+        marketplace = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        mp_versions = {entry["name"]: entry["version"] for entry in marketplace["plugins"]}
+        total_rule_bytes = 0
+        for pdir in (REPO_ROOT / "plugins").iterdir():
+            if not pdir.is_dir():
+                continue
+            pjson = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                mp_versions.get(pjson["name"]),
+                pjson["version"],
+                f"Version drift between marketplace.json and {pdir}/plugin.json",
+            )
+            rule_file = pdir / "rules" / "AGENTS.md"
+            if rule_file.is_file():
+                rbytes = len(rule_file.read_bytes())
+                self.assertLessEqual(
+                    rbytes,
+                    8000,
+                    f"Always-On rule file {rule_file} ({rbytes} B) exceeds 8 KB per-plugin budget",
+                )
+                total_rule_bytes += rbytes
+        self.assertLessEqual(
+            total_rule_bytes,
+            18500,
+            f"Combined Always-On plugin rules ({total_rule_bytes} B) exceed 18.5 KB suite budget",
+        )
+
+    def test_ecosystem_cross_skill_routing_wired(self) -> None:
+        ideation_md = (REPO_ROOT / "plugins/scientific-ideation/skills/scientific-ideation/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("neuroscience-datasets", ideation_md)
+        self.assertIn("query_kb.py", ideation_md)
+
+        graph_md = (REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-audit/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("citation-checker", graph_md)
+        self.assertIn("citation-check-viewer", graph_md)
+
+        wf_md = (REPO_ROOT / "plugins/research-literature/skills/literature-evidence-workflow/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("paper-finder", wf_md)
+        self.assertIn("paper-processing", wf_md)
+        self.assertIn("curated-dataset-viewer", wf_md)
+
+        comp_md = (REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("neuroscience-datasets", comp_md)
+
+        writing_md = (REPO_ROOT / "plugins/scientific-writing/skills/scientific-writing/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("llm-review-triage", writing_md)
+
+        triage_md = (REPO_ROOT / "plugins/llm-review-triage/skills/llm-review-triage/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("lint_manuscript_visuals.py", triage_md)
+
 
 class TestBibtexAndIdentifierEdgeCases(unittest.TestCase):
     def test_identifier_classification_including_openreview(self) -> None:

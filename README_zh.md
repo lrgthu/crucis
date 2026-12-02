@@ -9,7 +9,7 @@
 
 面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端科研智能体技能套件（Skill Suite）**。
 
-当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`9` 个基于 `uv` 的零配置 Python CLI）：
+当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`10` 个基于 `uv` 的零配置 Python CLI）：
 
 ```text
 原始好奇心 / 种子论文 / 实验反常现象
@@ -152,9 +152,25 @@ TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_rev
 uv run "$TRIAGE_CLI" init-ledger /tmp/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger /tmp/triage_ledger.json --markdown-out ./review_triage_brief.md --strict
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
+
+# 8. ML/Neuroscience 科研图表资产自动路由 + LaTeX 全文/跨表一致性与去 AI 腔静态审计
+FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
+LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+uv run "$FIG_CLI" route --task "画一张猕猴 V4 Utah array 与人类 7T fMRI 脑编码对比的 Figure 1 范式主图"
+uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
+uv run "$LINT_CLI" ./manuscript/main.tex
 ```
 
 *（可选提速配置：如需在超大规模批处理下获得更高专属配额，可在 `~/.env` 中按需配置免费的 `S2_API_KEY`、`OPENALEX_API_KEY` 与 `CROSSREF_MAILTO`，脚本会自动静默读取。）*
+
+---
+
+## 领域知识库与官方科学插件协同路由
+
+当环境中同时安装了领域知识库或 Google Antigravity 官方科学插件时，`GLOBAL_RESEARCH_ROUTER.md` 与各 `SKILL.md` 会自动执行无重叠分工路由：
+- **`neuroscience-datasets`（神经科学数据集知识库）**：在 Stage 0 证伪实验设计、Stage 1 数据集引文核验、Stage 2 数据加载器编写及 Stage 3 脑科学绘图中自动调用 `query_kb.py`，锁死样本量、标准留出划分（如 `NSD shared1000`、`TVSD`、`FALCON`）、防混淆/防预训练泄漏红线与噪声上限（Noise Ceiling）口径。
+- **`scientific-literature`（官方文献套件与交互侧边栏）**：arXiv 论文优先由 `unpack_paper_corpus.py` 解包 `.tex` 源码，常规 `.bib`/OpenReview 核验走零成本的 `scholarly_graph.py bib-verify`；遇到非 arXiv 期刊 PDF、高清配图或 `.xlsx`/`.csv` 补充材料拆解时串联 `paper-finder` + `paper-processing`，生物医学检索联查 `pubmed-database` / `literature-search-biorxiv` / `europepmc`，需要全文 PDF 逐句证据高亮核查或交互式数据表导出时联动 `citation-checker`（`citation-check-viewer` 侧边栏）与 `dataset-curator`（`curated-dataset-viewer` 侧边栏）。
+- **`genomics` · `chemistry` · `structural-biology`**：按领域自动分流基因组变异（`alphagenome-*`、`gnomad`、`clinvar`）、化学信息学（`chembl`、`pubchem`、`rdkit`、`cheminformatics-*`）及三维生物大分子交互可视化（优先调用 `biomolecular-structure-viewer` Mol\* 侧边栏）。
 
 ---
 

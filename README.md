@@ -9,7 +9,7 @@
 
 An end-to-end, **zero-subscription open-stack research skill suite** for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
-Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills + `9` standalone `uv` Python CLIs):
+Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills + `10` standalone `uv` Python CLIs):
 
 ```text
 Raw Curiosity / Seed Papers / Observed Anomaly
@@ -116,7 +116,8 @@ scientific-research-skills/
             │   └── references/{macro-structure-and-sections.md, micro-style-flow-and-condensing.md, scfl-editing-and-examples.md, cross-artifact-consistency-audit.md}
             └── scientific-figures/
                 ├── SKILL.md
-                ├── references/{figure-table-assertion-evidence-audit.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
+                ├── scripts/figure_asset_atlas.py
+                ├── references/{figure-table-assertion-evidence-audit.md, ml-and-neuroscience-figure-workflows.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
                 └── resources/publication_rcparams.py
     └── llm-review-triage/               # Standalone On-Demand Plugin: Area-Chair Filter for AI Reviews
         ├── plugin.json                  # (Intentionally NO rules/AGENTS.md -> 0 Always-On overhead)
@@ -259,7 +260,34 @@ uv run "$TRIAGE_CLI" summarize-ledger /tmp/triage_ledger.json --markdown-out ./r
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
 ```
 
+### 8. Auto-Route ML/Neuroscience `Figure 1` Assets & Lint Manuscript Visual/Table Consistency
+```bash
+FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
+LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
+
+# Auto-route a visualization task & search Oral/Spotlight Figure 1 exemplars, OpenTikZ templates, or Bioicons SVGs
+uv run "$FIG_CLI" route --task "Design Figure 1 architecture diagram for sparse KV-cache transformer routing"
+uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
+uv run "$FIG_CLI" tikz --query "attention" --limit 5
+uv run "$FIG_CLI" bioicons --query "macaque cortex" --free-only
+
+# Lint flattened main.tex + appendix.tex for orphan/out-of-order visuals, cross-table numeric drift, Abstract ABT, & AI-slop tells
+uv run "$LINT_CLI" ./manuscript/main.tex
+```
+
 *(Optional Rate-Limit Keys)*: For heavy batch workloads, literature scripts automatically pick up `S2_API_KEY`, `OPENALEX_API_KEY`, and `CROSSREF_MAILTO` from `~/.env` if defined.
+
+---
+
+## Companion Domain & Official Science Plugin Routing
+
+When installed alongside companion domain knowledge bases or Google Antigravity's official Science plugins, `GLOBAL_RESEARCH_ROUTER.md` and each `SKILL.md` coordinate a clean, zero-overlap division of labor:
+
+| Companion Plugin / KB | How `scientific-research-skills` Routes & Chains Into It |
+| :--- | :--- |
+| **`neuroscience-datasets`** *(Companion KB)* | Automatically queried in **Stage 0 (`scientific-ideation`)**, **Stage 1 (`scholarly-graph-audit`)**, **Stage 2 (`scientific-computing`)**, and **Stage 3 (`scientific-figures`)** via `query_kb.py` to lock verified sample sizes ($N$), canonical holdout splits (`NSD shared1000`, `TVSD`, `FALCON`), confound/leakage guards, noise-ceiling formulas, and dataset BibTeX keys. |
+| **`scientific-literature`** *(Official Plugin + Sidecars)* | `unpack_paper_corpus.py` handles arXiv `.tar.gz` LaTeX first and `scholarly_graph.py bib-verify` runs fast deterministic `.bib`/OpenReview checks; chains into **`paper-finder` + `paper-processing`** for non-arXiv PDFs, cropped 300-PPI figures, and `.xlsx`/`.csv` supplements, **`pubmed-database` / `literature-search-biorxiv` / `europepmc`** for biomedical recall, **`citation-checker` + `citation-check-viewer`** sidecar for full-PDF claim-entailment audits, and **`dataset-curator` + `curated-dataset-viewer`** sidecar for interactive data tables. |
+| **`genomics` · `chemistry` · `structural-biology`** | Routes variant/regulatory queries (`alphagenome-*`, `gnomad`, `clinvar`, `ensembl`, `gtex`), molecular/SAR workflows (`chembl`, `pubchem`, `rdkit`, `cheminformatics-*`), and 3D biomolecular visualization (**`biomolecular-structure-viewer` Mol\* sidecar** preferred over static renders). |
 
 ---
 

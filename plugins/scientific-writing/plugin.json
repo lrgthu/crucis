@@ -1,7 +1,7 @@
 {
   "name": "scientific-writing",
   "displayName": "Scientific Writing & Figures",
-  "version": "1.9.0",
+  "version": "1.9.1",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Global research communication suite: scientific-writing (Schimel + Olson ABT + Gopen & Swan + De-Slop + Anti-Patchwork + Cross-Artifact Consistency; auto-loads scientific-figures) and scientific-figures (5-Gate Assertion-Evidence Audit + Automatic ML/Neuroscience Router via Fig1-Atlas/OpenTikZ/Bioicons/ggseg/yabplot + Wilke/Rougier).",

@@ -42,6 +42,9 @@ Load the reference module(s) matching your current ideation step, and validate c
    - **Never brainstorm from parametric memory alone.** Read `scholarly-graph-audit` (`SKILL.md`) and run:
      - `scholarly_graph.py lineage` on 1–4 seed papers to inspect `active_frontier` and `semantic_siblings` (**Anti-Scoop Check**—catch concurrent preprints using different terminology!).
      - `scholarly_graph.py citation-audit` / `tex-context` (or `unpack_paper_corpus.py` on 3–6 frontier `.tex` sources) to extract **verbatim failure modes, hidden assumptions, and trade-off walls** (`Camp A sacrifices X` vs. `Camp B requires O(N^2)`).
+3. **Ground in Domain Knowledge Bases & Scientific Databases (When Applicable)**:
+   - **Neuroscience / Brain / NeuroAI / BCI / Connectomics**: Read `neuroscience-datasets` (`SKILL.md`, when installed) and run `query_kb.py --pitfalls --show-cards` **before** proposing datasets or Crucial Experiments—locking verified sample sizes ($N$), canonical holdout splits (`NSD shared1000`, `UT-Speech wheretheressmoke`, `TVSD` 30-repeat test, `FALCON` held-out days), and noise-ceiling estimators while rejecting known confounded setups (`Spampinato` block design, `ZuCo` teacher-forcing leakage, `Open-fMIND`/`TUEG` upstream overlap).
+   - **Biomedical / Genomics / Chemistry / Structural Biology**: Cross-check biological or chemical feasibility via `pubmed-database` / `literature-search-biorxiv`, `gnomad-database` / `clinvar-database` / `alphagenome-*`, `chembl-database` / `pubchem-database`, or `uniprot-database` / `pdb-database` when installed.
 
 ### Phase 2: Orthogonal Divergent Generation Across Distinct Axes (`Hamming 1986 · Si et al. F7`)
 

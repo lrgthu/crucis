@@ -81,7 +81,7 @@ First, **auto-dispatch by domain & visual kind** via [ml-and-neuroscience-figure
 4. **Balanced Context Grids & Multi-Panel Alignment (Ch. 21, 23, 26)**:
    - Draw light-gray major gridlines **perpendicular to the variable of interest** (horizontal for time series/vertical bars; vertical for horizontal bars/dot plots; **`x = y` diagonal ONLY without rectangular grid** for paired scatters). Never strip context so far that bars/facets float in space.
    - **Small Multiples**: Enforce identical axis ranges across facets and logical panel ordering. **Compound Figures**: Enforce one **unified visual language** (identical category colors and left-to-right order across all panels), aligned spines/baselines, and discreet page-number-style `a, b` / `A, B` labels.
-   - **Ban Gratuitous & Static 3D** (Ch. 26): Replace 3D pies/bars/scatters with 2D Trellis/facets or multi-encoding 2D plots (use interactive sidecar viewers for 3D biomolecules).
+   - **Ban Gratuitous & Static 3D** (Ch. 26): Replace 3D pies/bars/scatters with 2D Trellis/facets or multi-encoding 2D plots (for 3D proteins/nucleic acids/complexes, delegate to `biomolecular-structure-viewer` Mol* sidecar + `sidecar://` pill link when installed, falling back to `pymol` only for static manuscript renders).
 
 ---
 

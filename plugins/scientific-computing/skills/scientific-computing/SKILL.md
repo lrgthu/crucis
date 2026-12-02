@@ -39,6 +39,9 @@ Load the reference module(s) matching your task, and use the bundled scripts in 
    - Separate **importable core algorithms (`src/<pkg>/`)** from **CLI driver scripts (`scripts/`)**. Never trap reusable scientific logic inside Jupyter notebooks or top-level scripts without `def main() -> None:` + `if __name__ == "__main__":`.
    - Declare dependencies explicitly in `pyproject.toml` (locked via `uv.lock`) or PEP 723 inline `# /// script` headers for standalone utilities.
    - **Never comment/uncomment code blocks to toggle experiments**—use typed CLI flags (`argparse` / `absl.flags`) or frozen `@dataclass` configs.
+2. **Domain Knowledge Base & Memory-Safe Compute Preflight**:
+   - **Neuroscience / Brain / NeuroAI / BCI Datasets**: Before writing dataloaders, splitters, or evaluation scripts for neural recordings, query `neuroscience-datasets` (`query_kb.py --pitfalls --show-cards`, when installed) to lock canonical holdout splits (`NSD shared1000`, `UT-Speech wheretheressmoke`, `TVSD` 30-repeat test, `FALCON` held-out days), stimulus-alignment rules, local mirror paths, and exact noise-ceiling formulas (`ncsnr`, `SPE`, `cvPCA`, `co-bps`).
+   - **Memory-Bounded Streaming & Compute-Plane Discipline**: Never pre-materialize multi-split dense `float64` kernel or cohort stacks in interactive workstation RAM when lazy per-split operators, low-rank factors, or memory-mapped (`mmap_mode="r"`, HDF5/Zarr) readers suffice; route large multi-subject sweeps or heavy GPU training to dedicated compute nodes when configured.
 
 ### Phase 2: Cognitive Chunking & Google-Style Scientific Python (`Wilson 2014 §1, §4, §7` · `Google §2–3`)
 
