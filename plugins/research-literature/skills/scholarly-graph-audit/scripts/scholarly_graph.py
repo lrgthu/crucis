@@ -418,7 +418,7 @@ def from_s2_paper(data: dict[str, Any]) -> dict[str, Any]:
         "s2_id": data.get("paperId"),
         "openalex_id": None,
         "pmid": ext.get("PubMed"),
-        "citation_count": data.get("citationCount") or 0,
+        "citation_count": int(data["citationCount"]) if data.get("citationCount") is not None else None,
         "influential_citation_count": data.get("influentialCitationCount") or 0,
         "is_retracted": False,
         "tldr": tldr,
@@ -491,7 +491,7 @@ def from_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         "s2_id": None,
         "openalex_id": oa_id,
         "pmid": pmid,
-        "citation_count": work.get("cited_by_count") or 0,
+        "citation_count": int(work["cited_by_count"]) if work.get("cited_by_count") is not None else None,
         "influential_citation_count": 0,
         "is_retracted": bool(work.get("is_retracted")),
         "tldr": None,
@@ -503,11 +503,46 @@ def from_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+WILEY_BACKFILE_DOI_YEAR_RE = re.compile(r"\.((?:18|19|20)\d{2})\.tb\d+", flags=re.IGNORECASE)
+
+
+def is_print_shell_doi(doi: str | None) -> bool:
+    """Returns True for Curran Associates print-volume shell DOIs (10.52202/*) that split citation graphs."""
+    return bool(doi and doi.strip().lower().startswith("10.52202/"))
+
+
+def detect_backfile_true_year(
+    input_year: int | None, resolved_year: int | None, doi: str | None
+) -> int | None:
+    """Detects digitized back-catalog year inflation (e.g. 1943 paper deposited as 2010 in Crossref)."""
+    if doi:
+        m = WILEY_BACKFILE_DOI_YEAR_RE.search(doi)
+        if m:
+            doi_yr = int(m.group(1))
+            if resolved_year and resolved_year >= doi_yr + 5:
+                return doi_yr
+    if input_year and resolved_year and input_year < 2002 and resolved_year >= input_year + 8:
+        return input_year
+    return None
+
+
 def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
     merged = dict(base)
+    base_cit = merged.get("citation_count")
+    extra_cit = extra.get("citation_count")
+    skip_shell_doi = (
+        is_print_shell_doi(extra.get("doi"))
+        and bool(merged.get("arxiv_id") or merged.get("url"))
+        and (base_cit or 0) >= 10
+        and (extra_cit or 0) < 0.4 * (base_cit or 0)
+    )
     for k in ("s2_id", "openalex_id", "doi", "arxiv_id", "pmid", "tldr", "abstract", "oa_pdf_url", "url"):
+        if k in ("doi", "url") and skip_shell_doi:
+            continue
         if not merged.get(k) and extra.get(k):
             merged[k] = extra[k]
+    if skip_shell_doi:
+        merged["skipped_print_shell_doi"] = extra.get("doi")
     if not merged.get("authors") and extra.get("authors"):
         merged["authors"] = extra["authors"]
     if extra.get("is_published_venue") and not merged.get("is_published_venue"):
@@ -519,7 +554,10 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
         merged["venue"] = extra["venue"]
     if not merged.get("year") and extra.get("year"):
         merged["year"] = extra["year"]
-    merged["citation_count"] = max(merged.get("citation_count") or 0, extra.get("citation_count") or 0)
+    if base_cit is None and extra_cit is None:
+        merged["citation_count"] = None
+    else:
+        merged["citation_count"] = max(base_cit or 0, extra_cit or 0)
     merged["influential_citation_count"] = max(
         merged.get("influential_citation_count") or 0,
         extra.get("influential_citation_count") or 0,
@@ -572,7 +610,7 @@ def fetch_arxiv_metadata(http: CachedHttpClient, arxiv_id: str) -> dict[str, Any
             "s2_id": None,
             "openalex_id": None,
             "pmid": None,
-            "citation_count": 0,
+            "citation_count": None,
             "influential_citation_count": 0,
             "is_retracted": False,
             "tldr": None,
@@ -1747,6 +1785,14 @@ def verify_bibliography(
         orig_venue = f.get("booktitle") or f.get("journal") or ""
         orig_was_preprint = is_preprint_venue(orig_venue) or entry["entry_type"] == "misc"
         in_years = re.findall(r"\d{4}", f.get("year") or "")
+        in_yr_int = int(in_years[0]) if in_years else None
+        res_yr_int = int(resolved["year"]) if resolved.get("year") else None
+        true_backfile_yr = detect_backfile_true_year(in_yr_int, res_yr_int, resolved.get("doi"))
+        backfile_conflict: dict[str, int] | None = None
+        if true_backfile_yr is not None and res_yr_int is not None:
+            backfile_conflict = {"deposited_year": res_yr_int, "preserved_year": true_backfile_yr}
+            resolved = dict(resolved)
+            resolved["year"] = true_backfile_yr
 
         if is_ret:
             status = "RETRACTED_OR_WITHDRAWN"
@@ -1754,7 +1800,7 @@ def verify_bibliography(
             status = "METADATA_AUTHOR_MISMATCH"
         elif orig_was_preprint and resolved.get("is_published_venue") and f.get("title"):
             status = "UPGRADE_AVAILABLE_TO_PUBLISHED"
-        elif in_years and resolved.get("year") and abs(int(in_years[0]) - int(resolved["year"])) > 1 and not orig_was_preprint:
+        elif in_yr_int and resolved.get("year") and abs(in_yr_int - int(resolved["year"])) > 1 and not orig_was_preprint:
             status = "METADATA_YEAR_MISMATCH"
         elif resolved.get("is_published_venue"):
             status = "VERIFIED_PUBLISHED"
@@ -1779,6 +1825,7 @@ def verify_bibliography(
                 "key": out_key,
                 "status": status,
                 "has_correction": has_corr,
+                "backfile_year_conflict": backfile_conflict,
                 "crossref_updates": cr.get("updates", []),
                 "resolved": resolved_clean,
                 "canonical_bibtex": canonical_bib,

@@ -19,6 +19,7 @@ Audits LaTeX manuscripts (flattening `\input{}` / `\include{}` across main text 
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import json
 from pathlib import Path
 import re
@@ -756,11 +757,139 @@ def lint_ai_slop_tells(prose_only: str) -> list[dict[str, str]]:
     return hits[:25]
 
 
+CITE_GROUP_RE = re.compile(
+    r"\\(?:citeauthor|citealp|citet|citep|autocite|parencite|textcite|cite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
+)
+ORIGIN_CLAIM_RE = re.compile(
+    r"\b(?:first\s+(?:shown|showed|reported|described|demonstrated|proposed|identified|observed|introduced|established|discovered)|"
+    r"was\s+(?:first\s+)?(?:coined|pioneered|originated)|"
+    r"pioneered\s+by|seminal\s+(?:work|paper|study)|dates?\s+back\s+to)\b",
+    flags=re.IGNORECASE,
+)
+SELF_CONTRIB_RE = re.compile(
+    r"\b(?:we|our\s+(?:method|work|model|approach|study|framework|paper)|in\s+this\s+(?:paper|work|study))\b",
+    flags=re.IGNORECASE,
+)
+KEY_YEAR_RE = re.compile(r"((?:18|19|20)\d{2})")
+BIB_ENTRY_HEAD_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
+BIB_YEAR_FIELD_RE = re.compile(r"\byear\s*=\s*[\{\"']?\s*((?:18|19|20)\d{2})\b", flags=re.IGNORECASE)
+
+
+def parse_bib_years(bib_text: str) -> dict[str, int]:
+    """Extracts a lightweight `{cite_key: year}` map from BibTeX content."""
+    years: dict[str, int] = {}
+    parts = re.split(r"(?=@\w+\s*\{)", bib_text)
+    for part in parts:
+        mh = BIB_ENTRY_HEAD_RE.match(part.strip())
+        my = BIB_YEAR_FIELD_RE.search(part)
+        if mh and my:
+            years[mh.group(1).strip()] = int(my.group(1))
+    return years
+
+
+def extract_tex_cited_keys(clean_tex: str) -> set[str]:
+    """Returns all citation keys referenced via `\\cite*` commands in comment-stripped TeX."""
+    keys: set[str] = set()
+    for m in CITE_GROUP_RE.finditer(clean_tex):
+        for raw_k in m.group(1).split(","):
+            if raw_k.strip():
+                keys.add(raw_k.strip())
+    return keys
+
+
+def split_prose_sentences_keep_cites(prose_only: str) -> list[str]:
+    """Splits LaTeX prose into sentences while preserving `\\cite*` commands and `et al.`."""
+    txt = re.sub(r"\\(?:section|subsection|subsubsection|paragraph)\*?\{[^{}]*\}", ". ", prose_only)
+    txt = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), txt)
+    txt = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", txt)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return [
+        p.replace("<DOT>", ".").strip()
+        for p in re.split(r"[.!?]+(?:\s+|$)", txt)
+        if len(p.split()) >= 3
+    ]
+
+
+def lint_priority_claims(
+    prose_only: str, bib_years: Mapping[str, int] | None = None
+) -> list[dict[str, Any]]:
+    """Checks origin/priority claims for missing citations or inverted chronological order."""
+    by_key = bib_years or {}
+    issues: list[dict[str, Any]] = []
+    for sent in split_prose_sentences_keep_cites(prose_only):
+        if not ORIGIN_CLAIM_RE.search(sent) or SELF_CONTRIB_RE.search(sent):
+            continue
+        groups = list(CITE_GROUP_RE.finditer(sent))
+        if not groups and not KEY_YEAR_RE.search(sent):
+            issues.append({
+                "code": "UNCITED_ORIGIN_CLAIM",
+                "sentence": sent[:220],
+                "message": "Origin/priority claim names no source; cite the earliest primary paper.",
+            })
+            continue
+        for gm in groups:
+            keys = [k.strip() for k in gm.group(1).split(",") if k.strip()]
+            if len(keys) < 2:
+                continue
+            key_years: list[tuple[str, int]] = []
+            for k in keys:
+                yr = by_key.get(k)
+                if yr is None:
+                    ym = KEY_YEAR_RE.search(k)
+                    yr = int(ym.group(1)) if ym else None
+                if yr is not None:
+                    key_years.append((k, yr))
+            if len(key_years) >= 2:
+                yrs = [y for _, y in key_years]
+                if yrs != sorted(yrs):
+                    ordered = [k for k, _ in sorted(key_years, key=lambda x: x[1])]
+                    issues.append({
+                        "code": "OUT_OF_ORDER_PRIORITY_CITATIONS",
+                        "cited_keys": keys,
+                        "years": yrs,
+                        "expected_oldest_first": ordered,
+                        "sentence": sent[:220],
+                    })
+    return issues
+
+
+def lint_section_citation_overlap(
+    clean_tex: str, min_shared: int = 8
+) -> list[dict[str, Any]]:
+    """Reports pairs of manuscript sections sharing >= min_shared identical citations."""
+    headings = list(SECTION_HEADING_RE.finditer(clean_tex))
+    if len(headings) < 2:
+        return []
+    sec_cites: list[tuple[str, set[str]]] = []
+    for idx, hm in enumerate(headings):
+        start = hm.end()
+        end = headings[idx + 1].start() if idx + 1 < len(headings) else len(clean_tex)
+        title = re.sub(r"\s+", " ", hm.group(1)).strip()
+        cset = extract_tex_cited_keys(clean_tex[start:end])
+        if len(cset) >= min_shared:
+            sec_cites.append((title, cset))
+    overlaps: list[dict[str, Any]] = []
+    for i, (sec_a, set_a) in enumerate(sec_cites):
+        for sec_b, set_b in sec_cites[i + 1 :]:
+            shared = sorted(set_a & set_b)
+            if len(shared) >= min_shared:
+                overlaps.append({
+                    "section_a": sec_a,
+                    "section_b": sec_b,
+                    "shared_count": len(shared),
+                    "shared_keys_sample": shared[:12],
+                })
+    return overlaps
+
+
 def lint_tex_source(
     tex_text: str,
     check_abstract: bool = True,
     check_consistency: bool = True,
     check_deslop: bool = True,
+    check_priority: bool = True,
+    bib_years: Mapping[str, int] | None = None,
+    baseline_tex: str | None = None,
 ) -> dict[str, Any]:
     clean_tex = strip_comments(tex_text)
 
@@ -901,11 +1030,18 @@ def lint_tex_source(
                 }
             )
 
-    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. Anti-AI-Slop (De-Slop) Tells
+    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. De-Slop + 10. Priority, Overlap & Baseline Cites
     has_body = bool(sections_index or declared_figures or declared_tables)
     cross_table_conflicts = lint_cross_table_consistency(declared_tables) if check_consistency else []
     abstract_unmatched_numbers = lint_abstract_body_numbers(clean_tex, has_body) if check_consistency else []
     ai_slop_tells = lint_ai_slop_tells(prose_only) if check_deslop else []
+    priority_claim_issues = lint_priority_claims(prose_only, bib_years) if check_priority else []
+    section_citation_overlaps = lint_section_citation_overlap(clean_tex)
+    dropped_baseline_citations = (
+        sorted(extract_tex_cited_keys(strip_comments(baseline_tex)) - extract_tex_cited_keys(clean_tex))
+        if baseline_tex is not None
+        else []
+    )
 
     return {
         "counts": {
@@ -920,6 +1056,9 @@ def lint_tex_source(
             "cross_table_conflicts": len(cross_table_conflicts),
             "abstract_unmatched_numbers": len(abstract_unmatched_numbers),
             "ai_slop_tells": len(ai_slop_tells),
+            "priority_claim_issues": len(priority_claim_issues),
+            "section_citation_overlaps": len(section_citation_overlaps),
+            "dropped_baseline_citations": len(dropped_baseline_citations),
         },
         "clean": not (
             orphan_visuals
@@ -931,11 +1070,16 @@ def lint_tex_source(
             or cross_table_conflicts
             or abstract_unmatched_numbers
             or ai_slop_tells
+            or priority_claim_issues
+            or dropped_baseline_citations
         ),
         "visual_inventory": visual_inventory,
         "cross_table_conflicts": cross_table_conflicts,
         "abstract_unmatched_numbers": abstract_unmatched_numbers,
         "ai_slop_tells": ai_slop_tells,
+        "priority_claim_issues": priority_claim_issues,
+        "section_citation_overlaps": section_citation_overlaps,
+        "dropped_baseline_citations": dropped_baseline_citations,
         "orphan_visuals": orphan_visuals,
         "out_of_order_callouts": out_of_order,
         "undefined_visual_refs": undefined_visual_refs,
@@ -953,10 +1097,14 @@ def main() -> None:
     parser.add_argument("--no-abstract-lint", action="store_true", help="Skip Abstract AAA/DHY narrative spectrum checks")
     parser.add_argument("--no-consistency-lint", action="store_true", help="Skip cross-table and abstract-body numeric consistency checks")
     parser.add_argument("--no-deslop-lint", action="store_true", help="Skip AI-slop prose phrase checks")
+    parser.add_argument("--no-priority-lint", action="store_true", help="Skip origin-claim chronological priority checks")
+    parser.add_argument("--bib", help="Optional .bib path for resolving citation years in priority checks")
+    parser.add_argument("--baseline-tex", help="Optional prior .tex file/dir to guard against silently dropped citations")
     parser.add_argument("--output", "-o", help="Optional JSON report output path")
     args = parser.parse_args()
 
     p = Path(args.target).expanduser().resolve()
+    base_dir = p.parent if p.is_file() else p
     if p.is_file():
         full_tex = flatten_manuscript(p)
     else:
@@ -967,11 +1115,27 @@ def main() -> None:
         else:
             full_tex = "\n".join(t.read_text(encoding="utf-8", errors="ignore") for t in tex_files)
 
+    bib_years: dict[str, int] = {}
+    bib_files = [Path(args.bib).expanduser()] if args.bib else sorted(base_dir.glob("*.bib"))
+    for bf in bib_files:
+        if bf.is_file():
+            bib_years.update(parse_bib_years(bf.read_text(encoding="utf-8", errors="ignore")))
+
+    baseline_str: str | None = None
+    if args.baseline_tex:
+        bp = Path(args.baseline_tex).expanduser().resolve()
+        baseline_str = flatten_manuscript(bp) if bp.is_file() else "\n".join(
+            t.read_text(encoding="utf-8", errors="ignore") for t in sorted(bp.rglob("*.tex"))
+        )
+
     report = lint_tex_source(
         full_tex,
         check_abstract=not args.no_abstract_lint,
         check_consistency=not args.no_consistency_lint,
         check_deslop=not args.no_deslop_lint,
+        check_priority=not args.no_priority_lint,
+        bib_years=bib_years,
+        baseline_tex=baseline_str,
     )
     out_str = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:

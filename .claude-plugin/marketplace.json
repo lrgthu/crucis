@@ -6,7 +6,7 @@
   },
   "metadata": {
     "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim macro compilation & anti-patchwork scholarly writing, 5-gate + blind-readout publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
-    "version": "2.4.0"
+    "version": "2.4.1"
   },
   "plugins": [
     {
@@ -20,7 +20,7 @@
       "name": "research-literature",
       "source": "./plugins/research-literature",
       "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), disconfirming-counterexample deep recall & parallel evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "license": "MIT"
     },
     {
@@ -34,7 +34,7 @@
       "name": "scientific-writing",
       "source": "./plugins/scientific-writing",
       "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim Macro Compilation & Weight-Covariance Decomposition, De-Slop prose cleaning, Olson ABT/Narrative Spectrum, 5-Gate + Blind-Reader Figure/Table Audit, Automatic ML & Neuroscience Visual Routing, and Wilke + Rougier figure & Booktabs engineering.",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "license": "MIT"
     },
     {

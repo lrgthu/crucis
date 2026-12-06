@@ -240,6 +240,45 @@ class TestBibtexAndIdentifierEdgeCases(unittest.TestCase):
                 {"rafailov2023dpo", "ouyang2022training", "jiang2026ddpo", "extra2024", "schulz2025new"},
             )
 
+    def test_curran_print_shell_doi_backfile_years_and_unknown_citations(self) -> None:
+        # 1. Unknown != 0 when merging two unindexed records (arXiv + OpenReview)
+        ax_rec = {"title": "New Preprint", "arxiv_id": "2601.12345", "url": "https://arxiv.org/abs/2601.12345", "citation_count": None}
+        or_rec = {"title": "New Preprint", "venue": "ICLR 2026", "is_published_venue": True, "citation_count": None}
+        merged_unindexed = sg.merge_paper_records(ax_rec, or_rec)
+        self.assertIsNone(merged_unindexed["citation_count"])
+        self.assertTrue(merged_unindexed["is_published_venue"])
+
+        # 2. Curran 10.52202/* low-citation print shell upgrades venue without clobbering canonical URL/DOI or 40x citations
+        base_high = {
+            "title": "MindEye fMRI Reconstruction",
+            "arxiv_id": "2305.17804",
+            "url": "https://arxiv.org/abs/2305.17804",
+            "citation_count": 42,
+            "is_published_venue": False,
+        }
+        curran_shell = {
+            "title": "MindEye fMRI Reconstruction",
+            "doi": "10.52202/079017-0123",
+            "url": "https://doi.org/10.52202/079017-0123",
+            "venue": "Advances in Neural Information Processing Systems",
+            "year": 2023,
+            "citation_count": 9,
+            "is_published_venue": True,
+        }
+        merged_curran = sg.merge_paper_records(base_high, curran_shell)
+        self.assertIsNone(merged_curran.get("doi"))
+        self.assertEqual(merged_curran["skipped_print_shell_doi"], "10.52202/079017-0123")
+        self.assertEqual(merged_curran["citation_count"], 42)
+        self.assertTrue(merged_curran["is_published_venue"])
+
+        # 3. Wiley backfile digitization year conflict (Lorenz 1943 deposited as 2010; Seyfarth 1991 deposited as 2008)
+        self.assertEqual(
+            sg.detect_backfile_true_year(None, 2010, "10.1111/j.1439-0310.1943.tb00655.x"),
+            1943,
+        )
+        self.assertEqual(sg.detect_backfile_true_year(1991, 2008, "10.1159/000114363"), 1991)
+        self.assertIsNone(sg.detect_backfile_true_year(2023, 2024, "10.1038/s41586-024-00001-1"))
+
 
 class TestMatrixAndCitationMapCompilers(unittest.TestCase):
     def test_booktabs_tabularx_math_and_alignment(self) -> None:
@@ -308,6 +347,8 @@ class TestMatrixAndCitationMapCompilers(unittest.TestCase):
         self.assertIn("btnCopyBib", html)
         self.assertIn("Copy BibTeX", html)
         self.assertIn('[class*="bg-[var(--card)]"]', html)
+        self.assertIn("Unknown != 0", html)
+        self.assertIn("'Unknown'", html)
 
 
 class TestProseVisualSymbiosisLinter(unittest.TestCase):
@@ -570,6 +611,39 @@ class TestProseVisualSymbiosisLinter(unittest.TestCase):
         self.assertFalse(rep["clean"])
         # 91.5 matches directly, 3.2 matches 91.5 - 88.3, while stale 0.2189 is flagged!
         self.assertEqual([u["number"] for u in rep["abstract_unmatched_numbers"]], ["0.2189"])
+
+    def test_priority_order_uncited_origin_overlap_and_dropped_citations(self) -> None:
+        # Self-contribution origin claims are exempt
+        self_tex = r"""
+        \section{Introduction}
+        In this paper, we introduce the first linear-time anchor router for long-context decoding.
+        """
+        self.assertTrue(lmv.lint_tex_source(self_tex)["clean"])
+
+        # Inverted priority citation order + uncited historical origin claim + 8-key section overlap + dropped baseline cite
+        shared_cites = r"\citep{r1, r2, r3, r4, r5, r6, r7, r8}"
+        flawed_tex = (
+            "\\section{Introduction}\n"
+            "Object selectivity in inferotemporal cortex was first shown in macaques \\citep{tanaka1996, desimone1984}.\n"
+            "Non-invasive magnetic cortex stimulation was pioneered in human motor cortex.\n"
+            f"Prior work explored routing {shared_cites}.\n"
+            "\\section{Related Work}\n"
+            f"The same argument is repeated with identical citations {shared_cites}.\n"
+        )
+        baseline_tex = flawed_tex + "\nEarlier foundation \\citep{barker1985tms}.\n"
+        rep = lmv.lint_tex_source(
+            flawed_tex,
+            bib_years={"tanaka1996": 1996, "desimone1984": 1984},
+            baseline_tex=baseline_tex,
+        )
+        self.assertFalse(rep["clean"])
+        p_codes = {it["code"] for it in rep["priority_claim_issues"]}
+        self.assertEqual(p_codes, {"OUT_OF_ORDER_PRIORITY_CITATIONS", "UNCITED_ORIGIN_CLAIM"})
+        inv = [it for it in rep["priority_claim_issues"] if it["code"] == "OUT_OF_ORDER_PRIORITY_CITATIONS"][0]
+        self.assertEqual(inv["expected_oldest_first"], ["desimone1984", "tanaka1996"])
+        self.assertEqual(len(rep["section_citation_overlaps"]), 1)
+        self.assertEqual(rep["section_citation_overlaps"][0]["shared_count"], 8)
+        self.assertEqual(rep["dropped_baseline_citations"], ["barker1985tms"])
 
 
 class TestScientificComputingTools(unittest.TestCase):

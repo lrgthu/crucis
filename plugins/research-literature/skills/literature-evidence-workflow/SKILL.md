@@ -36,9 +36,9 @@ When a research question is too specific, cross-disciplinary, or mechanism-defin
 
 1. **Pre-Register the Screening Rubric BEFORE Searching**:
    - Explicitly write down **Inclusion Criteria** (must-have problem setting, mathematical structure, or empirical regime) and **Exclusion Criteria** (superficially similar buzzwords that solve a different problem).
-2. **Tri-Framing Query Expansion (Round 1 Broad Recall)**:
-   - Decompose the question into **3 orthogonal terminological framings** (e.g., *ML/Deep Learning phrasing* vs. *Optimization/Control/Statistics phrasing* vs. *Phenomenon/Failure-mode phrasing*).
-   - Run lightweight candidate recall across arXiv, OpenAlex, and `scholarly_graph.py resolve` (plus `pubmed-database`, `literature-search-biorxiv`, and `literature-search-europepmc` when installed and the topic spans neuroscience, biology, or medicine).
+2. **Tri-Framing Query Expansion + Mandatory `Antecedents` Pass (Round 1 Broad Recall)**:
+   - Decompose the question into **3 orthogonal terminological framings** (e.g., *ML/Deep Learning phrasing* vs. *Optimization/Control/Statistics phrasing* vs. *Phenomenon/Failure-mode phrasing*) **plus a dedicated `Antecedents` pass targeting foundational work $\ge 5$ years old** (defeating recency bias where a field looks only 5 years old; apply higher citation/impact thresholds to works $>5$ years old while keeping recent $\le 5$-year works uncapped).
+   - **Seed Hygiene**: Seed only with verified DOIs/arXiv IDs or bare titles—never pass unverified remembered `Author (Year)` strings, which induce hallucinated attributions. Run lightweight candidate recall across arXiv, OpenAlex, and `scholarly_graph.py resolve` (plus `pubmed-database`, `literature-search-biorxiv`, and `literature-search-europepmc` when installed and the topic spans neuroscience, biology, or medicine).
 3. **Positive + Negative Seed Graph Pursuit (Round 2+ Snowballing)**:
    - Screen Round 1 abstracts against the rubric:
      - Promote **true hits**—*including* **same-split, same-metric counterexamples that report null or opposite conclusions**—to `--seeds` (`positivePaperIds`). Disconfirming papers under matched protocols are your highest-value reads and can save an entire redundant experiment!

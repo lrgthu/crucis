@@ -162,10 +162,12 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
     let lastMouse = { x: 0, y: 0 };
 
     const nodes = GRAPH.nodes.map((n, idx) => {
-      const cit = Math.max(0, n.citation_count || 0);
-      const rBase = n.role === 'seed' ? 11 : Math.min(13, Math.max(5.5, 4.5 + Math.log10(cit + 1) * 2.2));
+      const hasCitations = n.citation_count !== null && n.citation_count !== undefined;
+      const cit = hasCitations ? Math.max(0, Number(n.citation_count)) : 0;
+      const rBase = n.role === 'seed' ? 11 : (hasCitations ? Math.min(13, Math.max(5.5, 4.5 + Math.log10(cit + 1) * 2.2)) : 6.2);
       return {
         ...n,
+        hasCitations,
         idx,
         r: rBase,
         x: 0, y: 0,
@@ -373,8 +375,18 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         ctx.beginPath();
         ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-        ctx.fillStyle = n.is_retracted ? '#D55E00' : (ROLE_COLORS[n.role] || '#56B4E9');
-        ctx.fill();
+        const nodeColor = n.is_retracted ? '#D55E00' : (ROLE_COLORS[n.role] || '#56B4E9');
+        if (n.hasCitations) {
+          ctx.fillStyle = nodeColor;
+          ctx.fill();
+        } else {
+          // Unknown != 0: draw hollow ring when citation count is unindexed/unknown
+          ctx.fillStyle = theme.isLight ? '#ffffff' : '#0f172a';
+          ctx.fill();
+          ctx.strokeStyle = nodeColor;
+          ctx.lineWidth = 2.0;
+          ctx.stroke();
+        }
 
         // Compact direct label for seeds, hovered/selected, or high-overlap roots
         if (isSel || isHov || n.role === 'seed' || (n.seed_overlap || 0) >= 2) {
@@ -433,7 +445,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <p class="text-[var(--muted-foreground)]">${escapeHtml(authorsStr || 'Authors unavailable')}</p>
         <div class="flex flex-wrap gap-x-3 gap-y-1 py-1.5 border-y border-[var(--card-border)] font-mono text-[11px]">
           <span>Year: <strong>${escapeHtml(n.year || 'N/A')}</strong></span>
-          <span>Citations: <strong>${Number(n.citation_count || 0).toLocaleString()}</strong></span>
+          <span>Citations: <strong>${n.hasCitations ? Number(n.citation_count).toLocaleString() : 'Unknown'}</strong></span>
           ${n.influential_citation_count ? `<span>Influential: <strong>${n.influential_citation_count}</strong></span>` : ''}
           ${n.seed_overlap ? `<span>Seed Links: <strong>${n.seed_overlap}</strong></span>` : ''}
         </div>

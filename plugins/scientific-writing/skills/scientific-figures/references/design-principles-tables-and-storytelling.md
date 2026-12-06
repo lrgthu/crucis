@@ -81,7 +81,7 @@ Never leave opaque overlapping points (`N > 50` or rounded values) hiding subgro
 - **Solid colored/gray fills** form coherent perceptual objects and avoid figure-ground optical illusions caused by hollow outlines, cross-hatching, and stippling:
   - **Histograms & Bar Plots**: Fill bars with solid muted color or gray (hollow outlined bars make gaps indistinguishable from bars!).
   - **Density Plots**: Use semi-transparent shaded areas (`fill_between(..., alpha=0.35)`) + crisp darker outline rather than porous dashed black-and-white lines.
-  - **Scatter Plots**: Use **solid filled shapes** (`o`, `s`, `^`, `D`) rather than noisy open circles/crosses (`+`, `x`, hollow `o`); handle overlap via `alpha`/jitter/hexbin.
+  - **Scatter Plots**: Use **solid filled shapes** (`o`, `s`, `^`, `D`) rather than noisy open circles/crosses (`+`, `x`, hollow `o`); handle overlap via `alpha`/jitter/hexbin. **Exception (`Unknown ≠ 0` Law)**: When bubble/dot size encodes a non-negative count (e.g., citation count or sample size) and a record's count is *missing/unindexed* (`None`/`NaN`), **never** plot it at `0`—draw it as a distinct **hollow ring** (`facecolor="none"`) with a legend note so missing metadata never masquerades as zero!
   - **Boxplots**: Give boxes a light interior fill (`#E5E5E5` or pastel tint) so adjacent boxes separate cleanly from whitespace.
 
 ### Law 10: Don't Go 3D (Ch. 26, Rougier Rule 7)
