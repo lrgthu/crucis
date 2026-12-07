@@ -26,7 +26,6 @@ Provides six deterministic subcommands:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
 import dataclasses
 import json
 import math
@@ -35,10 +34,11 @@ import pathlib
 import re
 import sys
 import time
-from typing import Any
 import urllib.parse
 import xml.etree.ElementTree as et
 import zlib
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import httpx
 
@@ -104,6 +104,26 @@ ML_KEYWORDS = frozenset({
 })
 
 ZERO_ATTRIBUTION_LICENSES = frozenset({"cc-0", "cc0", "cc0-1.0", "mit", "bsd"})
+
+_OKABE_ITO_DEFAULT_CSV = "#0072B2,#D55E00,#009E73,#CC79A7,#E69F00,#56B4E9,#000000"
+
+_CVD_MATRICES: Mapping[str, tuple[tuple[float, float, float], ...]] = {
+    "protanopia": (
+        (0.152286, 1.052583, -0.204868),
+        (0.114503, 0.786281, 0.099216),
+        (-0.003882, -0.048116, 1.051998),
+    ),
+    "deuteranopia": (
+        (0.367322, 0.860646, -0.227968),
+        (0.280085, 0.672501, 0.047413),
+        (-0.011820, 0.042940, 0.968881),
+    ),
+    "tritanopia": (
+        (1.255528, -0.076749, -0.178779),
+        (-0.078411, 0.930809, 0.147602),
+        (0.004733, 0.691367, 0.303900),
+    ),
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -188,10 +208,21 @@ def _is_trusted_hf_https_url(url: str) -> bool:
     return parsed.scheme == "https" and is_hf
 
 
-def download_binary(url: str, dest_path: pathlib.Path) -> pathlib.Path:
-    """Downloads a remote asset file to `dest_path` if not already cached."""
+def _safe_child_path(base_dir: pathlib.Path, *parts: str) -> pathlib.Path:
+    """Resolves `parts` under `base_dir` and rejects path traversal or symlink escape."""
+    resolved_base = base_dir.expanduser().resolve()
+    if not parts or any(not p or p in {".", ".."} or "/" in p or "\\" in p for p in parts):
+        raise ValueError(f"Unsafe relative asset path segment(s): {parts!r}")
+    candidate = (resolved_base.joinpath(*parts)).resolve()
+    if candidate == resolved_base or not candidate.is_relative_to(resolved_base):
+        raise ValueError(f"Blocked path traversal outside {resolved_base}: {parts!r}")
+    return candidate
+
+
+def download_binary(url: str, dest_path: pathlib.Path, refresh: bool = False) -> pathlib.Path:
+    """Downloads a remote asset file to `dest_path` unless cached and `refresh` is False."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
-    if dest_path.is_file() and dest_path.stat().st_size > 0:
+    if not refresh and dest_path.is_file() and dest_path.stat().st_size > 0:
         return dest_path
     headers = {"User-Agent": "scientific-figures-atlas/1.0"}
     hf_tok = os.environ.get("HF_TOKEN", "").strip()
@@ -541,12 +572,15 @@ def _run_fig1_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict[str
             pid = raw_pid.strip()
             if not pid:
                 continue
-            meta = fetch_cached_json(f"{site}/p/{pid}.json", cache_dir / "fig1_meta" / f"{pid}.json", refresh=args.refresh)
+            meta_cache = _safe_child_path(cache_dir / "fig1_meta", f"{pid}.json")
+            encoded_pid = urllib.parse.quote(pid, safe="")
+            meta = fetch_cached_json(f"{site}/p/{encoded_pid}.json", meta_cache, refresh=args.refresh)
             img_url = meta.get("thumb_url") if args.thumb else meta.get("image_url")
             local_img = None
             if img_url:
                 ext = ".webp" if args.thumb else ".png"
-                local_img = str(download_binary(str(img_url), out_dir / f"{pid}{ext}"))
+                dest_img = _safe_child_path(out_dir, f"{pid}{ext}")
+                local_img = str(download_binary(str(img_url), dest_img, refresh=args.refresh))
             fetched.append({
                 "id": pid,
                 "title": meta.get("title"),
@@ -608,11 +642,13 @@ def _run_tikz_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict[str
                 stem = "template"
             else:
                 stem = pathlib.Path(rel_path).name
-            preview_name = str(rec.get("preview") or f"{stem}.svg")
-            target_sub = out_dir / tid
-            tex_file = download_binary(f"{raw_base}/{rel_path}/{stem}.tex", target_sub / f"{stem}.tex")
-            meta_file = download_binary(f"{raw_base}/{rel_path}/{stem}.meta.json", target_sub / f"{stem}.meta.json")
-            svg_file = download_binary(f"{raw_base}/{rel_path}/{preview_name}", target_sub / preview_name)
+            preview_name = pathlib.Path(str(rec.get("preview") or f"{stem}.svg")).name
+            tex_dest = _safe_child_path(out_dir, tid, f"{stem}.tex")
+            meta_dest = _safe_child_path(out_dir, tid, f"{stem}.meta.json")
+            svg_dest = _safe_child_path(out_dir, tid, preview_name)
+            tex_file = download_binary(f"{raw_base}/{rel_path}/{stem}.tex", tex_dest, refresh=args.refresh)
+            meta_file = download_binary(f"{raw_base}/{rel_path}/{stem}.meta.json", meta_dest, refresh=args.refresh)
+            svg_file = download_binary(f"{raw_base}/{rel_path}/{preview_name}", svg_dest, refresh=args.refresh)
             with meta_file.open("r", encoding="utf-8") as fh:
                 meta_json = json.load(fh)
             pulled.append({
@@ -640,25 +676,44 @@ def _run_bioicons_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict
 
     if args.pull:
         out_dir = pathlib.Path(args.out_dir).expanduser().resolve() if args.out_dir else cache_dir / "bioicons_pulled"
-        by_name = {str(it.get("name", "")).lower(): it for it in icons}
+        by_name: dict[str, Mapping[str, Any]] = {}
+        for it in icons:
+            lic_low = str(it.get("license", "")).lower()
+            if args.free_only and lic_low not in ZERO_ATTRIBUTION_LICENSES:
+                continue
+            key = str(it.get("name", "")).lower()
+            prev = by_name.get(key)
+            if prev is None or (
+                str(prev.get("license", "")).lower() not in ZERO_ATTRIBUTION_LICENSES
+                and lic_low in ZERO_ATTRIBUTION_LICENSES
+            ):
+                by_name[key] = it
         pulled: list[dict[str, Any]] = []
         for raw_name in args.pull.split(","):
             nm = raw_name.strip().lower()
             if not nm:
                 continue
             if nm not in by_name:
-                raise ValueError(f"Bioicon {raw_name!r} not found in icons.json")
+                raise ValueError(f"Bioicon {raw_name!r} not found in eligible icons.json records")
             it = by_name[nm]
             lic = str(it.get("license", ""))
             cat = str(it.get("category", ""))
             author = str(it.get("author", ""))
             exact_name = str(it.get("name", ""))
-            svg_url = f"{raw_base}/{lic}/{cat}/{author}/{exact_name}.svg"
-            dest = download_binary(svg_url, out_dir / f"{exact_name}.svg")
+            dest_svg = _safe_child_path(out_dir, f"{exact_name}.svg")
+            svg_url = "/".join([
+                raw_base,
+                urllib.parse.quote(lic, safe=""),
+                urllib.parse.quote(cat, safe=""),
+                urllib.parse.quote(author, safe=""),
+                f"{urllib.parse.quote(exact_name, safe='')}.svg",
+            ])
+            dest = download_binary(svg_url, dest_svg, refresh=args.refresh)
             pulled.append({
                 "name": exact_name,
                 "svg_path": str(dest),
                 "license": lic,
+                "author": author,
                 "attribution": format_bioicon_attribution(it),
             })
         return {"pulled": pulled}
@@ -670,8 +725,8 @@ def _run_bioicons_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict
     return {"count": len(hits), "icons": hits}
 
 
-def _srgb_to_cie_lab(hex_code: str) -> tuple[float, float, float, float]:
-    """Computes relative luminance Y and CIE 1976 `(L*, a*, b*)` (D65) from `#RRGGBB`."""
+def _hex_to_lin_rgb(hex_code: str) -> tuple[float, float, float]:
+    """Parses `#RRGGBB` into linear sRGB `(r, g, b)` in `[0, 1]`."""
     raw = hex_code.strip().lstrip("#")
     if len(raw) == 3:
         raw = "".join(ch * 2 for ch in raw)
@@ -681,78 +736,124 @@ def _srgb_to_cie_lab(hex_code: str) -> tuple[float, float, float, float]:
     for pos in (0, 2, 4):
         c = int(raw[pos : pos + 2], 16) / 255.0
         lin.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
-    lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
-    # sRGB linear to XYZ (D65), normalized by D65 white point (0.95047, 1.0, 1.08883)
-    xr = (0.4124564 * lin[0] + 0.3575761 * lin[1] + 0.1804375 * lin[2]) / 0.95047
-    yr = lum
-    zr = (0.0193339 * lin[0] + 0.1191920 * lin[1] + 0.9503041 * lin[2]) / 1.08883
+    return lin[0], lin[1], lin[2]
+
+
+def _lin_rgb_to_lab(r_lin: float, g_lin: float, b_lin: float) -> tuple[float, float, float]:
+    """Converts clamped linear sRGB `(r, g, b)` into CIE 1976 `(L*, a*, b*)` (D65)."""
+    rl, gl, bl = max(0.0, min(1.0, r_lin)), max(0.0, min(1.0, g_lin)), max(0.0, min(1.0, b_lin))
+    xr = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047
+    yr = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+    zr = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / 1.08883
     eps, kap = 216.0 / 24389.0, 24389.0 / 27.0
     fx = xr ** (1.0 / 3.0) if xr > eps else (kap * xr + 16.0) / 116.0
     fy = yr ** (1.0 / 3.0) if yr > eps else (kap * yr + 16.0) / 116.0
     fz = zr ** (1.0 / 3.0) if zr > eps else (kap * zr + 16.0) / 116.0
-    lstar = max(0.0, 116.0 * fy - 16.0)
-    astar = 500.0 * (fx - fy)
-    bstar = 200.0 * (fy - fz)
+    return max(0.0, 116.0 * fy - 16.0), 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def _srgb_to_cie_lab(hex_code: str) -> tuple[float, float, float, float]:
+    """Computes relative luminance Y and CIE 1976 `(L*, a*, b*)` (D65) from `#RRGGBB`."""
+    r_lin, g_lin, b_lin = _hex_to_lin_rgb(hex_code)
+    lum = 0.2126 * r_lin + 0.7152 * g_lin + 0.0722 * b_lin
+    lstar, astar, bstar = _lin_rgb_to_lab(r_lin, g_lin, b_lin)
     return lum, lstar, astar, bstar
+
+
+def _audit_cvd_pairs(
+    colors: Sequence[str], lin_rgbs: Sequence[tuple[float, float, float]], min_cvd_de: float = 11.0
+) -> tuple[dict[str, float], list[str]]:
+    """Simulates Protanopia, Deuteranopia, and Tritanopia to detect dichromacy collisions."""
+    cvd_mins: dict[str, float] = {}
+    warnings: list[str] = []
+    for cvd_name, mat in _CVD_MATRICES.items():
+        sim_labs = [
+            _lin_rgb_to_lab(
+                sum(mat[0][k] * rgb[k] for k in range(3)),
+                sum(mat[1][k] * rgb[k] for k in range(3)),
+                sum(mat[2][k] * rgb[k] for k in range(3)),
+            )
+            for rgb in lin_rgbs
+        ]
+        m_de = math.inf
+        for i in range(len(sim_labs)):
+            for j in range(i + 1, len(sim_labs)):
+                de = math.dist(sim_labs[i], sim_labs[j])
+                m_de = min(m_de, de)
+                if de < min_cvd_de:
+                    warnings.append(
+                        f"CVD_COLOR_COLLISION ({cvd_name}): {colors[i]} vs {colors[j]} (ΔE*ab={de:.1f} < {min_cvd_de:.1f})"
+                    )
+        cvd_mins[cvd_name] = round(m_de if math.isfinite(m_de) else 0.0, 2)
+    return cvd_mins, warnings
 
 
 def audit_palette_hex(
     colors: Sequence[str],
-    min_delta_lstar: float = 10.0,
+    min_delta_lstar: float | None = None,
     *,
-    mode: str = "sequential",
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    """Audits palette WCAG contrast and separability (`sequential` ΔL* vs `qualitative` ΔE*)."""
+    """Audits palette WCAG contrast, CVD dichromacy safety, and sequential/qualitative spacing."""
     if not colors:
         raise ValueError("colors must be non-empty.")
-    if not 0.0 <= min_delta_lstar <= 80.0:
-        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {min_delta_lstar!r}.")
-    clean_mode = mode.strip().lower()
+    clean_mode = (mode or ("sequential" if min_delta_lstar is not None else "qualitative")).strip().lower()
+    eff_dl = 10.0 if min_delta_lstar is None else float(min_delta_lstar)
+    if not 0.0 <= eff_dl <= 80.0:
+        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {eff_dl!r}.")
     if clean_mode not in {"sequential", "qualitative"}:
         raise ValueError(f"mode must be 'sequential' or 'qualitative', got {mode!r}.")
     wcag_floor = 2.1 if clean_mode == "qualitative" else 3.0
 
     records: list[dict[str, Any]] = []
+    lin_rgbs: list[tuple[float, float, float]] = []
     labs: list[tuple[float, float, float]] = []
     warnings: list[str] = []
     for hx in colors:
-        lum, lstar, astar, bstar = _srgb_to_cie_lab(hx)
+        rgb = _hex_to_lin_rgb(hx)
+        lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        lab = _lin_rgb_to_lab(*rgb)
         contrast = 1.05 / (lum + 0.05)
-        labs.append((lstar, astar, bstar))
+        lin_rgbs.append(rgb)
+        labs.append(lab)
         records.append({
             "hex": hx,
-            "cie_lstar": round(lstar, 2),
+            "cie_lstar": round(lab[0], 2),
             "wcag_contrast_on_white": round(contrast, 2),
             "wcag_on_white": round(contrast, 2),
         })
         if contrast < wcag_floor:
-            warnings.append(
-                f"LOW_WCAG_CONTRAST: {hx} ({contrast:.2f}:1 < {wcag_floor:.1f}:1 on white)"
-            )
-    min_dl = 100.0
-    min_de = 200.0
-    for idx, ca in enumerate(records):
-        la = labs[idx]
+            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({contrast:.2f}:1 < {wcag_floor:.1f}:1 on white)")
+
+    min_dl, min_de = math.inf, math.inf
+    for idx in range(len(records)):
         for jdx in range(idx + 1, len(records)):
-            cb = records[jdx]
-            lb = labs[jdx]
-            dl = abs(la[0] - lb[0])
-            de = math.sqrt((la[0] - lb[0]) ** 2 + (la[1] - lb[1]) ** 2 + (la[2] - lb[2]) ** 2)
-            min_dl = min(min_dl, dl)
-            min_de = min(min_de, de)
-            if clean_mode == "sequential" and dl < min_delta_lstar:
+            dl, de = abs(labs[idx][0] - labs[jdx][0]), math.dist(labs[idx], labs[jdx])
+            min_dl, min_de = min(min_dl, dl), min(min_de, de)
+            if clean_mode == "sequential" and dl < eff_dl:
                 warnings.append(
-                    f"GRAYSCALE_COLLISION: {ca['hex']} vs {cb['hex']} (ΔL*={dl:.1f} < {min_delta_lstar:.1f})"
+                    f"GRAYSCALE_COLLISION: {colors[idx]} vs {colors[jdx]} (ΔL*={dl:.1f} < {eff_dl:.1f})"
                 )
             elif clean_mode == "qualitative" and de < 12.0:
                 warnings.append(
-                    f"PERCEPTUAL_COLOR_COLLISION: {ca['hex']} vs {cb['hex']} (ΔE*ab={de:.1f} < 12.0)"
+                    f"PERCEPTUAL_COLOR_COLLISION: {colors[idx]} vs {colors[jdx]} (ΔE*ab={de:.1f} < 12.0)"
                 )
+
+    if clean_mode == "sequential" and len(labs) >= 3:
+        lstars = [lb[0] for lb in labs]
+        inc = all(lstars[k] < lstars[k + 1] for k in range(len(lstars) - 1))
+        dec = all(lstars[k] > lstars[k + 1] for k in range(len(lstars) - 1))
+        if not (inc or dec):
+            warnings.append("NON_MONOTONIC_LUMINANCE: Sequential palette L* values are not strictly monotonic.")
+
+    cvd_mins, cvd_warns = ({}, []) if clean_mode == "sequential" else _audit_cvd_pairs(colors, lin_rgbs)
+    warnings.extend(cvd_warns)
     return {
         "clean": len(warnings) == 0,
         "mode": clean_mode,
-        "min_pairwise_delta_lstar": round(min_dl if len(records) >= 2 else 100.0, 2),
-        "min_pairwise_delta_eab": round(min_de if len(records) >= 2 else 200.0, 2),
+        "min_pairwise_delta_lstar": round(min_dl if math.isfinite(min_dl) else 0.0, 2),
+        "min_pairwise_delta_eab": round(min_de if math.isfinite(min_de) else 0.0, 2),
+        "min_cvd_delta_eab": cvd_mins,
         "colors": records,
         "warnings": warnings,
     }
@@ -775,27 +876,73 @@ def _mat2d_mul(
     )
 
 
+def _mask_pdf_literals_and_comments(stream_text: str) -> str:
+    """Replaces balanced PDF `(...)` strings, `[...]` arrays, and `%` comments with inert tokens."""
+    out: list[str] = []
+    i, n = 0, len(stream_text)
+    while i < n:
+        ch = stream_text[i]
+        if ch == "%":
+            while i < n and stream_text[i] not in "\r\n":
+                i += 1
+        elif ch == "(":
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                if stream_text[i] == "\\":
+                    i += 2
+                    continue
+                if stream_text[i] == "(":
+                    depth += 1
+                elif stream_text[i] == ")":
+                    depth -= 1
+                i += 1
+            out.append(" () ")
+        elif ch == "[":
+            depth = 1
+            i += 1
+            while i < n and depth > 0:
+                if stream_text[i] == "(":
+                    p_depth = 1
+                    i += 1
+                    while i < n and p_depth > 0:
+                        if stream_text[i] == "\\":
+                            i += 2
+                            continue
+                        p_depth += (1 if stream_text[i] == "(" else (-1 if stream_text[i] == ")" else 0))
+                        i += 1
+                    continue
+                depth += (1 if stream_text[i] == "[" else (-1 if stream_text[i] == "]" else 0))
+                i += 1
+            out.append(" [] ")
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _extract_pdf_stream_font_pts(stream_text: str) -> list[float]:
     """Computes effective rendered font sizes (pt) from a decoded PDF content stream."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     ctm = identity
-    stack: list[tuple[float, float, float, float, float, float]] = []
+    stack: list[tuple[tuple[float, float, float, float, float, float], float]] = []
     tm = identity
     tf_size = 0.0
     sizes: list[float] = []
+    sanitized = _mask_pdf_literals_and_comments(stream_text)
     tok_re = re.compile(
-        r"\[.*?\]|\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]*>|/[A-Za-z0-9_.+-]+|[+-]?(?:\d+\.?\d*|\.\d+)|[A-Za-z'\"]+"
+        r"\[\]|\(\)|<[0-9A-Fa-f\s]*>|/[A-Za-z0-9_.+-]+|[+-]?(?:\d+\.?\d*|\.\d+)|[A-Za-z'\"]+"
     )
     nums: list[float] = []
-    for match in tok_re.finditer(stream_text):
+    for match in tok_re.finditer(sanitized):
         tok = match.group(0)
         if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)", tok):
             nums.append(float(tok))
             continue
         if tok == "q":
-            stack.append(ctm)
+            stack.append((ctm, tf_size))
         elif tok == "Q" and stack:
-            ctm = stack.pop()
+            ctm, tf_size = stack.pop()
         elif tok == "cm" and len(nums) >= 6:
             m_cm = (nums[-6], nums[-5], nums[-4], nums[-3], nums[-2], nums[-1])
             ctm = _mat2d_mul(m_cm, ctm)
@@ -807,8 +954,9 @@ def _extract_pdf_stream_font_pts(stream_text: str) -> list[float]:
             tf_size = abs(nums[-1])
         elif tok in {"Tj", "TJ", "'", '"'} and tf_size > 0.0:
             comb = _mat2d_mul(tm, ctm)
-            det = abs(comb[0] * comb[3] - comb[1] * comb[2])
-            eff = tf_size * math.sqrt(max(det, 0.0))
+            sx = math.hypot(comb[0], comb[1])
+            sy = math.hypot(comb[2], comb[3])
+            eff = tf_size * min(sx, sy)
             if eff > 0.1:
                 sizes.append(round(eff, 3))
         if not tok.startswith("/"):
@@ -825,7 +973,9 @@ def audit_pdf_vector_typography(
     if not pdf_path.is_file():
         raise FileNotFoundError(f"PDF file not found: {pdf_path}")
     raw = pdf_path.read_bytes()
-    has_type3 = b"/Subtype /Type3" in raw or b"/Subtype/Type3" in raw
+    if not raw.lstrip().startswith(b"%PDF-"):
+        raise ValueError(f"Invalid PDF file (missing %PDF- header): {pdf_path}")
+    has_type3 = bool(re.search(rb"/Subtype\s*/Type3\b", raw))
     sizes: list[float] = []
     for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
         chunk = sm.group(1)
@@ -838,6 +988,8 @@ def audit_pdf_vector_typography(
                 continue
         if candidate is None:
             candidate = chunk
+        if not has_type3 and re.search(rb"/Subtype\s*/Type3\b", candidate):
+            has_type3 = True
         if b"BT" in candidate and b"Tf" in candidate:
             sizes.extend(
                 _extract_pdf_stream_font_pts(candidate.decode("latin-1", errors="ignore"))
@@ -866,32 +1018,86 @@ def audit_pdf_vector_typography(
 
 
 def _svg_scale_factor(transform_attr: str) -> float:
-    """Computes approximate isotropic scale factor from an SVG `transform` string."""
+    """Computes minimum directional scale factor from an SVG `transform` string."""
     scale = 1.0
-    for m_sc in re.finditer(r"scale\(\s*([+-]?\d*\.?\d+)(?:\s*,\s*([+-]?\d*\.?\d+))?\s*\)", transform_attr):
+    for m_sc in re.finditer(
+        r"scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:[\s,]+([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)",
+        transform_attr,
+    ):
         sx = abs(float(m_sc.group(1)))
         sy = abs(float(m_sc.group(2))) if m_sc.group(2) else sx
-        scale *= math.sqrt(sx * sy)
+        scale *= min(sx, sy)
     for m_mat in re.finditer(
-        r"matrix\(\s*([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)",
+        r"matrix\(\s*([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))",
         transform_attr,
     ):
         a, b, c, d = (float(m_mat.group(i)) for i in range(1, 5))
-        scale *= math.sqrt(abs(a * d - b * c))
+        scale *= min(math.hypot(a, b), math.hypot(c, d))
     return scale
 
 
-def _parse_svg_width_pt(width_attr: str) -> float | None:
-    """Parses an explicit physical `<svg width='...'>` attribute into points (pt)."""
+def _parse_svg_width_pt(width_attr: str) -> tuple[float | None, str]:
+    """Parses `<svg width='...'>` into `(points, unit_lowercase)`."""
     m = re.match(r"^\s*([0-9]*\.?[0-9]+)\s*(pt|mm|cm|in|px|)\s*$", width_attr.strip(), re.IGNORECASE)
     if not m:
-        return None
+        return None, ""
     val = float(m.group(1))
     unit = m.group(2).lower()
     if val <= 0.0:
-        return None
+        return None, ""
     factors = {"pt": 1.0, "in": 72.0, "mm": 72.0 / 25.4, "cm": 72.0 / 2.54, "px": 0.75, "": 0.75}
-    return val * factors[unit]
+    return val * factors[unit], unit
+
+
+def _parse_svg_font_size(
+    style_attr: str, fs_attr: str, inherited_uu: float, pt_to_uu: float
+) -> float:
+    """Resolves CSS `style` (`font-size` / `font` shorthand) or `font-size` attribute into SVG user units."""
+    token = ""
+    m_fs = re.search(
+        r"(?:^|;)\s*font-size\s*:\s*([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)?",
+        style_attr,
+        re.IGNORECASE,
+    )
+    m_sh = re.search(
+        r"(?:^|;)\s*font\s*:[^;]*?(?<![/\d.])([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)(?:/[^\s;]+)?\s+['\"A-Za-z_-]",
+        style_attr,
+        re.IGNORECASE,
+    )
+    if m_fs:
+        val, unit = float(m_fs.group(1)), (m_fs.group(2) or "px").lower()
+    elif m_sh:
+        val, unit = float(m_sh.group(1)), (m_sh.group(2) or "px").lower()
+    else:
+        token = fs_attr.strip()
+        m_at = re.match(r"^([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)?$", token, re.IGNORECASE)
+        if not m_at:
+            return inherited_uu
+        val, unit = float(m_at.group(1)), (m_at.group(2) or "px").lower()
+    if unit == "px":
+        return val
+    if unit == "pt":
+        return val * pt_to_uu
+    if unit == "%":
+        return inherited_uu * (val / 100.0)
+    if unit in {"em", "rem"}:
+        return inherited_uu * val
+    phys_pt = {"in": 72.0, "cm": 72.0 / 2.54, "mm": 72.0 / 25.4}[unit] * val
+    return phys_pt * pt_to_uu
+
+
+def _sanitize_svg_doctype(svg_txt: str) -> str:
+    """Blocks XML entities/internal DTD subsets while allowing standard entity-free W3C SVG DOCTYPE."""
+    upper = svg_txt.upper()
+    if "<!ENTITY" in upper:
+        raise ValueError("Blocked unsafe XML ENTITY declaration in SVG.")
+    for m_dt in re.finditer(r"<!DOCTYPE\b([^>]*)>", svg_txt, flags=re.IGNORECASE | re.DOTALL):
+        body = m_dt.group(1)
+        if "[" in body or not re.match(r"^\s+svg\b", body, flags=re.IGNORECASE):
+            raise ValueError("Blocked unsafe XML DOCTYPE declaration in SVG.")
+    if "<!DOCTYPE" in upper and not re.search(r"<!DOCTYPE\s+svg\b[^>\[]*>", svg_txt, flags=re.IGNORECASE):
+        raise ValueError("Blocked malformed XML DOCTYPE declaration in SVG.")
+    return re.sub(r"<!DOCTYPE\s+svg\b[^>\[]*>", "", svg_txt, flags=re.IGNORECASE)
 
 
 def audit_svg_schematic(
@@ -906,39 +1112,40 @@ def audit_svg_schematic(
         raise ValueError(f"target_width_mm must lie in [20, 600], got {target_width_mm!r}.")
     if not svg_path.is_file():
         raise FileNotFoundError(f"SVG file not found: {svg_path}")
-    svg_txt = svg_path.read_text(encoding="utf-8", errors="ignore")
-    if "<!ENTITY" in svg_txt.upper() or "<!DOCTYPE" in svg_txt.upper():
-        raise ValueError("Blocked unsafe XML DOCTYPE/ENTITY declaration in SVG.")
-    root = et.fromstring(svg_txt)
-    explicit_pt = _parse_svg_width_pt(root.attrib.get("width", ""))
+    clean_svg = _sanitize_svg_doctype(svg_path.read_text(encoding="utf-8", errors="ignore"))
+    root = et.fromstring(clean_svg)
+    explicit_pt, width_unit = _parse_svg_width_pt(root.attrib.get("width", ""))
     phys_width_pt = (
         target_width_mm * 72.0 / 25.4
         if target_width_mm is not None
         else (explicit_pt if explicit_pt is not None else 183.0 * 72.0 / 25.4)
     )
     eff_width_mm = phys_width_pt * 25.4 / 72.0
-    vb = root.attrib.get("viewBox", "")
-    vb_parts = [float(x) for x in re.findall(r"[+-]?\d*\.?\d+", vb)]
-    vb_width = vb_parts[2] if len(vb_parts) >= 4 and vb_parts[2] > 0.0 else phys_width_pt
+    vb_parts = [float(x) for x in re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)", root.attrib.get("viewBox", ""))]
+    has_vb = len(vb_parts) >= 4 and vb_parts[2] > 0.0
+    default_uu_w = phys_width_pt if width_unit in {"pt", "mm", "cm", "in"} else (phys_width_pt / 0.75)
+    vb_width = vb_parts[2] if has_vb else default_uu_w
     unit_to_pt = phys_width_pt / vb_width
+    is_pt_space = width_unit == "pt" and explicit_pt is not None and abs(explicit_pt - vb_width) <= 0.5
+    pt_to_uu = 1.0 if is_pt_space else (96.0 / 72.0)
 
     warnings: list[str] = []
     eff_pts: list[float] = []
 
-    def _walk(node: et.Element, cur_scale: float, inherited_px: float) -> None:
+    def _walk(node: et.Element, cur_scale: float, inherited_uu: float) -> None:
         tag = node.tag.split("}")[-1]
         if tag in {"foreignObject", "script"}:
             warnings.append(f"SVG_FORBIDDEN_TAG: <{tag}> breaks print/PDF pipelines.")
         next_scale = cur_scale * _svg_scale_factor(node.attrib.get("transform", ""))
-        fs_raw = node.attrib.get("font-size", "")
-        style_m = re.search(r"font-size\s*:\s*([0-9.]+)", node.attrib.get("style", ""))
-        local_px = float(re.findall(r"[0-9.]+", fs_raw)[0]) if re.findall(r"[0-9.]+", fs_raw) else (
-            float(style_m.group(1)) if style_m else inherited_px
+        local_uu = _parse_svg_font_size(
+            node.attrib.get("style", ""), node.attrib.get("font-size", ""), inherited_uu, pt_to_uu
         )
-        if tag in {"text", "tspan"} and (node.text or "").strip():
-            eff_pts.append(round(local_px * next_scale * unit_to_pt, 3))
-        for child in list(node):
-            _walk(child, next_scale, local_px)
+        children = list(node)
+        has_own_glyphs = bool((node.text or "").strip()) or any((c.tail or "").strip() for c in children)
+        if tag in {"text", "tspan"} and has_own_glyphs:
+            eff_pts.append(round(local_uu * next_scale * unit_to_pt, 3))
+        for child in children:
+            _walk(child, next_scale, local_uu)
 
     _walk(root, 1.0, 12.0)
     if not eff_pts:
@@ -973,7 +1180,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fig1 = sub.add_parser("fig1", help="Search Fig1-Atlas (17.5k ML + 300 NeuroAI Figure 1s)")
     p_fig1.add_argument("--role", default="", help="Comma-separated roles (e.g. prior-vs-ours,concept,analysis-finding)")
     p_fig1.add_argument("--tags", default="", help="Comma-separated argument/domain tags")
-    p_fig1.add_argument("--q", "--query", dest="q", default="", help="Free-text search keywords")
+    p_fig1.add_argument("-q", "--q", "--query", dest="q", default="", help="Free-text search keywords")
     p_fig1.add_argument("--venue", default="", help="Venue filter (ICLR, ICML, NeurIPS)")
     p_fig1.add_argument("--tier", default="", help="Comma-separated tiers (e.g. oral,spotlight)")
     p_fig1.add_argument("--hosted", action="store_true", help="Only entries with CC-hosted images")
@@ -985,14 +1192,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_fig1.add_argument("--out-dir", default="", help="Directory for fetched images")
 
     p_tikz = sub.add_parser("tikz", help="Search & pull compiling LaTeX/TikZ templates from OpenTikZ (CC0+MIT)")
-    p_tikz.add_argument("--q", "--query", dest="q", default="", help="Search query (e.g. transformer, attention, lora, pipeline)")
+    p_tikz.add_argument("-q", "--q", "--query", dest="q", default="", help="Search query (e.g. transformer, attention, lora, pipeline)")
     p_tikz.add_argument("--type", default="", help="Filter by type: template | example | icon")
     p_tikz.add_argument("--limit", type=int, default=12, help="Max results (1..200)")
     p_tikz.add_argument("--pull", default="", help="Comma-separated OpenTikZ IDs to download (.tex + edit_contract)")
     p_tikz.add_argument("--out-dir", default="", help="Destination directory for pulled TikZ files")
 
     p_bio = sub.add_parser("bioicons", help="Search & pull vector SVG neuroscience/bio icons from Bioicons")
-    p_bio.add_argument("--q", "--query", dest="q", default="", help="Search query (e.g. macaque, mouse, neuron, cortex, eeg)")
+    p_bio.add_argument("-q", "--q", "--query", dest="q", default="", help="Search query (e.g. macaque, mouse, neuron, cortex, eeg)")
     p_bio.add_argument("--category", default="", help="Category substring (e.g. Animals, Human_physiology, Lab_apparatus)")
     p_bio.add_argument("--free-only", action="store_true", help="Restrict to CC0 / MIT / BSD icons requiring zero attribution")
     p_bio.add_argument("--limit", type=int, default=15, help="Max results (1..200)")
@@ -1007,7 +1214,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_aud.add_argument("--strict", action="store_true", help="Exit 1 if any render hygiene warning is found")
 
     p_pal = sub.add_parser("audit-palette", help="Audit hex palette WCAG contrast and qualitative/sequential separability")
-    p_pal.add_argument("--colors", required=True, help="Comma-separated #RRGGBB hex colors")
+    p_pal.add_argument(
+        "--colors",
+        default=_OKABE_ITO_DEFAULT_CSV,
+        help="Comma-separated #RRGGBB hex colors (default: Okabe-Ito 7-color palette)",
+    )
     p_pal.add_argument("--mode", choices=("qualitative", "sequential"), default="qualitative", help="Palette type (default: qualitative)")
     p_pal.add_argument("--min-delta-lstar", type=float, default=10.0, help="Min pairwise grayscale ΔL* in sequential mode")
     p_pal.add_argument("--output", "-o", type=pathlib.Path, default=None, help="Optional JSON report path")
@@ -1033,10 +1244,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = _run_bioicons_cli(args, cache_dir)
         elif args.command == "audit-render":
             tpath = args.target_file.expanduser().resolve()
-            if tpath.suffix.lower() == ".svg":
+            ext = tpath.suffix.lower()
+            if ext == ".svg":
                 result = audit_svg_schematic(tpath, min_pt=args.min_pt, target_width_mm=args.width_mm)
-            else:
+            elif ext == ".pdf":
                 result = audit_pdf_vector_typography(tpath, min_pt=args.min_pt)
+            else:
+                raise ValueError(f"Unsupported figure format {tpath.suffix!r}; expected .pdf or .svg.")
         elif args.command == "audit-palette":
             cols = [c.strip() for c in args.colors.split(",") if c.strip()]
             result = audit_palette_hex(cols, min_delta_lstar=args.min_delta_lstar, mode=args.mode)

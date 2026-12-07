@@ -69,7 +69,7 @@ Frontier formalist critics often attack intuitive geometric or physical analogie
 ## Rule 5: Pre-Commit vs. Post-Edit Soul Check (`diff-audit`)
 
 Before accepting any review-driven manuscript edit, verify four invariants (automated via `scripts/audit_review_and_hedging.py diff-audit --lock-invariants --strict`):
-1. **Did `hedge_density_per_100_en_words` (and `hedge_density_per_100_cjk_chars`) stay flat or decrease?** (Any jump $> +0.5$ hedges / 100 units signals defensive regression.)
+1. **Did `combined_hedge_density_per_100_units` (plus `en_hedge_density_per_100_words` and `zh_hedge_density_per_100_chars`) stay flat or decrease?** (On texts with $\ge 80$ combined lexical units, any delta $> +0.40$ hedges / 100 units triggers `HEDGE_DENSITY_SURGE`.)
 2. **Zero `STACKED_HEDGE_CHAIN`s and zero `APOLOGETIC_SCAR_TISSUE` matches** in added/modified lines.
 3. **Did mean sentence length in the Abstract & Introduction stay $\le 28\text{–}32$ words?** (Defensive clause-stuffing bloats sentences past Gopen–Swan syntactic closure.)
 4. **Read the Abstract & Conclusion aloud**: Does it still sound like a confident human scientist sharing a sharp discovery, rather than a committee of lawyers?

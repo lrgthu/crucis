@@ -49,7 +49,7 @@ Every candidate must specify all 5 elements or be rewritten/cut:
 
 ### Phase 4: Pairwise Murder Board, Alon Pareto Ranking & Cloud Pivot
 1. **Calibrate Numeric Scores via Pairwise Comparisons**: Assign `feasibility`, `knowledge_gain`, `attack_clarity`, and `scoop_safety` (`1–10`) ONLY *after* comparing candidates head-to-head on hidden oracle risk, kill-test clarity, and #1 Area-Chair weakness—never from unanchored single-idea LLM excitement.
-2. **Validate & Rank**: Run `lint_research_ideas.py --markdown-out murder_board.md --strict` and prune candidates in Alon's Hard + Low-Gain quadrant (`feasibility <= 5` and `knowledge_gain <= 5`).
+2. **Validate & Rank**: Run `lint_research_ideas.py ./ideation/ideas_spec.json --markdown-out ./ideation/murder_board.md --strict` and prune candidates in Alon's Hard + Low-Gain quadrant (`feasibility <= 5` and `knowledge_gain <= 5`).
 3. **Pre-Register Cloud Pivot & Floor-Inversion Trigger ($A \to \text{Cloud} \to C$)**: State the publishable boundary/diagnostic finding ($C$) preserved if $H_1$ fails. If evaluation later shows trained baselines + your operator fail to beat **Exact Uniform Random** or **0-Parameter Priors**, pivot immediately from `"prescriptive_method"` to `"diagnostic_refutation"` / `"benchmark_audit"`.
 
 ### Phase 5: $\le 4\text{h}$ Crucial Experiment Handoff (`Stage 0 → Stage 2`)

@@ -17,11 +17,12 @@ Operationalizes Stage-0 scientific ideation checks synthesized from:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
 import json
+import math
 import pathlib
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 VALID_ARCHETYPES = frozenset({
@@ -38,7 +39,7 @@ PRIOR_ART_ID_RE = re.compile(
     r"(?:arxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?|"
     r"arxiv\.org/(?:abs|pdf|html)/(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})|"
     r"10\.\d{4,9}/\S+|doi:\s*10\.\d{4,9}/\S+|"
-    r"openreview\.net/forum\?id=[A-Za-z0-9_-]+|"
+    r"openreview:\s*[A-Za-z0-9_-]+|openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_-]+|"
     r"(?:^|oa:|openalex\.org/)W\d{6,}|"
     r"s2:[0-9a-f]{20,40}|pmid:\s*\d+|pmc\d+)",
     re.IGNORECASE,
@@ -47,6 +48,11 @@ PRIOR_ART_ID_RE = re.compile(
 ABT_CONTRAST_RE = re.compile(
     r"\b(?:but|however|whereas|yet|although|despite|fails?|breaks?|collapses?|"
     r"degrades?|suffers?|bottleneck|violates?|ignores?)\b|但是|然而|却|失效|崩溃|瓶颈",
+    re.IGNORECASE,
+)
+
+ABT_RESOLUTION_RE = re.compile(
+    r"(?:\[THEREFORE\]|\b(?:therefore|thus|hence|consequently|we\s+\w+|our\s+\w+|to\s+(?:resolve|isolate|preserve|recover|disentangle|test|derive|eliminate|bound))\b|因此|为此|所以|我们|本文)",
     re.IGNORECASE,
 )
 
@@ -193,9 +199,16 @@ _STARTER_TEMPLATE: dict[str, Any] = {
 
 
 def content_tokens(text: str) -> set[str]:
-    """Extracts normalized content tokens (>=3 chars) for similarity checks."""
-    words = re.findall(r"[a-z0-9]{3,}", text.lower())
-    return {w for w in words if w not in STOPWORDS}
+    """Extracts normalized English word tokens (>=3 chars) plus CJK character bigrams."""
+    low = text.lower()
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", low) if w not in STOPWORDS}
+    cjk_runs = re.findall(r"[\u4e00-\u9fff]{2,}", low)
+    cjk_bigrams = {
+        run[idx : idx + 2]
+        for run in cjk_runs
+        for idx in range(len(run) - 1)
+    }
+    return words | cjk_bigrams
 
 
 def validate_scores(
@@ -216,7 +229,7 @@ def validate_scores(
             clean[key] = 0.0
             continue
         fval = float(val)
-        if not 1.0 <= fval <= 10.0:
+        if not math.isfinite(fval) or not 1.0 <= fval <= 10.0:
             issues.append({
                 "candidate_id": cid,
                 "severity": "ERROR",
@@ -230,8 +243,22 @@ def validate_scores(
 
 
 def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, str]]:
-    """Checks archetype, cABT contrast, competing hypotheses, and core fields."""
+    """Checks required id/title, archetype, cABT contrast/resolution, distinct hypotheses, and core specs."""
     issues: list[dict[str, str]] = []
+    if not str(cand.get("id") or "").strip():
+        issues.append({
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "VAGUE_OR_MISSING_SPEC",
+            "message": "Candidate `id` is required and must be non-empty.",
+        })
+    if len(str(cand.get("title") or "").strip()) < 5:
+        issues.append({
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "VAGUE_OR_MISSING_SPEC",
+            "message": "Candidate `title` is missing or too short (<5 chars).",
+        })
     archetype = str(cand.get("archetype") or "").strip()
     if archetype not in VALID_ARCHETYPES:
         issues.append({
@@ -242,12 +269,12 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
         })
 
     c_abt = str(cand.get("c_abt") or "").strip()
-    if len(c_abt) < 40 or not ABT_CONTRAST_RE.search(c_abt):
+    if len(c_abt) < 35 or not ABT_CONTRAST_RE.search(c_abt) or not ABT_RESOLUTION_RE.search(c_abt):
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "MISSING_ABT_CONTRADICTION",
-            "message": "`c_abt` lacks a sharp bottleneck contrast (`but`/`however`/`fails`); avoid flat AAA descriptions.",
+            "message": "`c_abt` requires both a sharp bottleneck contrast (`[BUT]`/`however`/`fails`) and an action resolution (`[THEREFORE]`/`therefore`/`we ...`).",
         })
 
     hyps = cand.get("competing_hypotheses")
@@ -256,12 +283,13 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
         if isinstance(hyps, list)
         else []
     )
-    if len(valid_hyps) < 2:
+    distinct_hyps = {re.sub(r"\s+", " ", h).lower() for h in valid_hyps}
+    if len(distinct_hyps) < 2:
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "SINGLE_PET_HYPOTHESIS",
-            "message": "Provide >= 2 competing hypotheses (H1 vs. H2/H0) per Platt's Strong Inference.",
+            "message": "Provide >= 2 distinct competing hypotheses (H1 vs. H2/H0) per Platt's Strong Inference.",
         })
 
     for field_name in (
@@ -307,11 +335,11 @@ def _check_scoop_window_match(
 
 def _audit_candidate_fields(
     cand: Mapping[str, Any],
+    cid: str,
     max_hours: float,
     weekly_focus_hours: float | None = None,
 ) -> list[dict[str, str]]:
     """Checks prior-art grounding, crucial-experiment kill rules, scoop window, and slop."""
-    cid = str(cand.get("id") or cand.get("title") or "unnamed")
     issues = _audit_candidate_core(cand, cid)
     issues.extend(_check_scoop_window_match(cand, cid, weekly_focus_hours))
 
@@ -338,6 +366,14 @@ def _audit_candidate_fields(
             "message": "Missing `crucial_experiment` object.",
         })
     else:
+        for c_field, min_len in (("setup", 8), ("metric", 4)):
+            if len(str(crucial.get(c_field) or "").strip()) < min_len:
+                issues.append({
+                    "candidate_id": cid,
+                    "severity": "ERROR",
+                    "code": "VAGUE_OR_MISSING_SPEC",
+                    "message": f"`crucial_experiment.{c_field}` is missing or too vague (<{min_len} chars).",
+                })
         kill = str(crucial.get("kill_condition") or "").strip()
         if len(kill) < 20:
             issues.append({
@@ -347,16 +383,12 @@ def _audit_candidate_fields(
                 "message": "`crucial_experiment.kill_condition` must define an explicit falsification threshold.",
             })
         hours = crucial.get("estimated_hours")
-        if (
-            not isinstance(hours, (int, float))
-            or isinstance(hours, bool)
-            or not 0.0 < float(hours) <= max_hours
-        ):
+        if not _is_real_num(hours) or not 0.0 < float(hours) <= max_hours:
             issues.append({
                 "candidate_id": cid,
                 "severity": "WARNING",
                 "code": "CRUCIAL_TEST_TOO_SLOW",
-                "message": f"`estimated_hours={hours!r}` exceeds `{max_hours}h` fast-falsification budget.",
+                "message": f"`estimated_hours={hours!r}` is non-finite or exceeds `{max_hours}h` fast-falsification budget.",
             })
 
     combined_text = " ".join(
@@ -415,7 +447,7 @@ def _check_portfolio_diversity(
 
     token_sets = [
         (
-            str(c.get("id") or f"idx_{i}"),
+            str(c.get("id") or f"idea_{i + 1}"),
             content_tokens(
                 f"{c.get('title', '')} {c.get('proposed_operator', '')}"
             ),
@@ -455,6 +487,7 @@ def _build_ranked_entries(
         )
         raw_crucial = cand.get("crucial_experiment")
         crucial = raw_crucial if isinstance(raw_crucial, Mapping) else {}
+        est_h = crucial.get("estimated_hours")
         ranked.append({
             "id": str(cand.get("id") or f"idea_{idx + 1}"),
             "source_index": idx,
@@ -465,7 +498,7 @@ def _build_ranked_entries(
             "composite_score": composite,
             "scores": sdict,
             "kill_condition": str(crucial.get("kill_condition") or ""),
-            "estimated_hours": crucial.get("estimated_hours"),
+            "estimated_hours": float(est_h) if _is_real_num(est_h) else None,
             "cloud_pivot_plan": str(cand.get("cloud_pivot_plan") or ""),
         })
     ranked.sort(key=lambda item: (item["pareto_tier"], -item["composite_score"]))
@@ -473,8 +506,8 @@ def _build_ranked_entries(
 
 
 def _is_real_num(val: Any) -> bool:
-    """Returns True when val is an int/float and not a bool."""
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+    """Returns True when val is a finite int/float and not a bool."""
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
 def _evaluate_all_candidates(
@@ -487,7 +520,7 @@ def _evaluate_all_candidates(
     parsed_scores: list[dict[str, float]] = []
     seen_ids: set[str] = set()
     for idx, cand in enumerate(raw_cands):
-        cid = str(cand.get("id") or cand.get("title") or f"idea_{idx + 1}")
+        cid = str(cand.get("id") or f"idea_{idx + 1}").strip()
         if cid in seen_ids:
             issues.append({
                 "candidate_id": cid,
@@ -496,7 +529,7 @@ def _evaluate_all_candidates(
                 "message": f"Duplicate candidate id `{cid}`; assign each idea a unique `id`.",
             })
         seen_ids.add(cid)
-        issues.extend(_audit_candidate_fields(cand, max_hours, weekly_focus))
+        issues.extend(_audit_candidate_fields(cand, cid, max_hours, weekly_focus))
         sdict, s_issues = validate_scores(
             cand.get("scores") if isinstance(cand.get("scores"), Mapping) else {},
             cid,
@@ -513,34 +546,104 @@ def _evaluate_all_candidates(
     return issues, parsed_scores
 
 
-def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Audits an entire research idea portfolio and ranks candidates on Alon's Pareto front."""
-    constraints = payload.get("constraints")
+def _parse_portfolio_constraints(
+    constraints: Any, issues: list[dict[str, str]]
+) -> tuple[float, float | None]:
+    """Validates `constraints` numeric fields (`max_crucial_test_hours`, `weekly_focus_hours`)."""
     max_hours = 4.0
     weekly_focus: float | None = None
+    if constraints is not None and not isinstance(constraints, Mapping):
+        issues.append({
+            "candidate_id": "PORTFOLIO",
+            "severity": "ERROR",
+            "code": "INVALID_CONSTRAINT",
+            "message": "`constraints` must be a JSON object.",
+        })
+        return max_hours, weekly_focus
     if isinstance(constraints, Mapping):
-        if _is_real_num(constraints.get("max_crucial_test_hours")):
-            max_hours = float(constraints["max_crucial_test_hours"])
-        if _is_real_num(constraints.get("weekly_focus_hours")):
-            weekly_focus = float(constraints["weekly_focus_hours"])
+        raw_mh = constraints.get("max_crucial_test_hours")
+        if raw_mh is not None:
+            if not _is_real_num(raw_mh) or not 0.0 < float(raw_mh) <= 168.0:
+                issues.append({
+                    "candidate_id": "PORTFOLIO",
+                    "severity": "ERROR",
+                    "code": "INVALID_CONSTRAINT",
+                    "message": f"`max_crucial_test_hours={raw_mh!r}` must be a finite number in (0, 168].",
+                })
+            else:
+                max_hours = float(raw_mh)
+        raw_wf = constraints.get("weekly_focus_hours")
+        if raw_wf is not None:
+            if not _is_real_num(raw_wf) or not 0.0 < float(raw_wf) <= 168.0:
+                issues.append({
+                    "candidate_id": "PORTFOLIO",
+                    "severity": "ERROR",
+                    "code": "INVALID_CONSTRAINT",
+                    "message": f"`weekly_focus_hours={raw_wf!r}` must be a finite number in (0, 168].",
+                })
+            else:
+                weekly_focus = float(raw_wf)
+    return max_hours, weekly_focus
 
-    raw_list = payload.get("candidates")
-    raw_cands = [c for c in raw_list if isinstance(c, Mapping)] if isinstance(raw_list, list) else []
-    if not raw_cands:
+
+def _extract_valid_candidates(
+    raw_list: Any, top_issues: list[dict[str, str]]
+) -> list[Mapping[str, Any]]:
+    """Filters `candidates` into Mapping objects while recording non-object item errors."""
+    raw_cands: list[Mapping[str, Any]] = []
+    if isinstance(raw_list, list):
+        for idx, item in enumerate(raw_list):
+            if isinstance(item, Mapping):
+                raw_cands.append(item)
+            else:
+                top_issues.append({
+                    "candidate_id": f"candidates[{idx}]",
+                    "severity": "ERROR",
+                    "code": "INVALID_CANDIDATE_ENTRY",
+                    "message": f"Each item in `candidates` must be a JSON object, got {type(item).__name__}.",
+                })
+    return raw_cands
+
+
+def audit_portfolio(payload: Any) -> dict[str, Any]:
+    """Audits an entire research idea portfolio and ranks candidates on Alon's Pareto front."""
+    if not isinstance(payload, Mapping):
         return {
             "clean": False,
-            "topic": str(payload.get("topic") or ""),
-            "counts": {"candidates": 0, "errors": 1, "warnings": 0},
-            "issues": [{
-                "candidate_id": "PORTFOLIO",
-                "severity": "ERROR",
-                "code": "EMPTY_CANDIDATES",
-                "message": "Portfolio must contain a non-empty `candidates` list of objects.",
-            }],
+            "topic": "",
+            "counts": {"candidates": 0, "pareto_optimal": 0, "errors": 1, "warnings": 0},
+            "issues": [{"candidate_id": "PORTFOLIO", "severity": "ERROR", "code": "INVALID_PORTFOLIO_ROOT", "message": "Portfolio root must be a JSON object."}],
+            "ranked_candidates": [],
+        }
+
+    top_issues: list[dict[str, str]] = []
+    topic_str = str(payload.get("topic") or "").strip()
+    if len(topic_str) < 5:
+        top_issues.append({
+            "candidate_id": "PORTFOLIO",
+            "severity": "ERROR",
+            "code": "MISSING_PORTFOLIO_TOPIC",
+            "message": "Portfolio `topic` must be a non-empty description (>=5 chars).",
+        })
+    max_hours, weekly_focus = _parse_portfolio_constraints(payload.get("constraints"), top_issues)
+    raw_cands = _extract_valid_candidates(payload.get("candidates"), top_issues)
+    if not raw_cands:
+        top_issues.append({
+            "candidate_id": "PORTFOLIO",
+            "severity": "ERROR",
+            "code": "EMPTY_CANDIDATES",
+            "message": "Portfolio must contain a non-empty `candidates` list of objects.",
+        })
+        return {
+            "clean": False,
+            "topic": topic_str,
+            "counts": {"candidates": 0, "pareto_optimal": 0, "errors": len(top_issues), "warnings": 0},
+            "issues": top_issues,
             "ranked_candidates": [],
         }
 
     issues, parsed_scores = _evaluate_all_candidates(raw_cands, max_hours, weekly_focus)
+    issues = top_issues + issues
     issues.extend(_check_portfolio_diversity(raw_cands))
     tiers = compute_pareto_tiers([(s["feasibility"], s["knowledge_gain"]) for s in parsed_scores])
     ranked = _build_ranked_entries(raw_cands, parsed_scores, tiers)
@@ -675,16 +778,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write("Provide an existing `input_json` or `--init-template <path>`.\n")
         return 2
 
-    with args.input_json.open("r", encoding="utf-8") as handle:
-        payload = json.load(handle)
+    try:
+        with args.input_json.open("r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"Invalid JSON in {args.input_json}: {exc}\n")
+        return 2
 
     report = audit_portfolio(payload)
-    out_text = json.dumps(report, indent=2) + "\n"
+    out_text = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
     if args.output is not None:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("w", encoding="utf-8") as handle:
             handle.write(out_text)
-    if args.markdown_out is not None:
+    if args.markdown_out is not None and isinstance(payload, Mapping) and not (args.strict and not report["clean"]):
         md_text = render_markdown_brief(payload, report)
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         with args.markdown_out.open("w", encoding="utf-8") as handle:

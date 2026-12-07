@@ -17,15 +17,14 @@ Enforces `scientific-figures` Booktabs publication table formatting:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
 import csv
 import json
 import math
 import pathlib
 import re
 import sys
-from typing import Any
-
+from collections.abc import Sequence
+from typing import Any, NoReturn
 
 LATEX_ESCAPE_MAP = {
     "\\": r"\textbackslash{}",
@@ -61,10 +60,12 @@ UNICODE_MATH_MAP = {
 
 # Matches non-currency inline math $...$, safe formatting macros, or \cite...{...}
 PRESERVED_LATEX_TOKEN_RE = re.compile(
-    r"(\$(?!\d+\s*(?:\(|vs\b|to\b|and\b|or\b|off\b))[^$%\n]{1,120}(?<!\s)\$|"
-    r"\\(?:citeauthor|citealp|citet|citep|autocite|parencite|textcite|cite)\*?(?:\[[^\]]*\])*\{[^{}]+\}|"
+    r"(\$(?!\d+(?:[.,]\d+)?(?:\s*[-–—]?\s*\$|\s*(?:\(|vs\b|to\b|and\b|or\b|off\b|USD\b|EUR\b)))(?:\\.|[^$%\n]){1,120}(?<!\s)\$|"
+    r"\\(?:citeauthor|Citeauthor|citealp|Citealp|citealt|Citealt|citet|Citet|citep|Citep|"
+    r"autocite|Autocite|autocites|parencite|Parencite|textcite|Textcite|footcite|cite|Cite)\*?(?:\[[^\]]*\])*\{[^{}]+\}|"
     r"\\(?:textbf|textit|emph|texttt|textrm|mathrm)\{[^{}]*\})"
 )
+_TEXT_MACRO_WRAP_RE = re.compile(r"^\\(textbf|textit|emph|texttt|textrm|mathrm)\{([^{}]*)\}$")
 
 
 def _escape_plain_segment(seg: str) -> str:
@@ -89,7 +90,15 @@ def latex_escape(val: Any, *, protect_leading_bracket: bool = False) -> str:
     rendered: list[str] = []
     for idx, part in enumerate(parts):
         if idx % 2 == 1:
-            rendered.append(part)
+            wm = _TEXT_MACRO_WRAP_RE.match(part)
+            if wm:
+                cmd, inner = wm.group(1), wm.group(2)
+                if cmd == "mathrm":
+                    rendered.append(part)
+                else:
+                    rendered.append(f"\\{cmd}{{{_escape_plain_segment(inner)}}}")
+            else:
+                rendered.append(part)
         else:
             rendered.append(_escape_plain_segment(part))
     joined = "".join(rendered)
@@ -136,10 +145,25 @@ DEFAULT_COLUMNS = [
 ]
 
 
+_META_NON_TABLE_KEYS = frozenset({
+    "included",
+    "exclusion_reason",
+    "provenance",
+    "provenance_tier",
+    "provenance_anchor",
+    "section_or_table",
+    "verbatim_quote",
+    "canonical_id",
+    "doi",
+    "arxiv_id",
+    "folder",
+})
+
+
 def _resolve_columns(
     col_arg: str | None, included_rows: Sequence[dict[str, Any]]
 ) -> list[tuple[str, str]]:
-    """Resolves `(field_key, Header)` pairs with a non-empty fallback when 0 rows pass screening."""
+    """Resolves `(field_key, Header)` pairs, deduplicating headers and preserving custom schema columns."""
     if col_arg:
         cols: list[tuple[str, str]] = []
         for pair in col_arg.split(","):
@@ -150,14 +174,22 @@ def _resolve_columns(
                 cols.append((pair.strip(), pair.strip()))
         if cols:
             return cols
-    present_keys = {k for r in included_rows for k in r.keys()}
-    cols = [(k, h) for k, h in DEFAULT_COLUMNS if k in present_keys]
-    if not cols and included_rows:
-        cols = [
-            (k, k.replace("_", " ").title())
-            for k in list(included_rows[0].keys())[:7]
-            if k != "provenance"
-        ]
+    ordered_keys = list(dict.fromkeys(k for r in included_rows for k in r))
+    present_keys = set(ordered_keys)
+    cols = []
+    seen_keys: set[str] = set()
+    seen_headers: set[str] = set()
+    for k, h in DEFAULT_COLUMNS:
+        if k in present_keys and h not in seen_headers:
+            cols.append((k, h))
+            seen_keys.add(k)
+            seen_headers.add(h)
+    for k in ordered_keys:
+        if k not in seen_keys and k not in _META_NON_TABLE_KEYS:
+            hdr = k.replace("_", " ").title()
+            cols.append((k, hdr if hdr not in seen_headers else f"{hdr} ({k})"))
+            seen_keys.add(k)
+            seen_headers.add(hdr)
     if not cols:
         cols = [
             ("citation_label", "Study"),
@@ -175,7 +207,7 @@ def _write_csv_and_markdown(
 ) -> tuple[pathlib.Path, pathlib.Path]:
     """Writes `evidence_matrix.csv` (retaining all schema fields) and `evidence_matrix.md`."""
     csv_path = out_dir / "evidence_matrix.csv"
-    extra_keys = [k for r in included_rows for k in r.keys()]
+    extra_keys = [k for r in included_rows for k in r]
     all_keys = list(
         dict.fromkeys(
             [k for k, _ in cols]
@@ -242,8 +274,9 @@ def _write_booktabs_tex(
     env_open = (
         f"\\begin{{tabularx}}{{\\textwidth}}{{@{{}}{''.join(specs)}@{{}}}}"
         if use_tabularx
-        else f"\\begin{{tabular}}{{@{{\\extracolsep{{\\fill}}}}{''.join(specs)}@{{}}}}"
+        else f"\\begin{{tabular}}{{@{{}}{''.join(specs)}@{{}}}}"
     )
+    safe_label = re.sub(r"[^A-Za-z0-9_:.-]", "_", label.strip()) or "tab:literature_comparison"
     header_cells = [
         f"\\multicolumn{{1}}{{r}}{{{latex_escape(h)}}}" if sp == "r" else latex_escape(h)
         for (_, h), sp in zip(cols, specs)
@@ -254,7 +287,7 @@ def _write_booktabs_tex(
         "\\begin{table*}[t]",
         "  \\centering",
         f"  \\caption{{{latex_escape(caption)}}}",
-        f"  \\label{{{label}}}",
+        f"  \\label{{{safe_label}}}",
         f"  {env_open}",
         "    \\toprule",
         "    " + " & ".join(header_cells) + " \\\\",
@@ -270,6 +303,40 @@ def _write_booktabs_tex(
     tex_path = out_dir / "comparison_table.tex"
     tex_path.write_text("\n".join(tex_lines) + "\n", encoding="utf-8")
     return tex_path
+
+
+def _fail_extraction(msg: str) -> NoReturn:
+    """Raises a ValueError for malformed extraction records."""
+    raise ValueError(msg)
+
+
+def _validate_extraction_rows(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Validates extraction records strictly before touching filesystem outputs."""
+    rows_raw = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
+    if not isinstance(rows_raw, list):
+        _fail_extraction("Extractions payload must be a JSON array or an object with a 'rows' array.")
+    validated: list[dict[str, Any]] = []
+    included: list[dict[str, Any]] = []
+    for idx, item in enumerate(rows_raw):
+        if not isinstance(item, dict):
+            _fail_extraction(f"Row {idx} must be a JSON object, got {type(item).__name__}.")
+        inc = item.get("included")
+        if not isinstance(inc, bool):
+            _fail_extraction(
+                f"Row {idx} must declare boolean 'included' (true/false), got {inc!r}."
+            )
+        study_id = str(item.get("citation_label") or item.get("title") or "").strip()
+        if not study_id:
+            raise ValueError(f"Row {idx} lacks a non-empty 'citation_label' or 'title'.")
+        if inc:
+            anchor = str(item.get("provenance_anchor") or item.get("section_or_table") or "").strip()
+            if not anchor:
+                raise ValueError(
+                    f"Included row {idx} ({study_id!r}) lacks a 'provenance_anchor' (or 'section_or_table')."
+                )
+            included.append(item)
+        validated.append(item)
+    return validated, included
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -293,11 +360,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not src_path.is_file():
         sys.stderr.write(f"Extractions JSON not found: {src_path}\n")
         return 2
-    raw = json.loads(src_path.read_text(encoding="utf-8"))
-    rows: list[dict[str, Any]] = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
-    included_rows = [
-        r for r in rows if isinstance(r, dict) and bool(r.get("included", True))
-    ]
+    try:
+        raw = json.loads(src_path.read_text(encoding="utf-8"))
+        rows, included_rows = _validate_extraction_rows(raw)
+    except (json.JSONDecodeError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
     cols = _resolve_columns(args.columns, included_rows)
 
     out_dir = pathlib.Path(args.out_dir).expanduser().resolve()

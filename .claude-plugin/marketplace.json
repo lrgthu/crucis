@@ -6,42 +6,42 @@
   },
   "metadata": {
     "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim/floor macro compilation & anti-patchwork scholarly writing, 5-gate + geometry/palette QA publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
-    "version": "2.7.0"
+    "version": "2.8.0"
   },
   "plugins": [
     {
       "name": "scientific-ideation",
       "source": "./plugins/scientific-ideation",
       "description": "Stage-0 research problem selection, competing-hypothesis framing, anti-scoop novelty grounding, reviewer murder-board pre-mortem, and 1–4h crucial falsification experiment design synthesizing Platt (1964), Hamming (1986), Alon (2009), Lipton & Steinhardt (2018), and Si et al. (ICLR 2025).",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "license": "MIT"
     },
     {
       "name": "research-literature",
       "source": "./plugins/research-literature",
       "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), multi-hop deep recall & parallel arXiv LaTeX/full-text evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "license": "MIT"
     },
     {
       "name": "scientific-computing",
       "source": "./plugins/scientific-computing",
       "description": "Stage-2 reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including research repository scaffolding and an AST-based scientific Python static auditor.",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "license": "MIT"
     },
     {
       "name": "scientific-writing",
       "source": "./plugins/scientific-writing",
       "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim/Floor/Construct Compilation & Statcheck/GRIM Verification, Multi-Root Companion S-Table, Compiled PDF/.log & 3-Way Revision Package Verification, Post-Render Vector Figure/Font/Palette QA, and Wilke + Rougier figure & Booktabs engineering.",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "license": "MIT"
     },
     {
       "name": "llm-review-triage",
       "source": "./plugins/llm-review-triage",
       "description": "Standalone on-demand Area-Chair filter for external LLM / Large Reasoning Model peer reviews: enforces Pre-Gate -1 internal thesis/floor self-falsification checks, reviewer quote/citation fact-checking, and mandatory Stage-A item-by-item critical cross-examination before Stage-B resolution planning, with semantic invariant token locks and bilingual anti-hedging diff auditing.",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "license": "MIT"
     }
   ]

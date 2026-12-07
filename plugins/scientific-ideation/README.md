@@ -1,4 +1,4 @@
-# Scientific Ideation & Strong Inference (`v2.7.0`)
+# Scientific Ideation & Strong Inference (`v2.8.0`)
 
 Global Stage-0 plugin bundling the **`scientific-ideation`** skill plus an **Always-On Global Rule (`rules/AGENTS.md`)** for research problem selection, non-trivial hypothesis generation, scoop-resistant novelty grounding, reviewer pre-mortem ("Murder Board"), and rapid falsification design:
 

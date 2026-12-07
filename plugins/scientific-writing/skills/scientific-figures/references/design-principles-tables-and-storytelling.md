@@ -207,8 +207,8 @@ def plot_small_multiples_ghost(x, series_dict, ref_band=None, width_in=3.5):
 ```python
 import matplotlib.colors as mcolors
 
-# 1. Zero-centered diverging norm (never let asymmetric min/max shift white midpoint!)
-vmax = float(np.nanmax(np.abs(matrix)))
+# 1. Zero-centered diverging norm (guard against all-zero matrices so vmin < 0 < vmax!)
+vmax = max(float(np.nanmax(np.abs(matrix))), 1e-12)
 norm = mcolors.TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
 cmap = plt.get_cmap("RdBu_r").copy()
 cmap.set_bad("#CCCCCC")  # Explicit neutral gray for missing values
@@ -219,7 +219,7 @@ areas_pts2 = 160.0 * (magnitudes / np.max(magnitudes))
 
 ### Recipe 5: Sina + Shaded Violin Hybrid Distribution Plot (Wilke Ch. 9 & 25)
 ```python
-from scipy.stats import gaussian_kde
+import scipy.stats as sstats
 
 def plot_sina_violin(groups_dict, ylabel, seed=42, width_in=3.5):
     """Repeatable sina + light-filled violin plot (solid shapes, zero SD-bar deception)."""
@@ -230,7 +230,7 @@ def plot_sina_violin(groups_dict, ylabel, seed=42, width_in=3.5):
     for pos, name in enumerate(names):
         vals = np.asarray(groups_dict[name], dtype=float)
         if vals.size >= 2 and np.std(vals) > 0:
-            kde = gaussian_kde(vals)
+            kde = sstats.gaussian_kde(vals)
             grid = np.linspace(vals.min(), vals.max(), 120)
             dens = kde(grid)
             half_w = 0.36 * (dens / dens.max())

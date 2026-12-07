@@ -62,26 +62,30 @@ Include a compact **Protocol & Pairing Registry** table in your Reproducibility 
 **Never hand-type experimental metrics into `.tex` prose or maintain separate aggregation math across `make_table2.py`, `make_supp_tables.py`, and `plot_fig3.py`.**
 
 1. **One Canonical Metric Reader**: Write **one** shared Python function `load_protocol_metrics(protocol_id)` that reads the authoritative result JSON/Parquet and applies the single canonical aggregation formula.
-2. **Programmatic Emission, Floor/Genre-Meltdown Fuse, & Construct Compiler (`scripts/compile_manuscript_metrics.py`)**:
-   - Generate all main `.tex` tables, supplementary `.tex` tables, figure `.pdf`/`.png` panels, **and** a `\input{generated/metrics_macros.tex}` file (`\Metric{nsd_v4_delta_r2}`, plus `:random_floor` and `:zero_param_floor` macros) via `uv run "<WRITING_SKILL_DIR>/scripts/compile_manuscript_metrics.py" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict`.
-   - Bind `"paper_genre": "prescriptive_method" | "diagnostic_refutation"`, `"uniform_random_floor"`, `"zero_param_prior_floor"`, `"feature_iqr"`, `"t0_gap"`/`"tend_gap"`, and `"math_formula"` + `"forbidden_prose_terms"` so `compile --strict` deterministically catches `GENRE_MELTDOWN_TO_DIAGNOSTIC`, `DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE`, `PRE_EXISTING_T0_SCALE_ARTIFACT`, `NULL_HELDOUT_DYNAMICAL_ENDPOINT`, and `CONSTRUCT_NAMING_OVERCLAIM`.
-   - Across experimental rounds, run `compile_manuscript_metrics.py diff old_registry.json new_registry.json` to detect flipped claim predicates (`TIER_1_NUMERIC_SYNC` vs. `TIER_3_HOLISTIC_RECONSTRUCTION`), decompose pooled-vs-macro sign flips via $\text{Pooled} - \text{Macro} = \sum_i (w_i - \frac{1}{S})\Delta_i$ (`ARITHMETIC_WEIGHT_REVERSAL` vs. `SINGLE_UNIT_OUTLIER_LEVERAGE`), and flag single-cohort evidence monocultures.
-3. **Hard Cross-Artifact Consistency Test (`pytest` Gate)**:
-   Add a deterministic test that fails CI/build immediately if any shared `(protocol, dataset, subset, method, metric)` diverges across tables, macros, or figure data arrays:
+2. **Programmatic Macro & Registry Compilation, Floor/Genre-Meltdown Fuse, & Construct Compiler (`scripts/compile_manuscript_metrics.py`)**:
+   - Compile `metrics_registry.json` into a single-source `\input{generated/metrics_macros.tex}` file (`\Metric{nsd_v4_delta_r2}`, `:macro`, `:pooled`, `:random_floor`, `:zero_param_floor`) and validated JSON report (`--output`) via `uv run "<WRITING_SKILL_DIR>/scripts/compile_manuscript_metrics.py" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict` (your table and figure scripts read the same canonical JSON/registry).
+   - Bind `"paper_genre": "prescriptive_method" | "diagnostic_refutation"`, `"primary_benchmark": true` (required on `>= 1` metric in `"prescriptive_method"`), `"uniform_random_floor"`, `"zero_param_prior_floor"`, `"feature_iqr"`, `"t0_gap"`/`"tend_gap"`, and `"math_formula"` + `"forbidden_prose_terms"` so `compile --strict` deterministically catches `MISSING_PRIMARY_BENCHMARK_DECLARATION`, `MISSING_PRIMARY_FLOOR_BASELINE`, `GENRE_MELTDOWN_TO_DIAGNOSTIC`, `DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE`, `PRE_EXISTING_T0_SCALE_ARTIFACT`, `NULL_HELDOUT_DYNAMICAL_ENDPOINT`, and `CONSTRUCT_NAMING_OVERCLAIM`.
+   - Across experimental rounds, run `compile_manuscript_metrics.py diff old_registry.json new_registry.json` to classify revision scope (`TIER_1_NUMERIC_SYNC`, `TIER_2_SECTION_REWRITE`, or `TIER_3_HOLISTIC_RECONSTRUCTION`), decompose pooled-vs-macro sign flips via $\text{Pooled} - \text{Macro} = \sum_i (w_i - \frac{1}{S})\Delta_i$ (`ARITHMETIC_WEIGHT_REVERSAL` vs. `SINGLE_UNIT_OUTLIER_LEVERAGE`), and flag single-cohort evidence monocultures.
+3. **Hard Cross-Artifact Consistency Check (`pytest` / `NaN`-Safe Precondition Gate)**:
+   Add a deterministic check (`NaN`-safe negated comparison, surviving `python -O`) that fails CI/build immediately if any shared `(protocol, dataset, subset, method, metric)` diverges across tables, macros, or figure data arrays:
 
 ```python
-def assert_cross_artifact_consistency(tables_registry: dict[str, dict[tuple, float]], tol: float = 1e-6) -> None:
-    """Fail immediately if any two tables under the same Protocol ID disagree on a shared cell."""
-    seen: dict[tuple, tuple[str, float]] = {}
+def verify_cross_artifact_consistency(
+    tables_registry: dict[str, dict[tuple[str, ...], float]], tol: float = 1e-6
+) -> None:
+    """Raises ValueError if any two tables under the same Protocol ID disagree on a shared cell."""
+    seen: dict[tuple[str, ...], tuple[str, float]] = {}
     for table_id, cells in tables_registry.items():
         # key = (protocol_id, dataset, subset, method, metric_name)
         for key, val in cells.items():
             if key in seen:
                 prev_table, prev_val = seen[key]
                 diff = abs(val - prev_val)
-                assert diff <= tol, (
-                    f"CROSS-TABLE DRIFT on {key}: {prev_table}={prev_val:.6f} vs {table_id}={val:.6f} (diff={diff:.6g})"
-                )
+                if not diff <= tol:
+                    raise ValueError(
+                        f"CROSS-TABLE DRIFT on {key}: {prev_table}={prev_val:.6f} "
+                        f"vs {table_id}={val:.6f} (diff={diff:.6g})"
+                    )
             else:
                 seen[key] = (table_id, val)
 ```

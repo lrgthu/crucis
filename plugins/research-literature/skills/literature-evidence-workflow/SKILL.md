@@ -25,7 +25,7 @@ Replaces chunked PDF RAG with a **source-level, provenance-anchored literature p
 3. **Positive + Negative Seed Snowballing (`scholarly_graph.py lineage`)**:
    - Promote true hits—**including same-protocol null or disconfirming counterexamples**—to `--seeds`.
    - Put **only off-topic subfield collisions** into `--negatives` (never silence genuine counterexamples).
-4. **Saturation Rule**: Stop snowballing when the top-20 new neighbors yield `$<10\%$` (`<= 1–2`) new on-rubric papers, and report `Surfaced -> Abstract Screened -> Full-Text Included`.
+4. **Saturation Rule**: Stop snowballing when the top-20 new neighbors yield `$<10\%$` (`<= 1` of top `20`) new on-rubric papers, and report `Surfaced -> Abstract Screened -> Full-Text Included`.
 
 ---
 
@@ -40,7 +40,7 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
   --out-dir ./literature/corpus
 ```
 *(Or pass explicit IDs/PDFs via `--papers "arXiv:2305.18290" "10.1038/..." "/path/to/paper.pdf"`.)*
-- Writes `corpus_manifest.json` (`latex_source`, `oa_pdf_fulltext`, `abstract_only`) plus flattened, path-safe `fulltext.tex` + `tables.tex` (arXiv) or page-stamped `fulltext.txt` (OA PDF).
+- Writes `corpus_manifest.json` (`latex_source`, `oa_pdf_fulltext`, `abstract_only`, `metadata_only`) plus flattened, path-safe `fulltext.tex` + `tables.tex` (arXiv) or page-stamped `fulltext.txt` (OA PDF).
 - **Non-arXiv PDFs, Figures & Supplements (`paper-finder` + `paper-processing`, when installed)**: For journals without arXiv `.tex` source or papers needing 300-PPI figures and `.xlsx`/`.csv` supplement parsing, download via `paper-finder` (`get_papers.py`) and decompose via `paper-processing` (`process_paper.py`) instead of settling for `[abstract-only]`.
 
 ### Step 2.2 — Structured Screening & Extraction ([ml_extraction_schemas.md](./references/ml_extraction_schemas.md))
@@ -52,7 +52,7 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
 uv run "$WORKFLOW_DIR/scripts/compile_evidence_matrix.py" \
   ./literature/extractions.json \
   --out-dir ./literature/matrix \
-  --columns "citation_label:Study,problem_regime:Regime,core_mechanism:Mechanism,key_assumptions:Assumptions,headline_Delta:Headline Result,verified_limitation:Limitation" \
+  --columns "citation_label:Study,problem_regime:Regime,core_mechanism:Mechanism,key_assumptions:Assumptions,primary_metric_delta:Headline Result,verified_limitation:Limitation" \
   --caption "Comparison of prior approaches across problem regimes, mechanisms, and verified limitations." \
   --label "tab:related_work"
 ```

@@ -17,13 +17,13 @@ Follows Antigravity Generative UI conventions:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
 import html as html_lib
 import json
 import pathlib
+import re
 import sys
+from collections.abc import Mapping, Sequence
 from typing import Any
-
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html>
@@ -430,7 +430,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const surname = (n.authors && n.authors[0]) ? n.authors[0].split(' ').slice(-1)[0].toLowerCase().replace(/[^a-z]/g, '') : 'paper';
       const firstWord = ((n.title || 'work').toLowerCase().match(/[a-z0-9]+/) || ['work'])[0];
       const bibKey = `${surname}${n.year || ''}${firstWord}`;
-      const extUrl = n.doi ? `https://doi.org/${n.doi}` : (n.arxiv_id ? `https://arxiv.org/abs/${n.arxiv_id}` : (n.url || ''));
+      const rawUrl = n.doi ? `https://doi.org/${encodeURI(String(n.doi))}` : (n.arxiv_id ? `https://arxiv.org/abs/${encodeURIComponent(String(n.arxiv_id))}` : String(n.url || ''));
+      const extUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
 
       const connectedSeeds = [];
       edges.forEach(e => {
@@ -450,8 +451,8 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <div class="flex flex-wrap gap-x-3 gap-y-1 py-1.5 border-y border-[var(--card-border)] font-mono text-[11px]">
           <span>Year: <strong>${escapeHtml(n.year || 'N/A')}</strong></span>
           <span>Citations: <strong>${n.hasCitations ? Number(n.citation_count).toLocaleString() : 'Unknown'}</strong></span>
-          ${n.influential_citation_count ? `<span>Influential: <strong>${n.influential_citation_count}</strong></span>` : ''}
-          ${n.seed_overlap ? `<span>Seed Links: <strong>${n.seed_overlap}</strong></span>` : ''}
+          ${n.influential_citation_count ? `<span>Influential: <strong>${escapeHtml(Number(n.influential_citation_count).toLocaleString())}</strong></span>` : ''}
+          ${n.seed_overlap ? `<span>Seed Links: <strong>${escapeHtml(Number(n.seed_overlap).toLocaleString())}</strong></span>` : ''}
         </div>
         <div class="text-[11px] space-y-1">
           <div><span class="text-[var(--muted-foreground)]">Venue:</span> <span class="font-medium">${escapeHtml(n.venue || 'Preprint / Unspecified')}</span> ${n.is_published_venue ? '✓' : '(Preprint)'}</div>
@@ -621,6 +622,24 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 """
 
 
+def _safe_opt_int(val: Any, default: int | None = 0) -> int | None:
+    """Coerces untrusted JSON values to an integer (or `default` when missing/invalid)."""
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _sanitize_http_url(raw_url: Any) -> str | None:
+    """Permits only `http://` and `https://` external paper URLs."""
+    if not isinstance(raw_url, str):
+        return None
+    cleaned = raw_url.strip()
+    return cleaned if re.match(r"^https?://", cleaned, flags=re.IGNORECASE) else None
+
+
 def render_html(
     graph_data: Mapping[str, Any],
     mode: str = "standalone",
@@ -629,29 +648,34 @@ def render_html(
     """Renders a self-contained interactive HTML citation lineage map safely."""
     compact_nodes = [
         {
-            "canonical_id": n.get("canonical_id"),
-            "role": n.get("role", "semantic_sibling"),
-            "title": n.get("title"),
-            "authors": list(n.get("authors") or []),
-            "year": n.get("year"),
-            "venue": n.get("venue"),
+            "canonical_id": str(n.get("canonical_id") or ""),
+            "role": str(n.get("role") or "semantic_sibling"),
+            "title": str(n.get("title") or ""),
+            "authors": [str(a) for a in (n.get("authors") or [])],
+            "year": _safe_opt_int(n.get("year"), default=None),
+            "venue": str(n.get("venue") or "") or None,
             "is_published_venue": bool(n.get("is_published_venue")),
-            "doi": n.get("doi"),
-            "arxiv_id": n.get("arxiv_id"),
-            "citation_count": n.get("citation_count"),
-            "influential_citation_count": n.get("influential_citation_count", 0),
-            "seed_overlap": n.get("seed_overlap", 0),
+            "doi": str(n.get("doi") or "") or None,
+            "arxiv_id": str(n.get("arxiv_id") or "") or None,
+            "citation_count": _safe_opt_int(n.get("citation_count"), default=None),
+            "influential_citation_count": _safe_opt_int(n.get("influential_citation_count"), default=0) or 0,
+            "seed_overlap": _safe_opt_int(n.get("seed_overlap"), default=0) or 0,
             "is_retracted": bool(n.get("is_retracted")),
-            "tldr": n.get("tldr"),
-            "abstract": (n.get("abstract") or "")[:450] if not n.get("tldr") else None,
-            "url": n.get("url"),
+            "tldr": str(n.get("tldr") or "") or None,
+            "abstract": str(n.get("abstract") or "")[:450] if not n.get("tldr") else None,
+            "url": _sanitize_http_url(n.get("url")),
         }
         for n in graph_data.get("nodes", [])
+        if isinstance(n, Mapping)
     ]
     payload = {
-        "seeds": [{"canonical_id": s.get("canonical_id")} for s in graph_data.get("seeds", [])],
+        "seeds": [
+            {"canonical_id": str(s.get("canonical_id") or "")}
+            for s in graph_data.get("seeds", [])
+            if isinstance(s, Mapping)
+        ],
         "nodes": compact_nodes,
-        "edges": graph_data.get("edges", []),
+        "edges": list(graph_data.get("edges", [])),
     }
     safe_title = html_lib.escape(title, quote=True)
     safe_graph_json = (
@@ -672,15 +696,17 @@ def render_html(
         grid_class = "grid-cols-1 lg:grid-cols-3"
         canvas_height = "560"
 
-    rendered = (
-        HTML_TEMPLATE.replace("__TITLE__", safe_title)
-        .replace("__BODY_CLASS__", body_class)
-        .replace("__WRAPPER_CLASS__", wrapper_class)
-        .replace("__GRID_CLASS__", grid_class)
-        .replace("__CANVAS_HEIGHT__", canvas_height)
-        .replace("__TOTAL_NODES__", str(len(compact_nodes)))
-        .replace("__GRAPH_JSON__", safe_graph_json)
-    )
+    replacements = {
+        "__TITLE__": safe_title,
+        "__BODY_CLASS__": body_class,
+        "__WRAPPER_CLASS__": wrapper_class,
+        "__GRID_CLASS__": grid_class,
+        "__CANVAS_HEIGHT__": canvas_height,
+        "__TOTAL_NODES__": str(len(compact_nodes)),
+        "__GRAPH_JSON__": safe_graph_json,
+    }
+    token_re = re.compile("|".join(re.escape(k) for k in replacements))
+    rendered = token_re.sub(lambda m: replacements[m.group(0)], HTML_TEMPLATE)
     return rendered.replace(
         'class="relative rounded border border-[var(--card-border)] bg-[var(--card)] overflow-hidden"',
         'class="relative md:col-span-2 lg:col-span-2 rounded border border-[var(--card-border)] bg-[var(--card)] overflow-hidden"',

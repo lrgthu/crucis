@@ -135,7 +135,8 @@ def plot_roi_encoding_with_noise_ceiling(
             s=12, color="#0072B2", alpha=0.85, edgecolors="none", zorder=3,
         )
 
-    # Group means + small-sample Student-t 95% CI diamonds
+    # Group means + marginal Student-t 95% CI bars (paired within-subject slope direction
+    # is shown by the connecting lines above; pair with a Delta = M_i - B_i contrast inset for paired CIs)
     t_crit = float(scipy.stats.t.ppf(0.975, df=max(n_subj - 1, 1))) if n_subj > 1 else 0.0
     for offset, mat, col, label in (
         (-dx, subj_scores_baseline, "#4D4D4D", "Baseline"),
@@ -186,8 +187,9 @@ def plot_sorted_population_raster_psth(
         mean_unit_time.std(axis=1, keepdims=True) + 1e-8
     )
     dist = ssd.pdist(z_units, metric="correlation")
-    linkage = sch.linkage(np.nan_to_num(dist, nan=1.0), method="ward")
-    order = sch.leaves_list(sch.optimal_leaf_ordering(linkage, np.nan_to_num(dist, nan=1.0)))
+    clean_dist = np.nan_to_num(dist, nan=1.0)
+    linkage = sch.linkage(clean_dist, method="average")
+    order = sch.leaves_list(sch.optimal_leaf_ordering(linkage, clean_dist))
 
     fig, (ax_top, ax_bot) = plt.subplots(
         2, 1, figsize=(width_in, width_in * 0.85),

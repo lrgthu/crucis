@@ -55,7 +55,7 @@
  [独立按需插件: llm-review-triage] （零常驻规则开销 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
   └── llm-review-triage:
        • Pre-Gate -1 附表反证掀桌预检 + 灵魂锚点锁死 + 诚实外部局限回旋镖免疫（严禁拿附表免责声明掩盖主线自相矛盾）
-       • 多轮收敛硬停损（Round <= 2，保留致命证伪熔断豁免）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
+       • 多轮收敛门禁（Round 1 实质采纳 -> Round 2 仅限客观 Bug -> Round >= 3 硬停损，保留致命证伪熔断豁免）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
 ```
 
 ---
@@ -97,7 +97,7 @@ cd scientific-research-skills
 
 # 或一次性同步到全部环境、开启全局科研默认调度并自检安装状态
 ./scripts/install.sh --target all --pin-global
-./scripts/install.sh --check
+./scripts/install.sh --target all --pin-global --check
 ```
 
 **Claude Code 插件市场**用户也可直接添加：
@@ -136,7 +136,7 @@ uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
   --output-bib references_verified.bib \
   --report ./literature/bib_report.json
 
-# 4. 批量解包候选论文 arXiv LaTeX 源码并编译出版级 Booktabs 对比表
+# 4. 批量解包候选论文 arXiv LaTeX 源码，经结构化 JSON 抽取（子智能体或 evidence_matrix_workflow_template.py）后编译 Booktabs 对比表
 uv run "$WF_CLI/unpack_paper_corpus.py" --from-json ./literature/dpo_lineage.json --out-dir ./literature/corpus
 uv run "$WF_CLI/compile_evidence_matrix.py" ./literature/extractions.json --out-dir ./literature/matrix
 
@@ -169,7 +169,7 @@ uv run "$FIG_CLI" route --task "画一张猕猴 V4 Utah array 与人类 7T fMRI 
 uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
 uv run "$FIG_CLI" audit-palette --mode qualitative
 uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
-uv run "$LINT_CLI" ./manuscript --strict
+uv run "$LINT_CLI" ./manuscript --pdf ./manuscript/main.pdf --tex-log ./manuscript/main.log --stage-blind-pdf-pack ./scratch/blind_pdf_pack --strict
 ```
 
 *（可选提速配置：如需在超大规模批处理下获得更高专属配额，可在 `~/.env` 中按需配置免费的 `S2_API_KEY`、`OPENALEX_API_KEY` 与 `CROSSREF_MAILTO`，脚本会自动静默读取。）*

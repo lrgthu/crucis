@@ -1,4 +1,4 @@
-# Scientific Computing & Python Engineering (`v2.7.0`)
+# Scientific Computing & Python Engineering (`v2.8.0`)
 
 Global plugin bundling the decoupled **`scientific-computing`** skill plus an **Always-On Global Rule (`rules/AGENTS.md`)** synthesizing **Greg Wilson et al.'s *"Best Practices for Scientific Computing"*** (*PLOS Biology*, 2014, `arXiv:1210.0530`), **Greg Wilson et al.'s *"Good Enough Practices in Scientific Computing"*** (*PLOS Computational Biology*, 2017, `arXiv:1609.00037`), and the **Google Python Style Guide**, tailored for modern Python (`uv`, `pytest`, `ruff`, NumPy/SciPy/PyTorch/JAX) research workflows:
 

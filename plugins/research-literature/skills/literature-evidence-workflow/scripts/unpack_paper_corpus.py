@@ -18,7 +18,6 @@ Provenance Priority Hierarchy:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
 import gzip
 import io
 import json
@@ -29,14 +28,21 @@ import re
 import sys
 import tarfile
 import time
-from typing import Any
 import urllib.parse
+from collections.abc import Sequence
+from typing import Any
 
 import httpx
 from pypdf import PdfReader
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("unpack_corpus")
+
+MAX_ARCHIVE_TOTAL_BYTES = 150 * 1024 * 1024
+MAX_SINGLE_MEMBER_BYTES = 32 * 1024 * 1024
+MIN_SUBSTANTIVE_TEX_CHARS = 64
 
 ARXIV_RE = re.compile(
     r"(?:^arxiv:|arxiv\.org/(?:abs|pdf|html|e-print)/|^)"
@@ -44,9 +50,30 @@ ARXIV_RE = re.compile(
     re.IGNORECASE,
 )
 INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
-TABLE_RE = re.compile(r"(\\begin\{table\*?\}.*?\\end\{table\*?\})", re.DOTALL)
+TABLE_RE = re.compile(
+    r"(\\begin\{(?:table\*?|wraptable|longtable|supertabular)\}.*?\\end\{(?:table\*?|wraptable|longtable|supertabular)\})",
+    re.DOTALL,
+)
 _URL_SPAN_RE = re.compile(r"\\(?:url|href)\{[^{}]*\}")
-_SUPP_STEM_RE = re.compile(r"^(?:supp|supplement|supplementary|appendix|si)(?:[_-].*)?$", re.IGNORECASE)
+_SUPP_STEM_RE = re.compile(
+    r"^(?:supp|supplement|supplemental|supplementary|appendix|si|sm)(?:[_-].*)?$",
+    re.IGNORECASE,
+)
+
+
+def _load_dotenv_if_present() -> None:
+    """Loads missing `OPENALEX_*` keys from `~/.env` without overriding environment vars."""
+    env_file = pathlib.Path.home() / ".env"
+    if not env_file.is_file():
+        return
+    for raw_ln in env_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        ln = raw_ln.strip()
+        if not ln or ln.startswith("#") or "=" not in ln:
+            continue
+        k, v = ln.split("=", 1)
+        key = k.removeprefix("export ").strip()
+        if key in {"OPENALEX_API_KEY", "OPENALEX_MAILTO"} and not os.environ.get(key):
+            os.environ[key] = v.strip().strip("'\"")
 
 
 def slugify(text: str) -> str:
@@ -70,7 +97,12 @@ def strip_tex_comments(tex: str) -> str:
     out_lines: list[str] = []
     for ln in tex.splitlines():
         stash: list[str] = []
-        masked = _URL_SPAN_RE.sub(lambda m: (stash.append(m.group(0)), f"@@U{len(stash)-1}@@")[1], ln)
+
+        def _mask(match: re.Match[str], bucket: list[str] = stash) -> str:
+            bucket.append(match.group(0))
+            return f"@@U{len(bucket) - 1}@@"
+
+        masked = _URL_SPAN_RE.sub(_mask, ln)
         stripped = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", masked)
         for idx, orig in enumerate(stash):
             stripped = stripped.replace(f"@@U{idx}@@", orig)
@@ -112,13 +144,17 @@ def flatten_tex_tree(
 
 
 def _extract_safe_tex_archive(content: bytes, raw_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Extracts `.tex`/`.bib`/`.bbl`/`.sty` files from a tarball or gzip buffer safely."""
+    """Extracts `.tex`/`.bib`/`.bbl`/`.sty` files with strict path and byte-bomb limits."""
+    if len(content) > MAX_ARCHIVE_TOTAL_BYTES:
+        return []
     raw_root = raw_dir.resolve()
+    raw_root.mkdir(parents=True, exist_ok=True)
     tex_files: list[pathlib.Path] = []
+    total_written = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as tf:
             for member in tf.getmembers():
-                if not member.isfile():
+                if not member.isfile() or member.size < 0 or member.size > MAX_SINGLE_MEMBER_BYTES:
                     continue
                 rel = pathlib.Path(member.name)
                 if rel.is_absolute() or ".." in rel.parts:
@@ -126,19 +162,29 @@ def _extract_safe_tex_archive(content: bytes, raw_dir: pathlib.Path) -> list[pat
                 if rel.suffix.lower() not in {".tex", ".bib", ".bbl", ".sty"}:
                     continue
                 dest = (raw_root / rel).resolve()
-                if not dest.is_relative_to(raw_root):
+                if dest == raw_root or not dest.is_relative_to(raw_root):
                     continue
-                dest.parent.mkdir(parents=True, exist_ok=True)
                 fobj = tf.extractfile(member)
-                if fobj is not None:
-                    with fobj:
-                        dest.write_bytes(fobj.read())
-                    if dest.suffix.lower() == ".tex":
-                        tex_files.append(dest)
+                if fobj is None:
+                    continue
+                with fobj:
+                    chunk = fobj.read(MAX_SINGLE_MEMBER_BYTES + 1)
+                if len(chunk) > MAX_SINGLE_MEMBER_BYTES or (total_written + len(chunk)) > MAX_ARCHIVE_TOTAL_BYTES:
+                    return []
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(chunk)
+                total_written += len(chunk)
+                if dest.suffix.lower() == ".tex":
+                    tex_files.append(dest)
     except tarfile.TarError:
         try:
-            decompressed = gzip.decompress(content)
-            main_p = raw_root / "main.tex"
+            with gzip.GzipFile(fileobj=io.BytesIO(content)) as gz:
+                decompressed = gz.read(MAX_SINGLE_MEMBER_BYTES + 1)
+            if len(decompressed) > MAX_SINGLE_MEMBER_BYTES:
+                return []
+            main_p = (raw_root / "main.tex").resolve()
+            if not main_p.is_relative_to(raw_root):
+                return []
             main_p.write_bytes(decompressed)
             tex_files.append(main_p)
         except OSError:
@@ -184,11 +230,18 @@ def unpack_arxiv_source(
 
     root_tex = _select_primary_root_tex(tex_files)
     visited: set[pathlib.Path] = set()
-    flattened = flatten_tex_tree(root_tex, raw_dir, visited)
+    primary_flattened = flatten_tex_tree(root_tex, raw_dir, visited)
+    supp_flattened: list[str] = []
     for extra in sorted(tex_files):
-        if extra.resolve() not in visited:
-            extra_txt = strip_tex_comments(extra.read_text(encoding="utf-8", errors="ignore"))
-            flattened += f"\n\n% --- SUPPLEMENTARY TEX FILE: {extra.name} ---\n{extra_txt}"
+        if extra.resolve() not in visited and _SUPP_STEM_RE.match(extra.stem):
+            extra_txt = flatten_tex_tree(extra, raw_dir, visited)
+            if extra_txt.strip():
+                supp_flattened.append(f"\n\n% --- SUPPLEMENTARY TEX FILE: {extra.name} ---\n{extra_txt}")
+
+    flattened = primary_flattened + "".join(supp_flattened)
+    non_ws_chars = len(re.sub(r"(?:%[^\n]*|\s)+", "", flattened))
+    if non_ws_chars < MIN_SUBSTANTIVE_TEX_CHARS:
+        return None
 
     full_tex_path = paper_dir / "fulltext.tex"
     full_tex_path.write_text(flattened, encoding="utf-8")
@@ -289,7 +342,21 @@ def _parse_openalex_work(
     }
 
 
-def resolve_lightweight_item(client: httpx.Client, spec: str | dict[str, Any]) -> dict[str, Any]:
+def _looks_like_local_path_arg(s: str) -> bool:
+    """Detects local filesystem path arguments so typos are never sent to external APIs."""
+    low = s.lower()
+    if low.startswith(("http://", "https://", "arxiv:", "doi:", "10.")):
+        return False
+    if extract_arxiv_id(s) is not None:
+        return False
+    if s.startswith(("/", "./", "../", "~")):
+        return True
+    return low.endswith((".pdf", ".tar.gz", ".tgz", ".gz", ".tex"))
+
+
+def resolve_lightweight_item(
+    client: httpx.Client, spec: str | dict[str, Any], api_key: str = ""
+) -> dict[str, Any]:
     """Resolves a local PDF path, arXiv ID/URL, DOI, or title via OpenAlex."""
     if isinstance(spec, dict):
         return spec
@@ -297,21 +364,25 @@ def resolve_lightweight_item(client: httpx.Client, spec: str | dict[str, Any]) -
     local_p = pathlib.Path(s).expanduser()
     if local_p.is_file() and local_p.suffix.lower() == ".pdf":
         return {"title": local_p.stem, "local_pdf": str(local_p.resolve()), "canonical_id": f"local:{local_p.stem}"}
+    if _looks_like_local_path_arg(s):
+        raise FileNotFoundError(f"Local paper file does not exist: {local_p}")
 
     extracted_ax = extract_arxiv_id(s)
     base_ax = re.sub(r"v\d+$", "", extracted_ax, flags=re.IGNORECASE) if extracted_ax else None
     doi_clean = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", s, flags=re.IGNORECASE)
     is_free_query = False
+    params: dict[str, str] = {"api_key": api_key} if api_key else {}
     if base_ax:
         url = f"https://api.openalex.org/works/https://doi.org/10.48550/arXiv.{base_ax}"
     elif doi_clean.startswith("10."):
         url = f"https://api.openalex.org/works/https://doi.org/{urllib.parse.quote(doi_clean, safe='/')}"
     else:
         is_free_query = True
-        url = f"https://api.openalex.org/works?search={urllib.parse.quote(s)}&per-page=3"
+        url = "https://api.openalex.org/works"
+        params = {**params, "search": s, "per-page": "3"}
 
     try:
-        r = client.get(url)
+        r = client.get(url, params=params)
         if r.status_code == 200:
             data = r.json()
             cands = data.get("results") if isinstance(data, dict) and "results" in data else ([data] if isinstance(data, dict) and "id" in data else [])
@@ -338,41 +409,47 @@ def _unpack_one_candidate(
     idx: int,
     total: int,
     out_root: pathlib.Path,
+    api_key: str = "",
 ) -> dict[str, Any]:
     """Resolves and unpacks one paper into `<out_root>/<idx>_<slug>/`."""
-    meta = resolve_lightweight_item(client, item)
+    meta = resolve_lightweight_item(client, item, api_key=api_key)
     cid = meta.get("canonical_id") or f"paper_{idx}"
     folder = out_root / f"{idx:02d}_{slugify(cid)}"
     folder.mkdir(parents=True, exist_ok=True)
 
     extraction_info: dict[str, Any] | None = None
-    if meta.get("local_pdf"):
-        pdf_bytes = pathlib.Path(meta["local_pdf"]).read_bytes()
-        extraction_info = extract_pdf_bytes_to_text(pdf_bytes, folder)
+    local_pdf_s = str(meta.get("local_pdf") or "").strip()
+    if local_pdf_s:
+        lp = pathlib.Path(local_pdf_s).expanduser()
+        if lp.is_file() and lp.suffix.lower() == ".pdf":
+            extraction_info = extract_pdf_bytes_to_text(lp.read_bytes(), folder)
     if not extraction_info and meta.get("arxiv_id"):
         time.sleep(1.0)
-        extraction_info = unpack_arxiv_source(client, meta["arxiv_id"], folder)
-    if not extraction_info and meta.get("oa_pdf_url"):
+        extraction_info = unpack_arxiv_source(client, str(meta["arxiv_id"]), folder)
+    oa_url = str(meta.get("oa_pdf_url") or "").strip()
+    if not extraction_info and re.match(r"^https?://", oa_url, flags=re.IGNORECASE):
         try:
             time.sleep(0.5)
-            resp = client.get(meta["oa_pdf_url"])
-            if resp.status_code == 200 and resp.content[:4] == b"%PDF":
+            resp = client.get(oa_url)
+            if resp.status_code == 200 and resp.content[:5].startswith(b"%PDF-"):
                 (folder / "paper.pdf").write_bytes(resp.content)
                 extraction_info = extract_pdf_bytes_to_text(resp.content, folder)
         except httpx.HTTPError:
             pass
     if not extraction_info:
-        abs_path = folder / "abstract_only.txt"
+        raw_abs = str(meta.get("abstract") or "").strip()
+        tier_name = "abstract_only" if raw_abs else "metadata_only"
+        abs_path = folder / f"{tier_name}.txt"
         abs_txt = (
-            "PROVENANCE_TIER: abstract_only\n"
+            f"PROVENANCE_TIER: {tier_name}\n"
             "WARNING: Full text was not openly accessible. Do NOT guess experimental hyperparameters or ablation numbers not stated below.\n\n"
             f"Title: {meta.get('title')}\n"
             f"Year: {meta.get('year')}\n"
-            f"Abstract:\n{meta.get('abstract') or 'No abstract available.'}\n"
+            f"Abstract:\n{raw_abs or 'No abstract available.'}\n"
         )
         abs_path.write_text(abs_txt, encoding="utf-8")
         extraction_info = {
-            "provenance_tier": "abstract_only",
+            "provenance_tier": tier_name,
             "primary_text_path": str(abs_path),
             "tables_path": None,
             "char_count": len(abs_txt),
@@ -429,12 +506,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             candidates.extend([r["resolved"] for r in jdata["results"] if r.get("resolved")])
 
     candidates = candidates[: args.max_papers]
+    _load_dotenv_if_present()
+    oa_key = os.environ.get("OPENALEX_API_KEY", "").strip()
     mailto = os.environ.get("OPENALEX_MAILTO", "").strip()
     ua = f"ResearchLiteratureCorpusUnpacker/1.0 ({mailto})" if mailto else "ResearchLiteratureCorpusUnpacker/1.0"
     manifest_items: list[dict[str, Any]] = []
-    with httpx.Client(timeout=40.0, follow_redirects=True, headers={"User-Agent": ua}) as client:
-        for idx, item in enumerate(candidates, start=1):
-            manifest_items.append(_unpack_one_candidate(client, item, idx, len(candidates), out_root))
+    try:
+        with httpx.Client(timeout=40.0, follow_redirects=True, headers={"User-Agent": ua}) as client:
+            for idx, item in enumerate(candidates, start=1):
+                manifest_items.append(
+                    _unpack_one_candidate(client, item, idx, len(candidates), out_root, api_key=oa_key)
+                )
+    except FileNotFoundError as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
 
     manifest = {
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -442,7 +527,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "paper_count": len(manifest_items),
         "tier_counts": {
             tier: sum(1 for x in manifest_items if x["provenance_tier"] == tier)
-            for tier in ("latex_source", "oa_pdf_fulltext", "abstract_only")
+            for tier in ("latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only")
         },
         "papers": manifest_items,
     }

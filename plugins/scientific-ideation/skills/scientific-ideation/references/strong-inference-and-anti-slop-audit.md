@@ -17,7 +17,10 @@ Fields that advance exponentially do not run "let's try X and see if accuracy go
      - $H_0$ (*Positional OOD Artifact*): The model simply never saw RoPE frequencies beyond 32k during fine-tuning.
 2. **Step 1b — Devise a Crucial Experiment (*Experimentum Crucis*)**:
    - Design an intervention whose outcomes **cleanly separate $H_1$, $H_2$, and $H_0$** before building any new architecture:
-     - *Test*: Keep the *exact full KV cache* (zero eviction) and rescale attention temperature $\tau(L) \propto \ln L$ on in-distribution vs. extrapolated lengths. If full-cache + temperature scaling restores 91% accuracy, **$H_1$ (eviction) is immediately falsified as the root bottleneck**, saving weeks of wasted sketching code!
+     - *Test ($2 \times 2$ Factorial Across Length Regimes)*: Evaluate `{Full KV Cache vs. Evicted KV Cache} × {Fixed Temperature vs. Length-Scaled Temperature τ(L) ∝ ln L}` on both in-distribution (`<= 32k` dense fine-tuned) and RoPE-extrapolated (`128k`) lengths:
+       - If `Full Cache + Fixed τ` already drops at `32k` and `Full Cache + Scaled τ(L)` restores 91% at both `32k` and `128k`, **$H_2$ (entropy dilution) wins and $H_1$/$H_0$ are falsified**.
+       - If `Full Cache + Fixed τ` holds 91% at `128k` while `Evicted Cache` drops to 54% regardless of `τ(L)`, **$H_1$ (eviction) is isolated**.
+       - If `Full Cache + Scaled τ(L)` holds 91% at `32k` yet still collapses past `32k`, **$H_0$ (RoPE OOD extrapolation) is isolated**—saving weeks of wasted sketching code!
 3. **Step 1c — Execute Cleanly & Recycle ($1' \to 2'$)**:
    - Eliminate the falsified branch, subdivide the surviving branch ($H_{2a}$ vs. $H_{2b}$), and repeat.
 4. **Platt's Two Razor Questions (Mandatory on Every Proposal)**:

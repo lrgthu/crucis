@@ -73,13 +73,13 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 | :--- | :---: | :--- |
 | `VERIFIED_PUBLISHED` / `VERIFIED_PREPRINT` | Yes | Safe to cite. |
 | `UPGRADE_AVAILABLE_TO_PUBLISHED` | Yes (upgraded) | Adopts peer-reviewed `@inproceedings`/`@article` (Crossref/OpenAlex/OpenReview) keeping original key. |
-| `AUTHOR_LIST_TRUNCATED_WARNING` | Yes (expanded) | Replaces truncated `.bib` author list with full canonical authors. |
+| `TRUNCATED_AUTHOR_LIST` | Yes (expanded) | Replaces truncated `.bib` author list (`and others`) with full canonical authors. |
 | `DOI_TARGET_MISMATCH` | **No (Blocked)** | Input DOI resolves to a different paper than `title`; fix mis-pasted DOI. |
 | `METADATA_AUTHOR_MISMATCH` / `METADATA_YEAR_MISMATCH` | **No (Blocked)** | Blocks generic-title collision or wrong year; inspect `resolved` record. |
 | `RETRACTED_OR_WITHDRAWN` | **No (Blocked)** | Retracted or OpenReview-withdrawn work; remove or cite explicitly as retracted. |
 | `UNVERIFIED_HALLUCINATION_RISK` | **No (Blocked)** | Unresolvable across all indices (`>=0.65` title match required); **never** include in `.bib`. |
 
-- When `--tex-dir` is passed, `manuscript_cross_check` flags `undefined_cite_keys_in_tex`, `unverified_or_excluded_cite_keys_in_tex` (cited keys blocked from verified `.bib`), `duplicate_work_keys`, and `unused_bib_keys`.
+- When `--tex-dir` is passed, `manuscript_cross_check` flags `undefined_cite_keys_in_tex`, `unverified_or_excluded_cite_keys_in_tex` (cited keys blocked from verified `.bib`), `duplicate_work_keys`, `duplicate_bib_keys`, and `unused_bib_keys`.
 
 ---
 

@@ -6,6 +6,7 @@ Usage:
    and invoke `run_workflow(ScriptPath=..., Args={...}, Description="Parallel paper screening & matrix extraction")`.
 3. Pass the resulting JSON output to `compile_evidence_matrix.py`.
 """
+# ruff: noqa: F704, F821, PLE1142
 
 import json
 import pathlib
@@ -37,11 +38,15 @@ EXTRACTION_SCHEMA = {
         "key_assumptions": {"type": "string"},
         "datasets_and_scale": {"type": "string"},
         "cohort_or_dataset": {"type": "string"},
-        "split_or_unit": {"type": "string"},
+        "intervention_or_axis": {"type": "string"},
+        "unit_of_inference": {"type": "string"},
         "primary_metric_delta": {"type": "string"},
         "compute_or_complexity": {"type": "string"},
         "verified_limitation": {"type": "string"},
-        "provenance_tier": {"type": "string", "enum": ["latex_source", "oa_pdf_fulltext", "abstract_only"]},
+        "provenance_tier": {
+            "type": "string",
+            "enum": ["latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only"],
+        },
         "provenance_anchor": {"type": "string"},
         "verbatim_quote": {"type": "string"},
     },
@@ -98,4 +103,4 @@ rows = await parallel(papers, build_extractor)
 output_json_path.parent.mkdir(parents=True, exist_ok=True)
 output_json_path.write_text(json.dumps({"rows": rows}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 log(f"Saved {len(rows)} extracted records -> {output_json_path}")
-print(str(output_json_path))  # noqa: unprotected_top_level_exec
+print(str(output_json_path))  # sci-lint: ignore

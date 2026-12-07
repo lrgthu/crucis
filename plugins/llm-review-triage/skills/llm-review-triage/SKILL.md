@@ -20,7 +20,7 @@ description: >-
 | Step | Reference to Read | CLI Command |
 | :--- | :--- | :--- |
 | **0. Fact-check raw AI review citations/quotes** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" verify-review review.md --tex paper_dir --bib refs.bib --strict` |
-| **1. Scaffold & validate 2-stage triage ledger** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" init-ledger ./reviews/ledger.json` $\to$ `summarize-ledger ./reviews/ledger.json --markdown-out ./reviews/brief.md --strict` |
+| **1. Scaffold & validate 2-stage triage ledger** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" init-ledger ./reviews/ledger.json` (alias `init-template`) $\to$ `summarize-ledger ./reviews/ledger.json --markdown-out ./reviews/brief.md --strict` |
 | **2. Audit post-edit prose diff & invariants** | [anti-hedging-and-soul-preservation.md](./references/anti-hedging-and-soul-preservation.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" diff-audit before.tex after.tex --lock-invariants --strict` |
 
 *(Write outputs to workspace subdirectories or `<Artifact Directory Path>/scratch/`—never `/tmp`.)*
@@ -37,8 +37,8 @@ description: >-
 - **Hard Rule**: If any check fails on a `"prescriptive_method"` draft, **refuse Soul-Lock** (`appendix_vs_abstract_verified = false`)! Hiding worse-than-random rows or `p_H = 1.00` in footnotes is **internal self-falsification, never an honest boundary shield (`ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION`)**—trigger **`PIVOT_GENRE_OR_THESIS`** immediately.
 
 ### Pre-Gate 0: Lock Soul, Genre, External Scope & Round Cap
-Record in `soul_anchor`: (1) **`core_thesis`** (`kABT` + Dobzhansky spine), (2) **`paper_genre`**, (3) **`disclosed_limitations`** (external scope boundaries only), and (4) **`review_round`**:
-- `Round 1`: surviving high-ROI substance; `Round 2`: objective math/code/numeric bugs only; `Round >= 3`: **HARD CONVERGENCE STOP** on non-bug edits (**except** `objective_bug = true` or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`, which always override).
+Record in `soul_anchor`: (1) **`core_thesis_kabt`** (`kABT` + Dobzhansky spine), (2) **`paper_archetype`**, (3) **`disclosed_limitations`** (external scope boundaries only), (4) **`appendix_vs_abstract_verified`** (`true`, or `false` only when paired with an approved `PIVOT_GENRE_OR_THESIS`), and (5) **`round_index`**:
+- `round_index == 1`: surviving high-ROI substance (`DO_NOW_SUBSTANCE`, `CLARIFY_STRUCTURALLY`, `PIVOT_GENRE_OR_THESIS`); `round_index == 2`: objective math/code/metric bugs (`objective_bug = true`) only (`ROUND_2_NON_BUG_EDIT`); `round_index >= 3`: **HARD CONVERGENCE STOP** (`ROUND_3_DRIFT_RISK`, overridden **only** by `objective_bug = true` or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
 - **Anti-Monoculture Law**: Never run `>2` full-repo AI critique loops in one model family; pair deterministic CLIs with **1 isolated cross-family pure-PDF blind pass** (`lint_manuscript_visuals.py --stage-blind-pdf-pack`).
 
 ### Stage A: Per-Comment Q1–Q5 Cross-Examination (Zero Edit Planning!)
@@ -54,6 +54,6 @@ Run `verify-review` first to catch fabricated reviewer `Author (Year)` citations
 1. **Assign Surviving Bucket**:
    - `DO_NOW_SUBSTANCE`: Fix verified equation/code/scale-symmetry bugs or run bounded iso-compute control.
    - `PIVOT_GENRE_OR_THESIS`: Execute Tier-3 Cloud Pivot (e.g., reframing floor/selection inversion as *Benchmark-Validity & Selection-Inversion Refutation*).
-   - `CLARIFY_STRUCTURALLY`: Clarify notation at first use, fix `(Companion Table~S*)` pointers, or add `<= 1` crisp sentence in `Limitations` (use `DEFER_FUTURE_WORK` when out of current compute scope).
+   - `CLARIFY_STRUCTURALLY`: Clarify notation at first use, fix `(Companion Table~S*)` pointers, or add `<= 1` crisp future-work/boundary sentence in `Limitations` (out-of-scope compute demands fail Q5 and stay `REJECTED_AT_AUDIT` with `planned_action = "None"`).
 2. **Pause for Researcher Sign-Off**: Present the validated `summarize-ledger` brief before modifying files unless instructed to apply directly.
 3. **Execute Under Anti-Hedging Charter**: Scope claims with exact nouns/equations (never stacked hedges like `"might potentially..."` / `"在一定程度上可能..."` or scar phrases like `"It is worth noting that..."`), delegate code/prose edits to `scientific-computing` and `scientific-writing` (`lint_manuscript_visuals.py`), and verify via `audit_review_and_hedging.py diff-audit <before> <after> --lock-invariants --strict`.

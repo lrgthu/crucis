@@ -19,7 +19,6 @@ testing recommended by:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
 import dataclasses
 import datetime
 import json
@@ -27,27 +26,42 @@ import keyword
 import pathlib
 import re
 import sys
+from collections.abc import Sequence
 
 _PACKAGE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+_RESERVED_SCI_PACKAGES = frozenset({
+    "numpy",
+    "scipy",
+    "pytest",
+    "ruff",
+    "matplotlib",
+    "torch",
+    "pandas",
+    "sklearn",
+    "h5py",
+    "src",
+    "scripts",
+    "tests",
+})
 
 _PROVENANCE_TEMPLATE = '''r"""Machine-readable provenance capture for reproducible computational runs."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 import datetime
 import hashlib
 import importlib.metadata
 import json
-import keyword
 import pathlib
 import platform
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 _NON_SEMANTIC_NAME_RE = re.compile(
-    r"^(?:fig(?:ure)?[_-]?\\d+[a-z]?|tab(?:le)?[_-]?\\d+[a-z]?|result[_-]?\\d+|output[_-]?\\d+)\\.",
+    r"^(?:fig(?:ure)?[_-]?\\d+[a-z]?|tab(?:le)?[_-]?\\d+[a-z]?|"
+    r"result[_-]?\\d+|output[_-]?\\d+|temp[_-]?\\d+|test_out[_-]?\\d+)\\.",
     re.IGNORECASE,
 )
 
@@ -95,6 +109,7 @@ def build_provenance_record(
     *,
     config: Mapping[str, Any],
     seed: int,
+    run_name: str = "default_run",
     repo_dir: pathlib.Path | None = None,
     inputs: Sequence[pathlib.Path] = (),
     packages: Sequence[str] = ("numpy",),
@@ -104,12 +119,16 @@ def build_provenance_record(
     Args:
         config: Serializable parameter dictionary governing the experiment run.
         seed: Explicit integer random seed passed to the local RNG generator.
+        run_name: Semantic identifier for this experimental run.
         repo_dir: Repository root directory for querying Git commit/dirty state.
-        inputs: Input file paths to hash via SHA-256.
+        inputs: Input file paths to hash via SHA-256 (every declared path must exist).
         packages: Installed distribution names whose versions should be recorded.
 
     Returns:
         JSON-serializable provenance dictionary.
+
+    Raises:
+        FileNotFoundError: If any declared path in `inputs` does not exist.
     """
     pkg_versions: dict[str, str | None] = {}
     for pkg in packages:
@@ -118,15 +137,23 @@ def build_provenance_record(
         except importlib.metadata.PackageNotFoundError:
             pkg_versions[pkg] = None
 
+    input_hashes: dict[str, str] = {}
+    for p in inputs:
+        if not p.is_file():
+            raise FileNotFoundError(f"Declared provenance input file does not exist: {p}")
+        input_hashes[str(p)] = sha256_file(p)
+
     return {
+        "run_name": run_name,
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "git": git_state(repo_dir),
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "packages": pkg_versions,
+        "library_versions": dict(pkg_versions),
         "seed": seed,
         "config": dict(config),
-        "input_sha256": {str(p): sha256_file(p) for p in inputs if p.is_file()},
+        "input_sha256": input_hashes,
     }
 
 
@@ -193,7 +220,7 @@ def validate_config(config: SimulationConfig) -> None:
     Raises:
         ValueError: If any parameter is negative, out of bounds, or NaN.
     """
-    if config.num_steps < 1:
+    if isinstance(config.num_steps, bool) or not config.num_steps >= 1:
         raise ValueError(f"num_steps must be >= 1, got {config.num_steps!r}.")
     if not 0.0 < config.dt_seconds <= 10.0:
         raise ValueError(
@@ -281,11 +308,11 @@ r"""End-to-end driver script producing tidy CSV results and a provenance sidecar
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
 import csv
 import dataclasses
 import pathlib
 import sys
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -332,8 +359,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     traj = core.simulate_ornstein_uhlenbeck(init_pos, cfg, rng=rng)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    csv_path = args.output_dir / "ornstein_uhlenbeck_trajectory.csv"
-    with csv_path.open("w", encoding="utf-8", newline="") as handle:
+    stem = f"ornstein_uhlenbeck_seed{args.seed}"
+    csv_path = args.output_dir / f"{stem}_trajectory.csv"
+    tmp_csv = args.output_dir / f".{stem}_trajectory.csv.tmp"
+    with tmp_csv.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["step", "time_s", "particle_id", "position_m"])
         for step_idx in range(traj.shape[0]):
@@ -342,14 +371,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 writer.writerow(
                     [step_idx, f"{time_s:.12g}", pid, f"{traj[step_idx, pid]:.12g}"]
                 )
+    tmp_csv.replace(csv_path)
 
     prov_record = provenance.build_provenance_record(
         config=dataclasses.asdict(cfg),
         seed=args.seed,
+        run_name=stem,
         repo_dir=_REPO_ROOT,
     )
     provenance.write_provenance_json(
-        args.output_dir / "ornstein_uhlenbeck_trajectory_provenance.json",
+        args.output_dir / f"{stem}_provenance.json",
         prov_record,
     )
     return 0
@@ -364,7 +395,6 @@ _SMOKE_TESTS_TEMPLATE = '''r"""Analytical, invariance, precondition, and smoke t
 from __future__ import annotations
 
 import json
-import keyword
 import pathlib
 import subprocess
 import sys
@@ -436,12 +466,13 @@ def test_pipeline_cli_smoke_writes_tidy_csv_and_provenance(
         ],
         check=True,
     )
-    csv_file = tmp_path / "ornstein_uhlenbeck_trajectory.csv"
-    prov_file = tmp_path / "ornstein_uhlenbeck_trajectory_provenance.json"
+    csv_file = tmp_path / "ornstein_uhlenbeck_seed99_trajectory.csv"
+    prov_file = tmp_path / "ornstein_uhlenbeck_seed99_provenance.json"
     assert csv_file.is_file()
     assert prov_file.is_file()
     meta = json.loads(prov_file.read_text(encoding="utf-8"))
     assert meta["seed"] == 99
+    assert meta["run_name"] == "ornstein_uhlenbeck_seed99"
     assert meta["config"]["num_steps"] == 10
 '''
 
@@ -482,9 +513,15 @@ def derive_package_name(raw_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_name.strip().lower()).strip("_")
     if cleaned and cleaned[0].isdigit():
         cleaned = f"proj_{cleaned}"
-    if not _PACKAGE_RE.match(cleaned) or keyword.iskeyword(cleaned):
+    stdlib_mods = getattr(sys, "stdlib_module_names", frozenset())
+    if (
+        not _PACKAGE_RE.match(cleaned)
+        or keyword.iskeyword(cleaned)
+        or cleaned in stdlib_mods
+        or cleaned in _RESERVED_SCI_PACKAGES
+    ):
         raise ValueError(
-            f"Cannot derive a valid non-keyword snake_case Python package name from {raw_name!r}."
+            f"Cannot derive a valid non-reserved snake_case Python package name from {raw_name!r}."
         )
     return cleaned
 
@@ -551,20 +588,43 @@ def render_license(license_id: str, author: str, year: int) -> str:
     )
 
 
+def _toml_basic_string(val: str) -> str:
+    """Serializes `val` as a TOML v1.0 basic string (never emitting UTF-16 surrogates)."""
+    esc_map = {
+        "\\": "\\\\",
+        '"': '\\"',
+        "\b": "\\b",
+        "\t": "\\t",
+        "\n": "\\n",
+        "\f": "\\f",
+        "\r": "\\r",
+    }
+    out = ['"']
+    for ch in val:
+        if ch in esc_map:
+            out.append(esc_map[ch])
+        elif ord(ch) < 0x20 or ord(ch) == 0x7F:
+            out.append(f"\\u{ord(ch):04X}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
 def render_pyproject(spec: ScaffoldSpec) -> str:
     """Renders pyproject.toml with src-layout, pytest, and Google-docstring Ruff rules."""
-    author_toml = json.dumps(spec.author)
+    author_toml = _toml_basic_string(spec.author)
     return f"""[build-system]
 requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = {json.dumps(spec.dist_name)}
+name = {_toml_basic_string(spec.dist_name)}
 version = "0.1.0"
 description = "Reproducible scientific computing pipeline and core library."
 readme = "README.md"
-requires-python = {json.dumps(spec.python_req)}
-license = {{text = {json.dumps(spec.license_id)}}}
+requires-python = {_toml_basic_string(spec.python_req)}
+license = {{text = {_toml_basic_string(spec.license_id)}}}
 authors = [{{name = {author_toml}}}]
 dependencies = [
   "numpy>=1.26",
@@ -613,9 +673,9 @@ def _render_docs_map(spec: ScaffoldSpec, today: datetime.date) -> dict[str, str]
         "CITATION.cff": (
             "cff-version: 1.2.0\n"
             'message: "If you use this software, please cite it using this metadata."\n'
-            f"title: {json.dumps(spec.dist_name)}\nversion: 0.1.0\n"
+            f"title: {json.dumps(spec.dist_name, ensure_ascii=False)}\nversion: 0.1.0\n"
             f"date-released: {today.isoformat()}\nlicense: {spec.license_id}\n"
-            f"authors:\n  - name: {json.dumps(spec.author)}\n"
+            f"authors:\n  - name: {json.dumps(spec.author, ensure_ascii=False)}\n"
         ),
         ".gitignore": (
             "__pycache__/\n*.py[cod]\n.venv/\ndist/\nbuild/\n*.egg-info/\n"
@@ -647,6 +707,8 @@ def _render_docs_map(spec: ScaffoldSpec, today: datetime.date) -> dict[str, str]
         "results/intermediate/.gitkeep": "",
         "results/figures/.gitkeep": "",
         "results/tables/.gitkeep": "",
+        "doc/manuscript/.gitkeep": "",
+        "tests/fixtures/.gitkeep": "",
         "doc/notebook.md": (
             f"# Computational Research & Decision Log — {spec.dist_name}\n\n"
             "Record hypothesis-changing observations here (`Prior H1/H2` | `Run Provenance` | `Verdict: Confirmed / Refuted / Exploratory Post-Hoc` | `Next Decision`).\n\n"
@@ -678,6 +740,22 @@ def build_file_map(spec: ScaffoldSpec) -> dict[str, str]:
     return files
 
 
+def _resolve_confined_dest(project_root: pathlib.Path, rel_path: str) -> pathlib.Path:
+    """Ensures every scaffold destination resolves strictly inside `project_root` (no symlink escape)."""
+    rel = pathlib.Path(rel_path)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"Unsafe scaffold relative path: {rel_path!r}")
+    cur = project_root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError(f"Refusing to traverse symlink inside scaffold target: {cur}")
+    resolved = (project_root / rel).resolve()
+    if resolved == project_root or not resolved.is_relative_to(project_root):
+        raise ValueError(f"Blocked scaffold write outside {project_root}: {rel_path!r}")
+    return project_root / rel
+
+
 def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib.Path]:
     """Writes all scaffold files to disk safely.
 
@@ -690,14 +768,13 @@ def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib
 
     Raises:
         FileExistsError: If a target file already exists and force is False.
+        ValueError: If any intermediate path traverses a symlink outside `project_dir`.
     """
+    project_root = spec.project_dir.expanduser().resolve()
     files = build_file_map(spec)
+    targets = {rel: _resolve_confined_dest(project_root, rel) for rel in sorted(files)}
     if not force:
-        collisions = [
-            spec.project_dir / rel
-            for rel in files
-            if (spec.project_dir / rel).exists()
-        ]
+        collisions = [dest for dest in targets.values() if dest.exists()]
         if collisions:
             joined = ", ".join(str(p) for p in collisions[:3])
             raise FileExistsError(
@@ -705,12 +782,15 @@ def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib
             )
 
     written: list[pathlib.Path] = []
-    for rel_path, content in sorted(files.items()):
-        dest = spec.project_dir / rel_path
+    for rel_path, dest in targets.items():
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(content, encoding="utf-8")
+        if force and dest.exists():
+            dest.chmod(0o644)
+        dest.write_text(files[rel_path], encoding="utf-8")
         if rel_path.startswith("scripts/") and rel_path.endswith(".py"):
             dest.chmod(0o755)
+        elif rel_path.startswith("data/raw/"):
+            dest.chmod(0o444)
         written.append(dest)
     return written
 

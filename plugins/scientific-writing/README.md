@@ -1,4 +1,4 @@
-# Scientific Writing & Figures (Global Research Communication Suite `v2.7.0`)
+# Scientific Writing & Figures (Global Research Communication Suite `v2.8.0`)
 
 Global plugin bundling **`scientific-writing`** (which **automatically co-invokes `scientific-figures`**) and **`scientific-figures`** plus a unified **Always-On Global Rule (`rules/AGENTS.md`)** for scholarly writing, scientific storytelling, `De-Slop` prose cleaning, cross-artifact numeric/protocol consistency auditing, visual-by-visual figure/table assertion-evidence auditing, and **zero-prompt content-based ML & Neuroscience figure routing**:
 

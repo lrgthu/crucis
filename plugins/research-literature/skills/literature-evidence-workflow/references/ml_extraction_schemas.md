@@ -83,7 +83,7 @@ Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTIO
     },
     "provenance_tier": {
       "type": "string",
-      "enum": ["latex_source", "oa_pdf_fulltext", "abstract_only"]
+      "enum": ["latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only"]
     },
     "provenance_anchor": {
       "type": "string",

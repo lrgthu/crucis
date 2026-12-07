@@ -55,7 +55,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
  [Standalone On-Demand: llm-review-triage]  (0 Always-On Rules — Invoked ONLY on External AI Reviews / `/llm-review-triage`)
   └── llm-review-triage:
        • Pre-Gate -1 Self-Falsification Audit + Soul Lock + External Limitation-Boomerang Immunity (Blocks Illegal Internal-Contradiction Shields)
-       • Round <= 2 Contractive Drift Hard-Stop (with Fatal-Falsification Override) & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
+       • Round-1 Substance -> Round-2 Objective-Bug-Only -> Round >= 3 Hard-Stop (with Fatal-Falsification Override) & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
 ```
 
 ---
@@ -157,7 +157,7 @@ cd scientific-research-skills
 
 # Install everywhere at once, pin global Always-On research routing, and verify status
 ./scripts/install.sh --target all --pin-global
-./scripts/install.sh --check
+./scripts/install.sh --target all --pin-global --check
 ```
 
 For **Claude Code Plugin Marketplace** users, you can also register the repository directly:
@@ -222,6 +222,7 @@ uv run "$WF_CLI/unpack_paper_corpus.py" \
   --max-papers 15 \
   --out-dir ./literature/corpus
 
+# Extract structured JSON rows per manifest entry (subagents or evidence_matrix_workflow_template.py), then compile CSV + Markdown + Booktabs .tex:
 uv run "$WF_CLI/compile_evidence_matrix.py" \
   ./literature/extractions.json \
   --out-dir ./literature/matrix
@@ -285,7 +286,11 @@ uv run "$FIG_CLI" audit-palette --mode qualitative
 uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
 
 # Lint multi-root main.tex + supplementary.tex for orphan/out-of-order visuals, S-table entailment, rivals, PDF fonts, & blind-PDF pack
-uv run "$LINT_CLI" ./manuscript --strict
+uv run "$LINT_CLI" ./manuscript \
+  --pdf ./manuscript/main.pdf \
+  --tex-log ./manuscript/main.log \
+  --stage-blind-pdf-pack ./scratch/blind_pdf_pack \
+  --strict
 ```
 
 *(Optional Rate-Limit Keys)*: For heavy batch workloads, literature scripts automatically pick up `S2_API_KEY`, `OPENALEX_API_KEY`, and `CROSSREF_MAILTO` from `~/.env` if defined.

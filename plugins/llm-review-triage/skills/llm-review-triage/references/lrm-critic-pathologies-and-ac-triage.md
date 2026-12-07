@@ -62,7 +62,7 @@ Before **any** comment is allowed into solution/response planning, interrogate i
   - **Round 3+** enters **contractive drift**: because the real flaws are gone, the fresh stateless critic attacks your remaining bold hooks, demands caveats on the caveats you added in Round 2, and nudges your terminology toward generic LLM-preferred phrasing.
 - **Hard Stopping & Anti-Monoculture Protocol**:
   - Cap proactive full-manuscript AI review at **1 substantive round + 1 cold-start cross-family pure-PDF blind review (`--stage-blind-pdf-pack`) + 1 deterministic CLI pass**—never run 5–20 rounds of a single model family reading full source + JSON macros (which induces decimal-auditor tunnel vision and shared blind spots).
-  - On `Round >= 2`, freeze stylistic/hedging prose; accept **only** verifiable objective bugs (`objective_bug = true`) or fatal empirical self-falsifications (`fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
+  - Enforce strict round progression: `round_index == 1` accepts surviving high-ROI substance; `round_index == 2` freezes stylistic/hedging prose and accepts **only** verifiable objective bugs (`objective_bug = true`, blocking non-bug edits via `ROUND_2_NON_BUG_EDIT`); `round_index >= 3` enforces a **hard convergence stop** (`ROUND_3_DRIFT_RISK`), overridden **only** by `objective_bug = true` or fatal empirical self-falsifications (`fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
 
 ---
 

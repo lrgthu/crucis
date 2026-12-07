@@ -9,13 +9,13 @@ Provides:
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 import math
 import pathlib
+from collections.abc import Sequence
 from typing import Any
 
 import matplotlib as mpl
-from matplotlib import collections as mpl_collections
+import matplotlib.collections as mpl_collections
 import numpy as np
 
 # Colorblind-safe Okabe-Ito palette (Wilke Table 19.1)
@@ -57,6 +57,8 @@ SOLID_MARKERS = ["o", "s", "^", "D", "v", "P"]
 
 # Exact physical column widths in inches (include in LaTeX at scale=1.0, Wilke Ch. 24 & Rougier Rule 3)
 COLUMN_WIDTHS_IN = {
+    "single": 3.50,
+    "double": 7.00,
     "nature_1col": 3.50,      # 89 mm
     "nature_1.5col": 4.72,    # 120 mm
     "nature_2col": 7.20,      # 183 mm
@@ -125,7 +127,12 @@ def apply_publication_style(medium: str = "paper") -> None:
 
 def figsize_for(preset: str = "icml_1col", aspect: float = 0.68) -> tuple[float, float]:
     """Return (width_in, height_in) for a given venue preset and height/width aspect ratio."""
-    w = COLUMN_WIDTHS_IN.get(preset, 3.45)
+    if preset not in COLUMN_WIDTHS_IN:
+        valid = ", ".join(sorted(COLUMN_WIDTHS_IN))
+        raise ValueError(f"Unknown figure width preset {preset!r}; expected one of: {valid}")
+    if not 0.1 <= aspect <= 5.0:
+        raise ValueError(f"aspect must lie in [0.1, 5.0], got {aspect!r}")
+    w = COLUMN_WIDTHS_IN[preset]
     return (w, round(w * aspect, 2))
 
 
@@ -242,78 +249,145 @@ def _hex_to_luminance_and_lab(hex_code: str) -> tuple[float, float, float, float
     return lum, l_star, 500.0 * (fx - fy), 200.0 * (fy - fz)
 
 
+_CVD_MATRICES: dict[str, tuple[tuple[float, float, float], ...]] = {
+    "protanopia": (
+        (0.152286, 1.052583, -0.204868),
+        (0.114503, 0.786281, 0.099216),
+        (-0.003882, -0.048116, 1.051998),
+    ),
+    "deuteranopia": (
+        (0.367322, 0.860646, -0.227968),
+        (0.280085, 0.672501, 0.047413),
+        (-0.011820, 0.042940, 0.968881),
+    ),
+    "tritanopia": (
+        (1.255528, -0.076749, -0.178779),
+        (-0.078411, 0.930809, 0.147602),
+        (0.004733, 0.691367, 0.303900),
+    ),
+}
+
+
+def _linear_rgb_to_lab(r_lin: float, g_lin: float, b_lin: float) -> tuple[float, float, float]:
+    """Converts clamped linear sRGB `(r, g, b)` to CIE 1976 `(L*, a*, b*)` (D65)."""
+    rl = max(0.0, min(1.0, r_lin))
+    gl = max(0.0, min(1.0, g_lin))
+    bl = max(0.0, min(1.0, b_lin))
+    xr = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047
+    yr = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+    zr = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / 1.08883
+    eps, kap = 216.0 / 24389.0, 24389.0 / 27.0
+    fx = xr ** (1.0 / 3.0) if xr > eps else (kap * xr + 16.0) / 116.0
+    fy = yr ** (1.0 / 3.0) if yr > eps else (kap * yr + 16.0) / 116.0
+    fz = zr ** (1.0 / 3.0) if zr > eps else (kap * zr + 16.0) / 116.0
+    return max(0.0, 116.0 * fy - 16.0), 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def _hex_to_lin_rgb(hex_code: str) -> tuple[float, float, float]:
+    """Parses `#RRGGBB` into linear sRGB `(r, g, b)` in `[0, 1]`."""
+    raw = hex_code.strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in raw):
+        raise ValueError(f"Expected 6-digit hex color, got {hex_code!r}.")
+    vals: list[float] = []
+    for pos in (0, 2, 4):
+        c = int(raw[pos : pos + 2], 16) / 255.0
+        vals.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    return vals[0], vals[1], vals[2]
+
+
+def _check_cvd_separability(
+    hex_colors: Sequence[str], lin_rgbs: Sequence[tuple[float, float, float]], min_cvd_de: float = 11.0
+) -> tuple[dict[str, float], list[str]]:
+    """Checks pairwise CIE ΔE*ab under Protanopia, Deuteranopia, and Tritanopia simulation."""
+    min_by_cvd: dict[str, float] = {}
+    warnings: list[str] = []
+    for cvd_name, mat in _CVD_MATRICES.items():
+        sim_labs = [
+            _linear_rgb_to_lab(
+                sum(mat[0][k] * rgb[k] for k in range(3)),
+                sum(mat[1][k] * rgb[k] for k in range(3)),
+                sum(mat[2][k] * rgb[k] for k in range(3)),
+            )
+            for rgb in lin_rgbs
+        ]
+        m_de = math.inf
+        for i in range(len(sim_labs)):
+            for j in range(i + 1, len(sim_labs)):
+                de = math.dist(sim_labs[i], sim_labs[j])
+                m_de = min(m_de, de)
+                if de < min_cvd_de:
+                    warnings.append(
+                        f"CVD_COLOR_COLLISION ({cvd_name}): {hex_colors[i]} vs {hex_colors[j]} (ΔE*ab={de:.1f} < {min_cvd_de:.1f})."
+                    )
+        min_by_cvd[cvd_name] = round(m_de if math.isfinite(m_de) else 0.0, 2)
+    return min_by_cvd, warnings
+
+
 def audit_palette_accessibility(
     hex_colors: Sequence[str],
-    min_delta_lstar: float = 10.0,
+    min_delta_lstar: float | None = None,
     *,
-    mode: str = "qualitative",
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    """Audits WCAG contrast on white and qualitative (`ΔE*ab`) or sequential (`ΔL*`) spacing.
-
-    Args:
-        hex_colors: Sequence of `#RRGGBB` palette hex strings.
-        min_delta_lstar: Minimum pairwise CIE L* difference in `sequential` mode.
-        mode: `'qualitative'` (categorical curves/bars with markers) or `'sequential'`.
-
-    Returns:
-        Dictionary with per-color WCAG contrast on white, minimum pairwise
-        delta L* and delta E*ab, warnings list, and boolean `clean`.
-
-    Raises:
-        ValueError: If `hex_colors` is empty or arguments are out of bounds.
-    """
+    """Audits WCAG contrast, CVD dichromacy safety, and sequential/qualitative spacing."""
     if not hex_colors:
         raise ValueError("hex_colors must be non-empty.")
-    if not 0.0 <= min_delta_lstar <= 80.0:
-        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {min_delta_lstar!r}.")
-    clean_mode = mode.strip().lower()
-    if clean_mode not in {"qualitative", "sequential"}:
+    eff_mode = (mode or ("sequential" if min_delta_lstar is not None else "qualitative")).strip().lower()
+    eff_dl = 10.0 if min_delta_lstar is None else float(min_delta_lstar)
+    if not 0.0 <= eff_dl <= 80.0:
+        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {eff_dl!r}.")
+    if eff_mode not in {"qualitative", "sequential"}:
         raise ValueError(f"mode must be 'qualitative' or 'sequential', got {mode!r}.")
-    wcag_floor = 2.1 if clean_mode == "qualitative" else 3.0
+    wcag_floor = 2.1 if eff_mode == "qualitative" else 3.0
 
     entries: list[dict[str, Any]] = []
+    lin_rgbs: list[tuple[float, float, float]] = []
     labs: list[tuple[float, float, float]] = []
     warnings: list[str] = []
     for hx in hex_colors:
-        lum, lstar, astar, bstar = _hex_to_luminance_and_lab(hx)
+        rgb = _hex_to_lin_rgb(hx)
+        lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+        lab = _linear_rgb_to_lab(*rgb)
         wcag_white = 1.05 / (lum + 0.05)
-        labs.append((lstar, astar, bstar))
+        lin_rgbs.append(rgb)
+        labs.append(lab)
         entries.append({
             "hex": hx,
             "relative_luminance": round(lum, 4),
-            "cie_lstar": round(lstar, 2),
+            "cie_lstar": round(lab[0], 2),
             "wcag_contrast_on_white": round(wcag_white, 2),
             "wcag_on_white": round(wcag_white, 2),
         })
         if wcag_white < wcag_floor:
-            warnings.append(
-                f"LOW_WCAG_CONTRAST: {hx} has {wcag_white:.2f}:1 contrast on white (< {wcag_floor:.1f}:1 minimum)."
-            )
+            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({wcag_white:.2f}:1 < {wcag_floor:.1f}:1 on white).")
 
-    min_pair = 100.0
-    min_de = 200.0
-    for idx, ca in enumerate(entries):
-        la = labs[idx]
-        for jdx in range(idx + 1, len(entries)):
-            cb = entries[jdx]
-            lb = labs[jdx]
-            dl = abs(la[0] - lb[0])
-            de = math.sqrt((la[0] - lb[0]) ** 2 + (la[1] - lb[1]) ** 2 + (la[2] - lb[2]) ** 2)
-            min_pair = min(min_pair, dl)
-            min_de = min(min_de, de)
-            if clean_mode == "sequential" and dl < min_delta_lstar:
-                warnings.append(
-                    f"GRAYSCALE_COLLISION: {ca['hex']} and {cb['hex']} differ by only ΔL*={dl:.1f} (< {min_delta_lstar:.1f})."
-                )
-            elif clean_mode == "qualitative" and de < 12.0:
-                warnings.append(
-                    f"PERCEPTUAL_COLOR_COLLISION: {ca['hex']} and {cb['hex']} differ by only ΔE*ab={de:.1f} (< 12.0)."
-                )
+    min_dl, min_de = math.inf, math.inf
+    for i in range(len(labs)):
+        for j in range(i + 1, len(labs)):
+            dl, de = abs(labs[i][0] - labs[j][0]), math.dist(labs[i], labs[j])
+            min_dl, min_de = min(min_dl, dl), min(min_de, de)
+            if eff_mode == "sequential" and dl < eff_dl:
+                warnings.append(f"GRAYSCALE_COLLISION: {hex_colors[i]} vs {hex_colors[j]} (ΔL*={dl:.1f} < {eff_dl:.1f}).")
+            elif eff_mode == "qualitative" and de < 12.0:
+                warnings.append(f"PERCEPTUAL_COLOR_COLLISION: {hex_colors[i]} vs {hex_colors[j]} (ΔE*ab={de:.1f} < 12.0).")
+
+    if eff_mode == "sequential" and len(labs) >= 3:
+        lstars = [lb[0] for lb in labs]
+        inc = all(lstars[k] < lstars[k + 1] for k in range(len(lstars) - 1))
+        dec = all(lstars[k] > lstars[k + 1] for k in range(len(lstars) - 1))
+        if not (inc or dec):
+            warnings.append("NON_MONOTONIC_LUMINANCE: Sequential palette L* values are not strictly monotonic.")
+
+    cvd_mins, cvd_warns = ({}, []) if eff_mode == "sequential" else _check_cvd_separability(hex_colors, lin_rgbs)
+    warnings.extend(cvd_warns)
     return {
         "clean": len(warnings) == 0,
-        "mode": clean_mode,
-        "min_pairwise_delta_lstar": round(min_pair if len(entries) >= 2 else 100.0, 2),
-        "min_pairwise_delta_eab": round(min_de if len(entries) >= 2 else 200.0, 2),
+        "mode": eff_mode,
+        "min_pairwise_delta_lstar": round(min_dl if math.isfinite(min_dl) else 0.0, 2),
+        "min_pairwise_delta_eab": round(min_de if math.isfinite(min_de) else 0.0, 2),
+        "min_cvd_delta_eab": cvd_mins,
         "colors": entries,
         "warnings": warnings,
     }
@@ -388,26 +462,27 @@ def _check_spines_and_scatter(
 def _check_panel_grid_alignment(
     fig: mpl.figure.Figure, align_tol_pt: float
 ) -> list[str]:
-    """Checks 1.5-pt edge alignment across subplots sharing SubplotSpec rows or columns."""
+    """Checks 1.5-pt edge alignment across subplots sharing the same parent GridSpec row/col."""
     issues: list[str] = []
     px_to_pt = 72.0 / float(fig.dpi)
-    by_row_top: dict[int, list[float]] = {}
-    by_col_left: dict[int, list[float]] = {}
+    by_row_top: dict[tuple[int, int], list[float]] = {}
+    by_col_left: dict[tuple[int, int], list[float]] = {}
     for ax in fig.axes:
-        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+        if not ax.get_visible() or ax.get_label() == "<colorbar>" or ax.get_aspect() != "auto":
             continue
         spec = ax.get_subplotspec()
         if spec is None:
             continue
+        gs_id = id(spec.get_gridspec())
         bb = ax.bbox
-        by_row_top.setdefault(spec.rowspan.start, []).append(bb.y1 * px_to_pt)
-        by_col_left.setdefault(spec.colspan.start, []).append(bb.x0 * px_to_pt)
-    for r_idx, vals in by_row_top.items():
+        by_row_top.setdefault((gs_id, spec.rowspan.start), []).append(bb.y1 * px_to_pt)
+        by_col_left.setdefault((gs_id, spec.colspan.start), []).append(bb.x0 * px_to_pt)
+    for (_, r_idx), vals in by_row_top.items():
         if len(vals) >= 2 and (max(vals) - min(vals)) > align_tol_pt:
             issues.append(
                 f"PANEL_ALIGNMENT_DRIFT: Row {r_idx} top edges drift by {max(vals) - min(vals):.2f} pt (> {align_tol_pt} pt)."
             )
-    for c_idx, vals in by_col_left.items():
+    for (_, c_idx), vals in by_col_left.items():
         if len(vals) >= 2 and (max(vals) - min(vals)) > align_tol_pt:
             issues.append(
                 f"PANEL_ALIGNMENT_DRIFT: Col {c_idx} left edges drift by {max(vals) - min(vals):.2f} pt (> {align_tol_pt} pt)."

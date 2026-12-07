@@ -22,12 +22,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
-from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 GRAPH_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/scholarly-graph-audit/scripts/scholarly_graph.py"
@@ -146,7 +146,10 @@ class TestPluginAndSkillManifests(unittest.TestCase):
                 f"Version drift between {pdir}/plugin.json ({pjson['version']}) and {pdir}/README.md",
             )
             rule_file = pdir / "rules" / "AGENTS.md"
-            if rule_file.is_file():
+            if pjson["name"] == "llm-review-triage":
+                self.assertFalse(rule_file.exists(), "llm-review-triage must stay 0 B Always-On")
+            else:
+                self.assertTrue(rule_file.is_file(), f"Missing Always-On rule file: {rule_file}")
                 rbytes = len(rule_file.read_bytes())
                 self.assertLessEqual(
                     rbytes,
@@ -735,7 +738,7 @@ class TestProseVisualSymbiosisLinter(unittest.TestCase):
         self.assertFalse(rep["clean"])
         p_codes = {it["code"] for it in rep["priority_claim_issues"]}
         self.assertEqual(p_codes, {"OUT_OF_ORDER_PRIORITY_CITATIONS", "UNCITED_ORIGIN_CLAIM"})
-        inv = [it for it in rep["priority_claim_issues"] if it["code"] == "OUT_OF_ORDER_PRIORITY_CITATIONS"][0]
+        inv = next(it for it in rep["priority_claim_issues"] if it["code"] == "OUT_OF_ORDER_PRIORITY_CITATIONS")
         self.assertEqual(inv["expected_oldest_first"], ["desimone1984", "tanaka1996"])
         self.assertEqual(len(rep["section_citation_overlaps"]), 1)
         self.assertEqual(rep["section_citation_overlaps"][0]["shared_count"], 8)
@@ -878,14 +881,21 @@ class TestScientificComputingTools(unittest.TestCase):
                 project_dir=proj_dir,
                 dist_name="spectral-solver",
                 pkg_name=pkg_name,
-                author="Unit Test Lab",
+                author="🧪 Unit Test Lab",
                 license_id="MIT",
                 python_req=">=3.11",
             )
             written = srp.scaffold_project(spec)
-            self.assertEqual(len(written), 18)
+            self.assertEqual(len(written), 20)
             self.assertTrue((proj_dir / "CITATION.cff").is_file())
             self.assertTrue((proj_dir / "data/raw/README.md").is_file())
+            self.assertTrue((proj_dir / "doc/manuscript/.gitkeep").is_file())
+            self.assertTrue((proj_dir / "tests/fixtures/.gitkeep").is_file())
+            import tomllib
+            parsed_toml = tomllib.loads((proj_dir / "pyproject.toml").read_text(encoding="utf-8"))
+            self.assertEqual(parsed_toml["project"]["authors"][0]["name"], "🧪 Unit Test Lab")
+            with self.assertRaises(ValueError):
+                srp.derive_package_name("numpy")
 
             report = asp.audit_target(proj_dir)
             self.assertTrue(report["clean"], msg=json.dumps(report, indent=2))
@@ -961,7 +971,7 @@ def run_sim(x: np.ndarray, p: float, a, b, c, d, e, f, cache=[]):
                 msg=f"Missing rules: {expected_rules - rules}",
             )
 
-            # Inline # noqa suppression silences targeted lines cleanly
+            # Targeted inline suppression silences single lines cleanly
             suppressed_py = Path(tmp) / "suppressed.py"
             suppressed_py.write_text(
                 '"""Clean module."""\n\nimport random\n\n\ndef sample() -> float:\n'
@@ -1597,20 +1607,22 @@ class TestAuditRegressionSuiteV27(unittest.TestCase):
             txt = skill_md.read_text(encoding="utf-8")
             fm = re.match(r"^---\n(.*?)\n---\n", txt, flags=re.DOTALL)
             self.assertIsNotNone(fm, f"Missing YAML frontmatter in {skill_md}")
-            dm = re.search(r"description:\s*>[-+]?\n((?:  .*\n)+)", fm.group(1))
+            fm_block = fm.group(1) + "\n"
+            dm = re.search(r"description:\s*>[-+]?\n((?:  .*\n)+)", fm_block)
             if dm:
                 desc = " ".join(line.strip() for line in dm.group(1).splitlines())
             else:
-                sm = re.search(r"description:\s*(.+)", fm.group(1))
+                sm = re.search(r"description:\s*(.+)", fm_block)
                 desc = sm.group(1).strip() if sm else ""
             self.assertGreater(len(desc), 40, f"Empty description in {skill_md}")
             self.assertLessEqual(len(desc), 1024, f"Description >1024 chars in {skill_md}: {len(desc)}")
 
         mp = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(mp["metadata"]["version"], "2.8.0")
         for entry in mp["plugins"]:
             pjson = json.loads((REPO_ROOT / "plugins" / entry["name"] / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(entry["description"], pjson["description"], f"Description drift on {entry['name']}")
-            self.assertEqual(entry["version"], "2.7.0")
+            self.assertEqual(entry["version"], "2.8.0")
 
     def test_bib_verify_rejects_short_hallucinated_titles_gates_export_and_upgrades_doi(self) -> None:
         class FakeHttp:
@@ -1982,13 +1994,433 @@ def summarize_batches(
             self.assertTrue((fake_home / ".gemini/skills/scientific-writing/SKILL.md").is_file())
 
             chk_after = subprocess.run(
-                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--check"],
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--target", "all", "--pin-global", "--check"],
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
             self.assertEqual(chk_after.returncode, 0, msg=chk_after.stderr + chk_after.stdout)
+
+
+class TestAuditRegressionSuiteV28(unittest.TestCase):
+    def test_install_sh_preserves_unmanaged_skills_symlinks_0600_and_gemini_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            unmanaged = fake_home / ".claude/skills/scientific-writing"
+            unmanaged.mkdir(parents=True)
+            custom_md = unmanaged / "SKILL.md"
+            custom_md.write_text("# User Custom Skill\n", encoding="utf-8")
+            env = {**dict(subprocess.os.environ), "HOME": str(fake_home)}
+
+            blocked = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--target", "claude"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertEqual(custom_md.read_text(encoding="utf-8"), "# User Custom Skill\n")
+
+            # Remove unmanaged dir, test symlink + 0600 preservation on global rule pin
+            import shutil as sh_mod
+            sh_mod.rmtree(unmanaged)
+            real_target = fake_home / "dotfiles_claude.md"
+            real_target.write_text("# Dotfiles Rules\n", encoding="utf-8")
+            real_target.chmod(0o600)
+            symlink_claude = fake_home / ".claude/CLAUDE.md"
+            symlink_claude.symlink_to(real_target)
+
+            ok = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--target", "all", "--pin-global"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(ok.returncode, 0, msg=ok.stderr + ok.stdout)
+            self.assertTrue(symlink_claude.is_symlink())
+            self.assertEqual(real_target.stat().st_mode & 0o777, 0o600)
+            self.assertIn("<!-- scientific-research-skills:start -->", real_target.read_text(encoding="utf-8"))
+            self.assertTrue((fake_home / ".gemini/GEMINI.md").is_file())
+            cursor_mdc = (fake_home / ".cursor/rules/scientific-research-skills.mdc").read_text(encoding="utf-8")
+            self.assertTrue(cursor_mdc.startswith("---\n"))
+            self.assertIn("\nalwaysApply: true\n---\n", cursor_mdc)
+
+    def test_blind_pdf_pack_safety_doc_roots_deanonymization_and_pdf_parser(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            foreign = tdir / "foreign_pdfs"
+            foreign.mkdir()
+            precious = foreign / "camera_ready.pdf"
+            precious.write_bytes(b"%PDF-1.4 precious")
+            ms_dir = tdir / "ms"
+            ms_dir.mkdir()
+            (ms_dir / "main.tex").write_text(r"\documentclass{article}\begin{document}Hi\end{document}", encoding="utf-8")
+            (ms_dir / "supplementary.tex").write_text(r"\documentclass{article}\begin{document}S\end{document}", encoding="utf-8")
+            (ms_dir / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n")
+
+            with self.assertRaises(ValueError):
+                lmv.stage_blind_pdf_pack(ms_dir, foreign, [ms_dir / "main.tex"])
+            self.assertTrue(precious.is_file())
+
+            # Missing supplementary.pdf must fail blind-pack staging
+            pack_dir = tdir / "pack"
+            missing_supp = lmv.stage_blind_pdf_pack(
+                ms_dir, pack_dir, [ms_dir / "main.tex", ms_dir / "supplementary.tex"]
+            )
+            self.assertFalse(missing_supp["clean"])
+            self.assertIn("MISSING_PDF:supplementary.pdf", missing_supp["error"])
+
+            # Deanonymized /Author in PDF must be caught
+            (ms_dir / "supplementary.pdf").write_bytes(b"%PDF-1.4\n<< /Author (Alice Smith) /Type /Page >>\n")
+            deanon = lmv.stage_blind_pdf_pack(
+                ms_dir, pack_dir, [ms_dir / "main.tex", ms_dir / "supplementary.tex"]
+            )
+            self.assertFalse(deanon["clean"])
+            self.assertIn("DEANONYMIZED_PDF_METADATA", deanon["error"])
+
+            # Non-PDF text file rejected; nested dict << ... /Type /Page >> parsed cleanly
+            not_pdf = tdir / "LICENSE"
+            not_pdf.write_text("MIT License", encoding="utf-8")
+            bad_pdf_rep = lmv.audit_compiled_pdf_and_log(not_pdf)
+            self.assertFalse(bad_pdf_rep["clean"])
+            self.assertEqual(bad_pdf_rep["issues"][0]["code"], "INVALID_OR_CORRUPT_PDF")
+
+            nested_pdf = tdir / "nested.pdf"
+            nested_pdf.write_bytes(
+                b"%PDF-1.5\n1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n"
+                b"2 0 obj << /Resources << /Font << /F1 3 0 R >> >> /Parent 1 0 R /Type /Page >> endobj\n"
+            )
+            nested_rep = lmv.audit_compiled_pdf_and_log(nested_pdf)
+            self.assertTrue(nested_rep["clean"], msg=json.dumps(nested_rep, indent=2))
+
+    def test_visual_linter_input_traversal_companion_callout_unpaired_diff_and_multirow_rival(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "secret.tex").write_text("SECRET_OUTSIDE_ROOT", encoding="utf-8")
+            sub = tdir / "paper"
+            sub.mkdir()
+            root_tex = sub / "main.tex"
+            root_tex.write_text(r"\documentclass{article}\begin{document}\input{../secret}\end{document}", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                lmv.flatten_manuscript(root_tex)
+
+        tex = (
+            "\\begin{abstract}\n"
+            "Models scale well, and memory stays bounded. However, routing stalls. "
+            "Therefore, our method achieves -0.40 score.\n"
+            "\\end{abstract}\n"
+            "\\section{Results}\n"
+            "Baseline reached 0.20 in setup A. Another task reached 0.60. "
+            "See Companion Table~S99 and \\texttt{\\detokenize{??missing_m??}} (Table~\\ref{tab:mr}).\n"
+            "\\begin{table}[t]\\caption{Unlabeled float.}\\end{table}\n"
+            "\\begin{table}[t]\\caption{Multirow rival check.}\\label{tab:mr}\n"
+            "\\begin{tabular}{llr}\\toprule\n"
+            "Family & Method & Score \\\\\n\\midrule\n"
+            "\\multirow{3}{*}{Learned} & BaselineA & 1.10 \\\\\n"
+            " & \\textbf{OurMethod} & 1.90 \\\\\n"
+            " & RivalHeuristic & 3.55 \\\\\n"
+            "\\bottomrule\\end{tabular}\\end{table}\n"
+        )
+        rep = lmv.lint_tex_source(tex)
+        self.assertFalse(rep["clean"])
+        self.assertEqual([x["number"] for x in rep["abstract_unmatched_numbers"]], ["-0.40"])
+        self.assertEqual(rep["companion_supplement_issues"][0]["code"], "GHOST_SUPPLEMENT_CALLOUT")
+        surf_codes = {x["code"] for x in rep["surface_and_linkage_issues"]}
+        self.assertIn("UNLABELED_VISUAL_FLOAT", surf_codes)
+        self.assertIn("UNRESOLVED_METRIC_MACRO", surf_codes)
+        self.assertEqual(rep["unexplained_superior_rows"][0]["winning_row"], "RivalHeuristic")
+
+    def test_figure_rcparams_double_width_cvd_matrices_sequential_monotonicity_and_svg_pdf_typography(self) -> None:
+        self.assertEqual(prc.figsize_for("double")[0], 7.0)
+        with self.assertRaises(ValueError):
+            prc.figsize_for("nonexistent_journal")
+
+        # Pure red/green fails Deuteranopia/Protanopia CVD; non-monotonic ramp fails sequential
+        self.assertFalse(prc.audit_palette_accessibility(["#CC0000", "#008800"], mode="qualitative")["clean"])
+        self.assertFalse(faa.audit_palette_hex(["#CC0000", "#008800"], mode="qualitative")["clean"])
+        seq_bad = faa.audit_palette_hex(["#111111", "#EEEEEE", "#222222"], mode="sequential")
+        self.assertFalse(seq_bad["clean"])
+        self.assertTrue(any("NON_MONOTONIC_LUMINANCE" in w for w in seq_bad["warnings"]))
+        self.assertEqual(faa.main(["audit-palette"]), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            svg_p = tdir / "mpl.svg"
+            svg_p.write_text(
+                '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 400">'
+                '<g transform="scale(0.25 0.25)"><text font-size="24" style="font: 8px sans-serif">Tiny</text></g></svg>',
+                encoding="utf-8",
+            )
+            svg_rep = faa.audit_svg_schematic(svg_p)
+            self.assertFalse(svg_rep["clean"])
+            self.assertTrue(any("SVG_FONT_BELOW_5PT" in w or "below" in w.lower() for w in svg_rep["warnings"]))
+
+            pdf_p = tdir / "aniso.pdf"
+            pdf_p.write_bytes(
+                b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n"
+                b"2 0 obj << /Length 44 >>\nstream\nq 4 0 0 0.25 0 0 cm BT /F1 8 Tf (Hi) Tj ET Q\nendstream\nendobj\n"
+            )
+            pdf_rep = faa.audit_pdf_vector_typography(pdf_p)
+            self.assertFalse(pdf_rep["clean"])
+            self.assertAlmostEqual(pdf_rep["min_effective_font_pt"], 2.0, places=2)
+            bad_png = tdir / "bad.png"
+            bad_png.write_bytes(b"not a vector")
+            self.assertNotEqual(faa.main(["audit-render", str(bad_png), "--strict"]), 0)
+
+    def test_metrics_compiler_md_comments_statcheck_paulson_f_rounding_strict_types_and_tiers(self) -> None:
+        # Markdown '%' preserved -> catches z=0, p<.001 after '35%'
+        md_rep = cmm.audit_statistical_prose("Accuracy hit 35% overall; z = 0.00, p < .001.", is_tex=False)
+        self.assertFalse(md_rep["clean"])
+        # Large-df F(1e7, 1e7) = 1.0 -> ~0.50 via Paulson normal approximation
+        self.assertAlmostEqual(cmm.recompute_two_sided_p("f", 1.0, 1e7, 1e7), 0.50, places=2)
+        # Nuijten rounding envelope allows chi2(1)=3.84, p<.05, but blocks z=1.94, p<=.05, z=0, p<1, and z=8, p<1e-25
+        self.assertTrue(cmm.audit_statistical_prose("chi2(1) = 3.84, p < .05")["clean"])
+        self.assertFalse(cmm.audit_statistical_prose("z = 1.94, p <= .05")["clean"])
+        self.assertFalse(cmm.audit_statistical_prose("z = 0.00, p < 1")["clean"])
+        self.assertFalse(cmm.audit_statistical_prose("z = 8.00, p < 1e-25")["clean"])
+
+        # Overflow-safe [1e308, 1e308] unit weights
+        dec = cmm.decompose_unit_effects([0.2, 0.4], [1e308, 1e308])
+        self.assertAlmostEqual(dec.pooled_weighted, 0.30, places=6)
+
+        # Strict boolean, inverted CI, and missing primary_benchmark / floor gates
+        base_reg = {
+            "paper_genre": "prescriptive_method",
+            "provenance": {"git_sha": "abc1"},
+            "protocols": {"P1": {"cohort_id": "c1"}},
+            "metrics": [{
+                "id": "m1",
+                "protocol_id": "P1",
+                "value": 0.50,
+                "primary_benchmark": True,
+                "uniform_random_floor": 0.25,
+                "holm_p_vs_floor": 0.001,
+            }],
+            "claims": [],
+        }
+        self.assertTrue(cmm.compile_registry(base_reg)["clean"])
+        bad_bool = json.loads(json.dumps(base_reg))
+        bad_bool["metrics"][0]["primary_benchmark"] = "false"
+        with self.assertRaises(ValueError):
+            cmm.compile_registry(bad_bool)
+
+        bad_ci = json.loads(json.dumps(base_reg))
+        bad_ci["metrics"][0]["ci95_lo"] = 0.60
+        bad_ci["metrics"][0]["ci95_hi"] = 0.40
+        with self.assertRaises(ValueError):
+            cmm.compile_registry(bad_ci)
+
+        no_floor = json.loads(json.dumps(base_reg))
+        del no_floor["metrics"][0]["uniform_random_floor"]
+        self.assertFalse(cmm.compile_registry(no_floor)["clean"])
+
+        # Tier-2 on added metric vs Tier-3 on modified protocol; --strict gates --tex-macros write
+        reg_t2 = json.loads(json.dumps(base_reg))
+        reg_t2["provenance"]["git_sha"] = "abc2"
+        reg_t2["metrics"].append({"id": "m2", "protocol_id": "P1", "value": 0.60})
+        self.assertEqual(cmm.diff_registries(base_reg, reg_t2)["recommended_revision_tier"], "TIER_2_SECTION_REWRITE")
+        reg_t3 = json.loads(json.dumps(base_reg))
+        reg_t3["protocols"]["P1"]["split"] = "changed_split"
+        self.assertEqual(cmm.diff_registries(base_reg, reg_t3)["recommended_revision_tier"], "TIER_3_HOLISTIC_RECONSTRUCTION")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            reg_f = tdir / "bad_reg.json"
+            mac_f = tdir / "macros.tex"
+            mac_f.write_text("%EXISTING\n", encoding="utf-8")
+            reg_f.write_text(json.dumps(no_floor), encoding="utf-8")
+            self.assertEqual(cmm.main(["compile", str(reg_f), "--tex-macros", str(mac_f), "--strict"]), 1)
+            self.assertEqual(mac_f.read_text(encoding="utf-8"), "%EXISTING\n")
+
+    def test_scholarly_graph_diacritics_404_doi_bib_syntax_venue_word_bounds_and_crossref_update_to(self) -> None:
+        self.assertEqual(sg.extract_author_surnames(["Karl Müller", "Erwin Schrödinger", "Łukasz Gödel"]), {"muller", "schrodinger", "godel"})
+        self.assertFalse(sg.is_preprint_venue("Ophthalmology"))
+        self.assertTrue(sg.is_preprint_venue("ICLR 2025 Conference Submission"))
+
+        # @article(...) paren syntax + % commented @article ignored
+        parsed = sg.parse_bibtex_file("% @article{ghost, title={Fake}}\n@article(real2024, title={Real Paper}, author={Müller, Karl}, year={2024})\n")
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["key"], "real2024")
+
+        class MockHttp:
+            s2_throttled = False
+
+            def request_json(self, method: str, url: str, params=None, json_body=None, extra_headers=None, **kwargs):
+                if "crossref.org/works/10.1000%2Fnotice" in url:
+                    return {"message": {"DOI": "10.1000/notice", "title": ["Retraction Notice"], "update-to": [{"type": "retraction", "DOI": "10.1000/original"}]}}
+                if "10.9999" in url:
+                    return None
+                if "paper/search" in url:
+                    return {"data": [{"paperId": "s2_att", "title": "Attention Is All You Need", "year": 2017, "authors": [{"name": "Ashish Vaswani"}]}]}
+                return None
+
+        mhttp = MockHttp()
+        # Crossref retraction notice itself must NOT be marked retracted
+        cr = sg.check_crossref_integrity(mhttp, "10.1000/notice")
+        self.assertFalse(cr["is_retracted"])
+        self.assertTrue(cr["is_retraction_notice"])
+
+        # Dead 404 DOI must NOT launder via title fallback!
+        with tempfile.TemporaryDirectory() as tmp:
+            bib_f = Path(tmp) / "dead_doi.bib"
+            bib_f.write_text(
+                "@inproceedings{vaswani2017, title={Attention Is All You Need}, author={Vaswani, Ashish}, year={2017}, doi={10.9999/nonexistent.doi}}\n",
+                encoding="utf-8",
+            )
+            rep_dead = sg.verify_bibliography(mhttp, str(bib_f), [])
+            self.assertFalse(rep_dead["clean"])
+            self.assertEqual(rep_dead["entries"][0]["status"], "DOI_TARGET_MISMATCH")
+            self.assertEqual(rep_dead["verified_bibtex_bundle"], "")
+
+            empty_f = Path(tmp) / "empty.bib"
+            empty_f.write_text("% comment only\n", encoding="utf-8")
+            self.assertFalse(sg.verify_bibliography(mhttp, str(empty_f), [])["clean"])
+
+    def test_evidence_matrix_strict_types_nested_escapes_map_url_xss_and_unpack_privacy(self) -> None:
+        esc = cem.latex_escape(r"Gain \textbf{+12.4%} costs $50-$100")
+        self.assertIn(r"\textbf{+12.4\%}", esc)
+        self.assertIn(r"\$50-\$100", esc)
+        with self.assertRaises(ValueError):
+            cem._validate_extraction_rows([{"included": "false", "citation_label": "BadBool"}])
+        with self.assertRaises(ValueError):
+            cem._validate_extraction_rows([{"included": True, "citation_label": "NoAnchor"}])
+
+        html_doc = rcm.render_html(
+            {"nodes": [{"canonical_id": "n1", "role": "seed", "title": "Paper", "url": "javascript:alert(1)", "authors": ["A"], "year": 2024}], "edges": []},
+            title="Test __GRAPH_JSON__ Title",
+            mode="standalone",
+        )
+        self.assertNotIn("javascript:alert", html_doc)
+        self.assertIn("<title>Test __GRAPH_JSON__ Title</title>", html_doc)
+
+        self.assertTrue(upc._looks_like_local_path_arg("./typo_local_file.pdf"))
+        with tempfile.TemporaryDirectory() as tmp:
+            import io
+            import tarfile
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                ti = tarfile.TarInfo(name="main.tex")
+                ti.size = 0
+                tf.addfile(ti, io.BytesIO(b""))
+            extracted = upc._extract_safe_tex_archive(buf.getvalue(), Path(tmp) / "raw")
+            self.assertEqual(len(extracted), 1)
+            flat = upc.flatten_tex_tree(extracted[0], Path(tmp) / "raw").strip()
+            self.assertLess(len(flat), 64)
+
+    def test_ideation_nan_inf_python_auditor_relative_paths_and_review_triage_round2_and_invariants(self) -> None:
+        bad_ideas = {
+            "topic": "Long-context KV compression",
+            "candidates": [{
+                "id": "I1",
+                "title": "Prefix Frequent-Directions KV Sketching",
+                "archetype": "algorithmic_mechanism",
+                "cabt": "Dense KV works AND memory explodes past 128k BUT rank-16 prefix sketching bounds error THEREFORE recall holds.",
+                "attack_vector": "Streaming Frequent-Directions on keys.",
+                "Literature": [],
+                "hypotheses": {"H1_mechanism": "Same text here for duplicate check.", "H2_rival_or_null": "Same text here for duplicate check."},
+                "concrete_operator": "S_t = FD(S_{t-1}, K_t) with rank 16.",
+                "iso_compute_baseline": "Uniform token eviction at equal 16-rank memory.",
+                "crucial_experiment": {"setup": "RULER 64k 2-hop", "metric": "Recall@1", "estimated_hours": 1.5, "kill_condition": "Recall < 95%"},
+                "cloud_pivot": "Publish negative rank-collapse diagnostic.",
+                "scores": {"feasibility": float("nan"), "knowledge_gain": 8, "attack_clarity": 8, "scoop_safety": 8},
+            }],
+        }
+        id_rep = lri.audit_portfolio(bad_ideas)
+        self.assertFalse(id_rep["clean"])
+        id_codes = {i["code"] for i in id_rep["issues"]}
+        self.assertIn("INVALID_SCORE", id_codes)
+        self.assertIn("SINGLE_PET_HYPOTHESIS", id_codes)
+
+        # audit_scientific_python scans inside parent directory named 'build' and rejects non-Python file
+        with tempfile.TemporaryDirectory() as tmp:
+            broot = Path(tmp) / "build" / "repo"
+            broot.mkdir(parents=True)
+            (broot / "clean.py").write_text('"""Doc."""\n\ndef f() -> int:\n    """Returns 1."""\n    return 1\n', encoding="utf-8")
+            rep_b = asp.audit_target(broot)
+            self.assertEqual(rep_b["files_scanned"], 1)
+            self.assertTrue(rep_b["clean"])
+            readme = broot / "README.md"
+            readme.write_text("# Docs\n", encoding="utf-8")
+            rep_empty = asp.audit_target(readme)
+            self.assertFalse(rep_empty["clean"])
+            self.assertIn("no_python_files_scanned", rep_empty["counts"]["by_rule"])
+
+        # Review triage: standalone Author (Year), Chinese quote, .04 -> .94 & \Metric -> \label drift, Round 2 block, & Cloud Pivot
+        v_rep = arh.verify_external_review(
+            'Reviewer cites Nobody (2099) and quotes “完全不存在的中文原句引述内容”.',
+            "正文研究了前缀低秩矩阵近似在长上下文推理中的稳定性。",
+            "@article{real2023, author={Zhang, Wei}, title={Real}, year={2023}}",
+        )
+        self.assertEqual([x["citation"] for x in v_rep["unverified_author_year_citations"]], ["Nobody (2099)"])
+        self.assertEqual(len(v_rep["unverified_reviewer_quotes"]), 1)
+
+        d_rep = arh.run_diff_audit(
+            r"Error dropped to .04 with \Metric{m1}.",
+            r"Error dropped to .94 with \label{m1}.",
+            lock_invariants=True,
+            is_tex=True,
+        )
+        self.assertFalse(d_rep["clean"])
+        d_codes = {i["code"] for i in d_rep["findings"]}
+        self.assertIn("INVARIANT_TOKEN_DRIFT", d_codes)
+        tc = d_rep["token_conservation"]
+        self.assertEqual(tc["removed_numbers"], [".04"])
+        self.assertEqual(tc["added_numbers"], [".94"])
+        self.assertEqual(tc["dropped_metrics"], ["m1"])
+
+        r2_non_bug = {
+            "manuscript_title": "Test",
+            "soul_anchor": {
+                "core_thesis_kabt": "Prefix rank-16 sketching bounds multi-hop eviction error at fixed KV budget.",
+                "paper_archetype": "algorithmic_mechanism",
+                "appendix_vs_abstract_verified": True,
+                "round_index": 2,
+            },
+            "comments": [{
+                "id": "C1",
+                "summary": "Polish phrasing in Section 2.",
+                "objective_bug": False,
+                "critical_audit": {
+                    "manuscript_fact_check": "Checked Section 2 notation: already defined on line 42.",
+                    "premise_validity_challenge": "Pure stylistic preference in Round 2.",
+                    "first_order_impact": "Zero change to claims or equations.",
+                    "survives_scrutiny": True,
+                },
+                "bucket": "CLARIFY_STRUCTURALLY",
+                "planned_action": "Rephrase Section 2 opening sentence.",
+            }],
+        }
+        r2_rep = arh.summarize_triage_ledger(r2_non_bug)
+        self.assertFalse(r2_rep["clean"])
+        self.assertIn("ROUND_2_NON_BUG_EDIT", {i["code"] for i in r2_rep["issues"]})
+
+        pivot_ledger = {
+            "manuscript_title": "Watch-Time Benchmark Audit",
+            "soul_anchor": {
+                "core_thesis_kabt": "Curated watch-time slates suffer collider inversion below uniform random expectation.",
+                "paper_archetype": "diagnostic_refutation",
+                "appendix_vs_abstract_verified": False,
+                "round_index": 2,
+            },
+            "comments": [{
+                "id": "C1",
+                "summary": "Table S11 models perform worse than random expectation (0.2478 vs 0.2678).",
+                "fatal_falsification": True,
+                "critical_audit": {
+                    "manuscript_fact_check": "Verified in Table S11: clamped 60s cohort ties exact uniform random 0.2678.",
+                    "premise_validity_challenge": "Referee deduction from d=60.0s quantiles is 100% mathematically sound.",
+                    "first_order_impact": "Flips prescriptive thesis into benchmark-validity refutation.",
+                    "survives_scrutiny": True,
+                },
+                "bucket": "PIVOT_GENRE_OR_THESIS",
+                "planned_action": "Execute Tier-3 pivot to Benchmark-Validity & Selection-Inversion Audit.",
+            }],
+        }
+        self.assertTrue(arh.summarize_triage_ledger(pivot_ledger)["clean"])
 
 
 if __name__ == "__main__":

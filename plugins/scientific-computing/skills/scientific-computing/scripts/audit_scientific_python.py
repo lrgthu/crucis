@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import argparse
 import ast
-from collections.abc import Iterable, Sequence
 import dataclasses
 import io
 import json
@@ -25,6 +24,7 @@ import pathlib
 import re
 import sys
 import tokenize
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 SKIP_DIRS = frozenset({
@@ -53,7 +53,7 @@ IMMUTABLE_CALL_DEFAULTS = frozenset({
     "Fraction",
 })
 
-MODULE_ONLY_STDLIB = frozenset({
+MODULE_ONLY_LIBS = frozenset({
     "os",
     "os.path",
     "sys",
@@ -71,6 +71,42 @@ MODULE_ONLY_STDLIB = frozenset({
     "hashlib",
     "glob",
     "statistics",
+    "numpy",
+    "numpy.random",
+    "numpy.linalg",
+    "numpy.fft",
+    "scipy",
+    "scipy.stats",
+    "scipy.optimize",
+    "scipy.linalg",
+    "scipy.signal",
+    "scipy.spatial",
+    "scipy.special",
+    "pandas",
+    "torch",
+    "torch.nn.functional",
+    "matplotlib",
+    "matplotlib.pyplot",
+    "h5py",
+})
+
+_RNG_SYMBOL_NAMES = frozenset({
+    "seed",
+    "rand",
+    "randn",
+    "randint",
+    "random",
+    "choice",
+    "choices",
+    "normal",
+    "uniform",
+    "shuffle",
+    "permutation",
+    "gauss",
+    "normalvariate",
+    "randrange",
+    "sample",
+    "manual_seed",
 })
 
 GLOBAL_RNG_CALLS = frozenset({
@@ -243,12 +279,17 @@ def dotted_name(node: ast.AST) -> str | None:
     return None
 
 
-def is_test_path(path: pathlib.Path) -> bool:
-    """Returns True when path is a pytest/unittest test module."""
+def is_test_path(path: pathlib.Path, root: pathlib.Path | None = None) -> bool:
+    """Returns True when `path` (relative to `root`) is a pytest/unittest test module."""
+    rel_parts = (
+        path.relative_to(root).parts
+        if (root is not None and path.is_relative_to(root))
+        else (path.name,)
+    )
     return (
         path.name.startswith("test_")
         or path.name.endswith("_test.py")
-        or "tests" in path.parts
+        or "tests" in rel_parts
     )
 
 
@@ -317,6 +358,23 @@ def executable_body_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
     return max(0, fn.end_lineno - start_line + 1)
 
 
+def _collect_imported_rng_aliases(tree: ast.Module) -> set[str]:
+    """Finds direct symbol aliases imported from `random`, `numpy.random`, or `torch`."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in {
+            "random",
+            "numpy.random",
+            "np.random",
+            "torch",
+            "torch.cuda",
+        }:
+            for alias in node.names:
+                if alias.name in _RNG_SYMBOL_NAMES:
+                    aliases.add(alias.asname or alias.name)
+    return aliases
+
+
 def check_imports(tree: ast.Module, rel_file: str) -> list[Finding]:
     """Audits Google Style §2.2 & §3.13 import conventions."""
     out: list[Finding] = []
@@ -352,16 +410,59 @@ def check_imports(tree: ast.Module, rel_file: str) -> list[Finding]:
                         "Avoid relative imports; import via the full package path (Google §2.2).",
                     )
                 )
-            if node.module in MODULE_ONLY_STDLIB:
+            mod = node.module or ""
+            is_submodule_only = mod in {"scipy", "numpy", "matplotlib"} and all(
+                alias.name in {"stats", "optimize", "linalg", "signal", "spatial", "special", "fft", "random", "pyplot"}
+                for alias in node.names
+            )
+            if mod in MODULE_ONLY_LIBS and not is_submodule_only:
                 out.append(
                     Finding(
                         rel_file,
                         node.lineno,
                         "WARNING",
                         "symbol_import_instead_of_module",
-                        f"Import module `{node.module}` directly rather than individual symbols (Google §2.2).",
+                        f"Import module `{mod}` directly rather than individual symbols (Google §2.2).",
                     )
                 )
+    return out
+
+
+def check_mutable_globals(tree: ast.Module, rel_file: str, is_test: bool) -> list[Finding]:
+    """Flags mutable module-level state (`global` statements or lowercase mutable containers)."""
+    if is_test:
+        return []
+    out: list[Finding] = []
+    for stmt in tree.body:
+        if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            val = stmt.value
+            if not isinstance(val, (ast.List, ast.Dict, ast.Set)):
+                continue
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            for tgt in targets:
+                if isinstance(tgt, ast.Name) and not tgt.id.isupper() and not (
+                    tgt.id.startswith("_") and tgt.id[1:].isupper()
+                ):
+                    out.append(
+                        Finding(
+                            rel_file,
+                            stmt.lineno,
+                            "WARNING",
+                            "mutable_module_global",
+                            f"Mutable module-level variable `{tgt.id}` couples global state; pass state explicitly or use `UPPER_CASE` immutable constants (Google §2.5).",
+                        )
+                    )
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            out.append(
+                Finding(
+                    rel_file,
+                    node.lineno,
+                    "WARNING",
+                    "mutable_module_global",
+                    f"`global {', '.join(node.names)}` mutates module-level state; pass explicit state or config objects instead (Google §2.5).",
+                )
+            )
     return out
 
 
@@ -542,12 +643,73 @@ def _check_function_body_invariants(
     return out
 
 
+def _check_unclosed_figures_and_float_bounds(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    user_args: Sequence[ast.arg],
+    rel_file: str,
+    is_test: bool,
+) -> list[Finding]:
+    """Checks unclosed `plt.figure`/`plt.subplots` and single-sided float `NaN` guards."""
+    if is_test:
+        return []
+    out: list[Finding] = []
+    float_params = {
+        a.arg for a in user_args if dotted_name(a.annotation) == "float" if a.annotation is not None
+    }
+    checked_finite: set[str] = set()
+    fig_open_lines: list[int] = []
+    has_plt_close = False
+    has_return_val = False
+
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.Return) and sub.value is not None:
+            has_return_val = True
+        elif isinstance(sub, ast.Call):
+            cname = dotted_name(sub.func) or ""
+            if cname.endswith(("isnan", "isfinite")):
+                for arg in sub.args:
+                    aname = dotted_name(arg)
+                    if aname:
+                        checked_finite.add(aname)
+            elif cname in {"plt.figure", "plt.subplots", "pyplot.figure", "pyplot.subplots"}:
+                fig_open_lines.append(sub.lineno)
+            elif cname in {"plt.close", "pyplot.close"}:
+                has_plt_close = True
+
+    if fig_open_lines and not has_plt_close and not has_return_val:
+        out.append(
+            Finding(
+                rel_file,
+                fig_open_lines[0],
+                "WARNING",
+                "unclosed_matplotlib_figure",
+                f"Function `{fn.name}` creates a Matplotlib figure without calling `plt.close(fig)` or returning it.",
+            )
+        )
+
+    for sub in ast.walk(fn):
+        if isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare):
+            v_info = _extract_var_in_simple_bound(sub.test)
+            raises_ve = any(isinstance(s, ast.Raise) for s in sub.body)
+            if raises_ve and v_info and v_info[0] in float_params and v_info[0] not in checked_finite:
+                out.append(
+                    Finding(
+                        rel_file,
+                        sub.lineno,
+                        "WARNING",
+                        "nan_unsafe_range_check",
+                        f"Single-sided check on float `{v_info[0]}` lets `NaN` pass silently; negate the valid bound (`if not {v_info[0]} >= lo:`) or check `math.isfinite`.",
+                    )
+                )
+    return out
+
+
 def check_functions_and_docstrings(
-    tree: ast.Module, path: pathlib.Path, rel_file: str
+    tree: ast.Module, path: pathlib.Path, rel_file: str, root: pathlib.Path | None = None
 ) -> list[Finding]:
     """Audits module/class/function docstrings, defaults, and complexity."""
     out: list[Finding] = []
-    is_test = is_test_path(path)
+    is_test = is_test_path(path, root)
     if (
         not is_test
         and path.name != "__init__.py"
@@ -596,6 +758,9 @@ def check_functions_and_docstrings(
             out.extend(
                 _check_function_body_invariants(node, uargs, rel_file, is_test)
             )
+            out.extend(
+                _check_unclosed_figures_and_float_bounds(node, uargs, rel_file, is_test)
+            )
     return out
 
 
@@ -632,7 +797,7 @@ def _collect_managed_calls(tree: ast.Module) -> set[int]:
                             managed.add(id(arg))
         elif isinstance(node, ast.Call):
             cname = dotted_name(node.func) or ""
-            if cname.endswith(".enter_context") or cname.endswith("closing"):
+            if cname.endswith((".enter_context", "closing")):
                 for arg in node.args:
                     if isinstance(arg, ast.Call):
                         managed.add(id(arg))
@@ -644,68 +809,55 @@ def _audit_except_and_bounds(node: ast.AST, rel_file: str) -> list[Finding]:
     out: list[Finding] = []
     if isinstance(node, ast.ExceptHandler):
         if node.type is None:
-            out.append(
-                Finding(
-                    rel_file,
-                    node.lineno,
-                    "ERROR",
-                    "bare_except",
-                    "Bare `except:` traps SystemExit and KeyboardInterrupt; catch specific exception types (Google §2.4).",
-                )
-            )
-        elif dotted_name(node.type) in {"Exception", "BaseException"}:
+            out.append(Finding(
+                rel_file, node.lineno, "ERROR", "bare_except",
+                "Bare `except:` traps SystemExit and KeyboardInterrupt; catch specific exception types (Google §2.4).",
+            ))
+        elif dotted_name(node.type) in {"Exception", "BaseException"} or (
+            isinstance(node.type, ast.Tuple)
+            and any(dotted_name(elt) in {"Exception", "BaseException"} for elt in node.type.elts)
+        ):
             logged_or_raised = any(
                 isinstance(sub, ast.Raise)
                 or (
                     isinstance(sub, ast.Call)
-                    and (dotted_name(sub.func) or "").split(".")[-1]
-                    in LOG_METHODS | {"warn"}
+                    and (dotted_name(sub.func) or "").split(".")[-1] in LOG_METHODS | {"warn"}
                 )
                 for sub in ast.walk(node)
             )
             if not logged_or_raised:
-                out.append(
-                    Finding(
-                        rel_file,
-                        node.lineno,
-                        "WARNING",
-                        "swallowed_broad_except",
-                        "Broad `except Exception:` without logging or re-raising silently masks numerical/data corruption (Google §2.4).",
-                    )
-                )
-    elif isinstance(node, ast.If) and isinstance(node.test, ast.BoolOp):
-        if isinstance(node.test.op, ast.Or) and len(node.test.values) == 2:
-            b0, b1 = node.test.values
-            if isinstance(b0, ast.Compare) and isinstance(b1, ast.Compare):
-                v0 = _extract_var_in_simple_bound(b0)
-                v1 = _extract_var_in_simple_bound(b1)
-                raises = any(isinstance(s, ast.Raise) for s in node.body)
-                if (
-                    raises
-                    and v0
-                    and v1
-                    and v0[0] == v1[0]
-                    and {v0[1], v1[1]} == {"low", "high"}
-                ):
-                    out.append(
-                        Finding(
-                            rel_file,
-                            node.lineno,
-                            "WARNING",
-                            "nan_unsafe_range_check",
-                            f"Range check on `{v0[0]}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v0[0]} <= hi:` (Google §3.10.2).",
-                        )
-                    )
+                out.append(Finding(
+                    rel_file, node.lineno, "WARNING", "swallowed_broad_except",
+                    "Broad `except Exception:` without logging or re-raising silently masks numerical/data corruption (Google §2.4).",
+                ))
+    elif (
+        isinstance(node, ast.If)
+        and isinstance(node.test, ast.BoolOp)
+        and isinstance(node.test.op, ast.Or)
+        and len(node.test.values) == 2
+    ):
+        b0, b1 = node.test.values
+        if isinstance(b0, ast.Compare) and isinstance(b1, ast.Compare):
+            v0, v1 = _extract_var_in_simple_bound(b0), _extract_var_in_simple_bound(b1)
+            raises = any(isinstance(s, ast.Raise) for s in node.body)
+            if raises and v0 and v1 and v0[0] == v1[0] and {v0[1], v1[1]} == {"low", "high"}:
+                out.append(Finding(
+                    rel_file, node.lineno, "WARNING", "nan_unsafe_range_check",
+                    f"Range check on `{v0[0]}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v0[0]} <= hi:` (Google §3.10.2).",
+                ))
     return out
 
 
 def _audit_call_expression(
-    node: ast.Call, managed_calls: set[int], rel_file: str
+    node: ast.Call,
+    managed_calls: set[int],
+    rng_aliases: set[str],
+    rel_file: str,
 ) -> list[Finding]:
     """Audits global RNG calls, unclosed files, f-string logging, and JPEG plots."""
     out: list[Finding] = []
     cname = dotted_name(node.func) or ""
-    if cname in GLOBAL_RNG_CALLS:
+    if cname in GLOBAL_RNG_CALLS or cname in rng_aliases:
         out.append(
             Finding(
                 rel_file,
@@ -729,7 +881,7 @@ def _audit_call_expression(
     if (
         len(parts) >= 2
         and parts[-1] in LOG_METHODS
-        and ("log" in parts[0].lower() or parts[0] == "logging")
+        and any("log" in seg.lower() for seg in parts[:-1])
         and node.args
         and isinstance(node.args[0], ast.JoinedStr)
     ):
@@ -744,18 +896,21 @@ def _audit_call_expression(
         )
     if cname.endswith("savefig") and node.args:
         first_arg = node.args[0]
-        if (
-            isinstance(first_arg, ast.Constant)
-            and isinstance(first_arg.value, str)
-            and JPEG_PLOT_RE.search(first_arg.value)
-        ):
+        jpg_consts = [
+            sub.value
+            for sub in ast.walk(first_arg)
+            if isinstance(sub, ast.Constant)
+            and isinstance(sub.value, str)
+            and JPEG_PLOT_RE.search(sub.value)
+        ]
+        if jpg_consts:
             out.append(
                 Finding(
                     rel_file,
                     node.lineno,
                     "ERROR",
                     "jpeg_scientific_figure",
-                    f"`savefig({first_arg.value!r})` uses lossy JPEG compression; save scientific figures as vector `.pdf`/`.svg` or lossless `.png`.",
+                    f"`savefig({jpg_consts[0]!r})` uses lossy JPEG compression; save scientific figures as vector `.pdf`/`.svg` or lossless `.png`.",
                 )
             )
     out.extend(_audit_scientific_fit_and_plot_kwargs(node, cname, rel_file))
@@ -809,6 +964,7 @@ def check_exceptions_numerics_and_resources(
     """Audits bare excepts, RNG state, NaN hazards, unclosed files, logging, and paths."""
     out: list[Finding] = []
     managed = _collect_managed_calls(tree)
+    rng_aliases = _collect_imported_rng_aliases(tree)
 
     for node in ast.walk(tree):
         out.extend(_audit_except_and_bounds(node, rel_file))
@@ -831,29 +987,34 @@ def check_exceptions_numerics_and_resources(
                             break
                 left_expr = comp
         elif isinstance(node, ast.Call):
-            out.extend(_audit_call_expression(node, managed, rel_file))
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if len(node.value) <= 200 and NON_SEMANTIC_PATH_RE.search(node.value):
-                out.append(
-                    Finding(
-                        rel_file,
-                        node.lineno,
-                        "WARNING",
-                        "non_semantic_artifact_path",
-                        f"Artifact path `{node.value}` uses manuscript-order or placeholder numbering; name files semantically (e.g., `perplexity_vs_rank.pdf`, Wilson 2017 §4f).",
-                    )
+            out.extend(_audit_call_expression(node, managed, rng_aliases, rel_file))
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and len(node.value) <= 200
+            and NON_SEMANTIC_PATH_RE.search(node.value)
+        ):
+            out.append(
+                Finding(
+                    rel_file,
+                    node.lineno,
+                    "WARNING",
+                    "non_semantic_artifact_path",
+                    f"Artifact path `{node.value}` uses manuscript-order or placeholder numbering; name files semantically (e.g., `perplexity_vs_rank.pdf`, Wilson 2017 §4f).",
                 )
+            )
     return out
 
 
 def iter_python_files(target: pathlib.Path) -> Iterable[pathlib.Path]:
-    """Yields Python files under target, skipping caches and virtual environments."""
-    if target.is_file():
+    """Yields Python files under `target`, checking `SKIP_DIRS` strictly on relative subpaths."""
+    if target.is_file() or target.is_symlink():
         if target.suffix == ".py":
             yield target
         return
     for item in sorted(target.rglob("*.py")):
-        if any(part in SKIP_DIRS for part in item.parts):
+        rel_parts = item.relative_to(target).parts
+        if any(part in SKIP_DIRS for part in rel_parts):
             continue
         yield item
 
@@ -861,7 +1022,18 @@ def iter_python_files(target: pathlib.Path) -> Iterable[pathlib.Path]:
 def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
     """Runs all AST and token checks on a single Python file."""
     rel = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
-    source = path.read_text(encoding="utf-8")
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [
+            Finding(
+                rel,
+                1,
+                "ERROR",
+                "unreadable_source_file",
+                f"Cannot read UTF-8 Python source file: {exc}",
+            )
+        ]
     try:
         tree = ast.parse(source, filename=rel)
     except SyntaxError as exc:
@@ -876,10 +1048,12 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
         ]
 
     suppressed = extract_suppressed_lines(source)
+    is_test = is_test_path(path, root)
     raw_findings: list[Finding] = []
     raw_findings.extend(check_imports(tree, rel))
+    raw_findings.extend(check_mutable_globals(tree, rel, is_test))
     raw_findings.extend(check_top_level_exec(tree, rel))
-    raw_findings.extend(check_functions_and_docstrings(tree, path, rel))
+    raw_findings.extend(check_functions_and_docstrings(tree, path, rel, root))
     raw_findings.extend(check_exceptions_numerics_and_resources(tree, rel))
 
     filtered = [
@@ -891,10 +1065,20 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
 
 def audit_target(target: pathlib.Path) -> dict[str, Any]:
     """Audits a file or directory and returns a structured JSON-ready report."""
-    resolved = target.resolve()
-    root = resolved if resolved.is_dir() else resolved.parent
+    resolved = target if target.is_symlink() else target.resolve()
+    root = resolved if (resolved.exists() and resolved.is_dir()) else resolved.parent
     files = list(iter_python_files(resolved))
     all_findings: list[Finding] = []
+    if not files:
+        all_findings.append(
+            Finding(
+                str(resolved),
+                1,
+                "ERROR",
+                "no_python_files_scanned",
+                "Target matched zero `.py` source files; pass a `.py` file or non-empty Python directory.",
+            )
+        )
     for py_file in files:
         all_findings.extend(audit_file(py_file, root))
 
@@ -948,7 +1132,7 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = parse_cli(argv)
-    if not args.target.exists():
+    if not args.target.exists() and not args.target.is_symlink():
         sys.stderr.write(f"Target path does not exist: {args.target}\n")
         return 2
     report = audit_target(args.target)
