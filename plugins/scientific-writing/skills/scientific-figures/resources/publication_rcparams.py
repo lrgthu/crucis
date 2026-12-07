@@ -113,10 +113,10 @@ def apply_publication_style(medium: str = "paper") -> None:
         "ytick.major.size": 5.0 if is_slide else 3.0,
         # Clean legend without chartjunk box
         "legend.frameon": False,
-        # Layout & lossless high-DPI PNG fallback (never JPEG! Wilke Ch. 27)
+        # Layout & lossless high-DPI PNG fallback (preserve exact figsize width for scale=1.0; never JPEG!)
         "figure.constrained_layout.use": True,
         "savefig.dpi": 300 if is_slide else 600,
-        "savefig.bbox": "tight",
+        "savefig.bbox": "standard",
         "savefig.pad_inches": 0.03,
         # Monotonic perceptually uniform default colormap (never jet/rainbow, Wilke Ch. 4 & 19)
         "image.cmap": "viridis",
@@ -141,6 +141,23 @@ def repeatable_rng(seed: int = 42) -> np.random.Generator:
     return np.random.default_rng(seed)
 
 
+def _collect_off_axis_tick_texts(fig: mpl.figure.Figure) -> set[mpl.text.Text]:
+    """Collects pre-allocated tick Text artists lying outside active axis view limits."""
+    off_axis: set[mpl.text.Text] = set()
+    for ax in fig.axes:
+        x_lo, x_hi = sorted(ax.get_xlim())
+        for tick in list(ax.xaxis.get_major_ticks()) + list(ax.xaxis.get_minor_ticks()):
+            if not (x_lo - 1e-9 <= float(tick.get_loc()) <= x_hi + 1e-9):
+                off_axis.add(tick.label1)
+                off_axis.add(tick.label2)
+        y_lo, y_hi = sorted(ax.get_ylim())
+        for tick in list(ax.yaxis.get_major_ticks()) + list(ax.yaxis.get_minor_ticks()):
+            if not (y_lo - 1e-9 <= float(tick.get_loc()) <= y_hi + 1e-9):
+                off_axis.add(tick.label1)
+                off_axis.add(tick.label2)
+    return off_axis
+
+
 def check_text_overlaps(
     fig: mpl.figure.Figure, pad_px: float = 1.0
 ) -> list[str]:
@@ -162,8 +179,11 @@ def check_text_overlaps(
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     canvas_bbox = fig.bbox
+    off_axis = _collect_off_axis_tick_texts(fig)
     boxes: list[tuple[str, Any]] = []
     for txt in fig.findobj(mpl.text.Text):
+        if txt in off_axis:
+            continue
         label = txt.get_text().strip()
         if not txt.get_visible() or not label:
             continue
@@ -200,8 +220,8 @@ def _srgb_channel_to_linear(chan_255: int) -> float:
     return ((norm + 0.055) / 1.055) ** 2.4
 
 
-def _hex_to_luminance_and_lstar(hex_code: str) -> tuple[float, float]:
-    """Computes relative luminance Y in [0, 1] and CIE 1976 L* in [0, 100]."""
+def _hex_to_luminance_and_lab(hex_code: str) -> tuple[float, float, float, float]:
+    """Computes relative luminance Y in [0, 1] and CIE 1976 `(L*, a*, b*)` (D65)."""
     raw = hex_code.strip().lstrip("#")
     if len(raw) == 3:
         raw = "".join(ch * 2 for ch in raw)
@@ -211,65 +231,114 @@ def _hex_to_luminance_and_lstar(hex_code: str) -> tuple[float, float]:
     g_lin = _srgb_channel_to_linear(int(raw[2:4], 16))
     b_lin = _srgb_channel_to_linear(int(raw[4:6], 16))
     lum = 0.2126 * r_lin + 0.7152 * g_lin + 0.0722 * b_lin
+    xr = (0.4124564 * r_lin + 0.3575761 * g_lin + 0.1804375 * b_lin) / 0.95047
+    zr = (0.0193339 * r_lin + 0.1191920 * g_lin + 0.9503041 * b_lin) / 1.08883
     eps = 216.0 / 24389.0
     kap = 24389.0 / 27.0
+    fx = xr ** (1.0 / 3.0) if xr > eps else (kap * xr + 16.0) / 116.0
     fy = lum ** (1.0 / 3.0) if lum > eps else (kap * lum + 16.0) / 116.0
+    fz = zr ** (1.0 / 3.0) if zr > eps else (kap * zr + 16.0) / 116.0
     l_star = max(0.0, 116.0 * fy - 16.0)
-    return lum, l_star
+    return lum, l_star, 500.0 * (fx - fy), 200.0 * (fy - fz)
 
 
 def audit_palette_accessibility(
-    hex_colors: Sequence[str], min_delta_lstar: float = 10.0
+    hex_colors: Sequence[str],
+    min_delta_lstar: float = 10.0,
+    *,
+    mode: str = "qualitative",
 ) -> dict[str, Any]:
-    """Audits WCAG 2.2 contrast on white and CIE L* grayscale separability.
+    """Audits WCAG contrast on white and qualitative (`ΔE*ab`) or sequential (`ΔL*`) spacing.
 
     Args:
         hex_colors: Sequence of `#RRGGBB` palette hex strings.
-        min_delta_lstar: Minimum pairwise CIE L* difference for grayscale print.
+        min_delta_lstar: Minimum pairwise CIE L* difference in `sequential` mode.
+        mode: `'qualitative'` (categorical curves/bars with markers) or `'sequential'`.
 
     Returns:
         Dictionary with per-color WCAG contrast on white, minimum pairwise
-        delta L*, warnings list, and boolean `clean`.
+        delta L* and delta E*ab, warnings list, and boolean `clean`.
 
     Raises:
-        ValueError: If `hex_colors` is empty or `min_delta_lstar` is invalid.
+        ValueError: If `hex_colors` is empty or arguments are out of bounds.
     """
     if not hex_colors:
         raise ValueError("hex_colors must be non-empty.")
     if not 0.0 <= min_delta_lstar <= 80.0:
         raise ValueError(f"min_delta_lstar must lie in [0, 80], got {min_delta_lstar!r}.")
+    clean_mode = mode.strip().lower()
+    if clean_mode not in {"qualitative", "sequential"}:
+        raise ValueError(f"mode must be 'qualitative' or 'sequential', got {mode!r}.")
+    wcag_floor = 2.1 if clean_mode == "qualitative" else 3.0
 
     entries: list[dict[str, Any]] = []
+    labs: list[tuple[float, float, float]] = []
     warnings: list[str] = []
     for hx in hex_colors:
-        lum, lstar = _hex_to_luminance_and_lstar(hx)
+        lum, lstar, astar, bstar = _hex_to_luminance_and_lab(hx)
         wcag_white = 1.05 / (lum + 0.05)
+        labs.append((lstar, astar, bstar))
         entries.append({
             "hex": hx,
             "relative_luminance": round(lum, 4),
             "cie_lstar": round(lstar, 2),
             "wcag_contrast_on_white": round(wcag_white, 2),
+            "wcag_on_white": round(wcag_white, 2),
         })
-        if wcag_white < 3.0:
+        if wcag_white < wcag_floor:
             warnings.append(
-                f"LOW_WCAG_CONTRAST: {hx} has {wcag_white:.2f}:1 contrast on white (< 3.0:1 graphical minimum)."
+                f"LOW_WCAG_CONTRAST: {hx} has {wcag_white:.2f}:1 contrast on white (< {wcag_floor:.1f}:1 minimum)."
             )
 
     min_pair = 100.0
+    min_de = 200.0
     for idx, ca in enumerate(entries):
-        for cb in entries[idx + 1 :]:
-            dl = abs(float(ca["cie_lstar"]) - float(cb["cie_lstar"]))
+        la = labs[idx]
+        for jdx in range(idx + 1, len(entries)):
+            cb = entries[jdx]
+            lb = labs[jdx]
+            dl = abs(la[0] - lb[0])
+            de = math.sqrt((la[0] - lb[0]) ** 2 + (la[1] - lb[1]) ** 2 + (la[2] - lb[2]) ** 2)
             min_pair = min(min_pair, dl)
-            if dl < min_delta_lstar:
+            min_de = min(min_de, de)
+            if clean_mode == "sequential" and dl < min_delta_lstar:
                 warnings.append(
                     f"GRAYSCALE_COLLISION: {ca['hex']} and {cb['hex']} differ by only ΔL*={dl:.1f} (< {min_delta_lstar:.1f})."
                 )
+            elif clean_mode == "qualitative" and de < 12.0:
+                warnings.append(
+                    f"PERCEPTUAL_COLOR_COLLISION: {ca['hex']} and {cb['hex']} differ by only ΔE*ab={de:.1f} (< 12.0)."
+                )
     return {
         "clean": len(warnings) == 0,
+        "mode": clean_mode,
         "min_pairwise_delta_lstar": round(min_pair if len(entries) >= 2 else 100.0, 2),
+        "min_pairwise_delta_eab": round(min_de if len(entries) >= 2 else 200.0, 2),
         "colors": entries,
         "warnings": warnings,
     }
+
+
+def _collect_axis_chrome_texts(ax: mpl.axes.Axes) -> set[mpl.text.Text]:
+    """Collects axis ticks, titles, labels, and scientific offsetText excluded from spine checks."""
+    chrome: set[mpl.text.Text] = {
+        ax.title,
+        ax.xaxis.label,
+        ax.yaxis.label,
+        ax.xaxis.get_offset_text(),
+        ax.yaxis.get_offset_text(),
+    }
+    for attr in ("_left_title", "_right_title"):
+        extra = getattr(ax, attr, None)
+        if isinstance(extra, mpl.text.Text):
+            chrome.add(extra)
+    for tick in list(ax.xaxis.get_major_ticks()) + list(ax.xaxis.get_minor_ticks()):
+        chrome.add(tick.label1)
+        chrome.add(tick.label2)
+    for tick in list(ax.yaxis.get_major_ticks()) + list(ax.yaxis.get_minor_ticks()):
+        chrome.add(tick.label1)
+        chrome.add(tick.label2)
+    return chrome
 
 
 def _check_spines_and_scatter(
@@ -277,7 +346,10 @@ def _check_spines_and_scatter(
 ) -> list[str]:
     """Checks Text-vs-Spine collisions, min font size, and non-finite scatter points."""
     issues: list[str] = []
+    off_axis = _collect_off_axis_tick_texts(fig)
     for txt in fig.findobj(mpl.text.Text):
+        if txt in off_axis:
+            continue
         lbl = txt.get_text().strip()
         if not txt.get_visible() or not lbl:
             continue
@@ -288,10 +360,10 @@ def _check_spines_and_scatter(
     for ax in fig.axes:
         if not ax.get_visible() or ax.get_label() == "<colorbar>":
             continue
-        tick_texts = set(ax.get_xticklabels() + ax.get_yticklabels())
+        chrome_texts = _collect_axis_chrome_texts(ax)
         ax_texts = [
             t for t in ax.findobj(mpl.text.Text)
-            if t.get_visible() and t.get_text().strip() and t not in tick_texts
+            if t.get_visible() and t.get_text().strip() and t not in chrome_texts
         ]
         for sp_name, spine in ax.spines.items():
             if not spine.get_visible():
@@ -300,7 +372,7 @@ def _check_spines_and_scatter(
             if s_bb.width <= 0.1 and s_bb.height <= 0.1:
                 continue
             for txt in ax_texts:
-                t_bb = txt.get_window_extent(renderer=renderer).shrunk(0.85, 0.85)
+                t_bb = txt.get_window_extent(renderer=renderer).expanded(0.85, 0.85)
                 if t_bb.overlaps(s_bb):
                     issues.append(
                         f"TEXT_SPINE_COLLISION: {txt.get_text().strip()[:24]!r} crosses {sp_name} spine."

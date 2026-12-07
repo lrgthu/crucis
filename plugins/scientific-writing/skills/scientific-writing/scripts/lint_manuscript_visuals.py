@@ -19,9 +19,10 @@ Audits LaTeX manuscripts (flattening `\input{}` / `\include{}` across main text 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+import dataclasses
 import json
-from pathlib import Path
+import pathlib
 import re
 import shutil
 import sys
@@ -119,23 +120,77 @@ METRIC_KEYWORDS = (
 )
 
 
+_URL_CMD_SPAN_RE = re.compile(r"\\(?:url|href)\{[^{}]*\}")
+_SRSMETRIC_DEF_RE = re.compile(
+    r"\\expandafter\\def\\csname\s*srsmetric@([^\\]+)\\endcsname\{([^{}]*)\}"
+)
+_METRIC_CALL_RE = re.compile(r"\\Metric\{([^{}]+)\}")
+
+
 def strip_comments(tex: str) -> str:
-    return "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex.splitlines())
+    """Strips unescaped LaTeX `%` comments while preserving `%` inside `\\url`/`\\href`."""
+    out_lines: list[str] = []
+    for raw in tex.splitlines():
+        stash: list[str] = []
+        masked = _URL_CMD_SPAN_RE.sub(
+            lambda m: (stash.append(m.group(0)), f"@@URL{len(stash) - 1}@@")[1], raw
+        )
+        stripped = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", masked)
+        for idx, orig in enumerate(stash):
+            stripped = stripped.replace(f"@@URL{idx}@@", orig)
+        out_lines.append(stripped)
+    return "\n".join(out_lines)
 
 
-def flatten_manuscript(entry_path: Path, base_dir: Path | None = None, visited: set[Path] | None = None) -> str:
+def expand_metric_macros(tex: str, extra_macros_tex: str = "") -> str:
+    """Expands `\\Metric{<id>}` macros and strips macro-definition preamble lines."""
+    macro_map = {
+        m.group(1).strip(): m.group(2).strip()
+        for m in _SRSMETRIC_DEF_RE.finditer(f"{extra_macros_tex}\n{tex}")
+    }
+    cleaned = re.sub(
+        r"\\providecommand\{\\Metric\}\[1\]\{.*?\n\}",
+        " ",
+        tex,
+        flags=re.DOTALL,
+    )
+    cleaned = _SRSMETRIC_DEF_RE.sub(" ", cleaned)
+    if not macro_map:
+        return cleaned
+    return _METRIC_CALL_RE.sub(
+        lambda m: macro_map.get(m.group(1).strip(), m.group(0)), cleaned
+    )
+
+
+def _protect_abbrev_dots(text: str) -> str:
+    """Protects abbreviations (`e.g.`, `Fig.`) and decimal dots from sentence splitting."""
+    protected = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), text)
+    return re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", protected)
+
+
+def flatten_manuscript(
+    entry_path: pathlib.Path,
+    base_dir: pathlib.Path | None = None,
+    visited: set[pathlib.Path] | None = None,
+) -> str:
+    """Recursively inlines `\\input{}` / `\\include{}` files in reading order."""
     if visited is None:
         visited = set()
     resolved = entry_path.resolve()
-    if resolved in visited or not resolved.exists():
+    if resolved in visited or not resolved.is_file():
         return ""
     visited.add(resolved)
-    bdir = base_dir or resolved.parent
+    bdir = (base_dir or resolved.parent).resolve()
     raw = strip_comments(resolved.read_text(encoding="utf-8", errors="ignore"))
 
     def _repl(m: re.Match[str]) -> str:
         rel = m.group(1).strip()
-        for cand in (resolved.parent / rel, resolved.parent / f"{rel}.tex", bdir / rel, bdir / f"{rel}.tex"):
+        for cand in (
+            resolved.parent / rel,
+            resolved.parent / f"{rel}.tex",
+            bdir / rel,
+            bdir / f"{rel}.tex",
+        ):
             if cand.exists() and cand.is_file():
                 return "\n" + flatten_manuscript(cand, bdir, visited) + "\n"
         return m.group(0)
@@ -144,6 +199,7 @@ def flatten_manuscript(entry_path: Path, base_dir: Path | None = None, visited: 
 
 
 def extract_balanced_braces(text: str, macro_regex: str) -> str:
+    """Extracts the balanced `{...}` argument immediately following `macro_regex`."""
     m = re.search(macro_regex, text)
     if not m:
         return ""
@@ -163,6 +219,7 @@ def extract_balanced_braces(text: str, macro_regex: str) -> str:
 
 
 def extract_balanced_caption(block: str) -> str:
+    """Extracts normalized caption text from a figure or table float block."""
     raw_cap = extract_balanced_braces(block, r"\\caption(?:\[[^\]]*\])?\s*\{")
     if not raw_cap:
         return ""
@@ -171,6 +228,7 @@ def extract_balanced_caption(block: str) -> str:
 
 
 def extract_abstract_sentences(clean_tex: str) -> list[str]:
+    """Splits LaTeX abstract environment or macro into normalized prose sentences."""
     m = ABSTRACT_ENV_RE.search(clean_tex)
     raw_abs = m.group(1) if m else extract_balanced_braces(clean_tex, r"\\abstract\s*\{")
     if not raw_abs.strip():
@@ -180,9 +238,7 @@ def extract_abstract_sentences(clean_tex: str) -> list[str]:
     txt = re.sub(r"\\(?:textbf|textit|emph|textrm|texttt)\{([^{}]*)\}", r"\1", txt)
     txt = re.sub(r"\\[a-zA-Z]+\*?", " ", txt)
     txt = txt.replace("{", " ").replace("}", " ").replace("~", " ")
-    txt = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), txt)
-    txt = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
+    txt = re.sub(r"\s+", " ", _protect_abbrev_dots(txt)).strip()
     parts = [p.replace("<DOT>", ".").strip() for p in re.split(r"[.!?]+\s+", txt) if p.strip()]
     if parts:
         parts[-1] = parts[-1].rstrip(".!?").strip()
@@ -190,6 +246,7 @@ def extract_abstract_sentences(clean_tex: str) -> list[str]:
 
 
 def lint_abstract_narrative(clean_tex: str) -> dict[str, Any]:
+    """Audits Abstract narrative structure against Olson's AAA / ABT / DHY spectrum."""
     sentences = extract_abstract_sentences(clean_tex)
     if not sentences:
         return {"present": False, "sentence_count": 0, "warnings": []}
@@ -249,16 +306,17 @@ def lint_abstract_narrative(clean_tex: str) -> dict[str, Any]:
 
 
 def extract_first_sentence(text: str) -> str:
+    """Extracts the opening sentence (up to 220 chars) from a caption or block."""
     if not text:
         return ""
-    protected = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), text)
-    protected = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", protected)
+    protected = _protect_abbrev_dots(text)
     m = re.search(r"[.!?](?:\s+|$)", protected)
     first = protected[: m.start() + 1] if m else protected
     return first.replace("<DOT>", ".").strip()[:220]
 
 
 def extract_subpanels_from_caption(caption: str) -> list[str]:
+    """Returns declared sub-panel letters `(a)`, `(b)`, ... when at least `a` and `b` appear."""
     found = sorted(set(ch.lower() for ch in SUBPANEL_CAP_RE.findall(caption)))
     if "a" in found and "b" in found:
         return found
@@ -266,6 +324,7 @@ def extract_subpanels_from_caption(caption: str) -> list[str]:
 
 
 def extract_cited_subpanels(prose_only: str, labels: list[str]) -> list[str]:
+    """Extracts sub-panel letters explicitly referenced in prose (including `a--c` ranges)."""
     cited: set[str] = set()
     for lb in labels:
         esc = re.escape(lb)
@@ -280,13 +339,12 @@ def extract_cited_subpanels(prose_only: str, labels: list[str]) -> list[str]:
             if p1 and p2 and ord(p1.lower()) <= ord(p2.lower()):
                 for code in range(ord(p1.lower()), ord(p2.lower()) + 1):
                     cited.add(chr(code))
-        # Also support \subref{fig:foo_a} or direct sub-label suffixes if defined
     return sorted(cited)
 
 
 def extract_first_callout_sentence(prose_only: str, labels: list[str]) -> str:
-    protected = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), prose_only)
-    protected = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", protected)
+    """Extracts the prose sentence containing the earliest callout to `labels`."""
+    protected = _protect_abbrev_dots(prose_only)
     best_pos: int | None = None
     for lb in labels:
         esc = re.escape(lb)
@@ -345,8 +403,11 @@ def _strip_leading_tabular_args(env_name: str, raw_body: str) -> str:
 
 
 def _clean_latex_cell(cell: str) -> str:
+    """Strips LaTeX cell formatting while preserving directional arrows (`↑` / `↓`)."""
     s = re.sub(r"(\d)\{,\}(\d)", r"\1\2", cell)
     s = s.replace("$-$", "-").replace("$+$", "+").replace("--", "-").replace(r"\ ", " ")
+    s = re.sub(r"\\uparrow\b", " ↑ ", s)
+    s = re.sub(r"\\downarrow\b", " ↓ ", s)
     for _ in range(3):
         s_next = re.sub(
             r"\\(?:textbf|mathbf|textit|mathit|textrm|mathrm|texttt|emph|underline)\{([^{}]*)\}",
@@ -357,7 +418,7 @@ def _clean_latex_cell(cell: str) -> str:
             break
         s = s_next
     s = re.sub(r"\\(?:cellcolor|rowcolor|cite\w*|ref|cref|Cref|label)(?:\[[^\]]*\])*\{[^}]*\}", " ", s)
-    s = re.sub(r"\\(?:dag|ddag|ast|star|uparrow|downarrow)\b", " ", s)
+    s = re.sub(r"\\(?:dag|ddag|ast|star)\b", " ", s)
     s = s.replace("$", " ").replace(r"\,", " ").replace(r"\;", " ").replace(r"\!", "").replace("~", " ")
     return re.sub(r"\s+", " ", s).strip()
 
@@ -428,29 +489,149 @@ def _row_has_decimal_metric(row_cells: list[str]) -> bool:
     return False
 
 
+def _expand_data_row_cells(
+    drow: list[str], max_cols: int, multirow_carry: dict[int, list[Any]]
+) -> list[str]:
+    """Expands `\\multicolumn` and carries `\\multirow` text across table data rows."""
+    expanded_drow: list[str] = []
+    for raw_c in drow:
+        mc = re.search(r"\\multicolumn\{(\d+)\}\{[^}]*\}\{(.*)\}\s*$", raw_c, flags=re.DOTALL)
+        if mc:
+            expanded_drow.extend([mc.group(2)] * max(1, int(mc.group(1))))
+        else:
+            expanded_drow.append(raw_c)
+
+    cleaned_row: list[str] = []
+    for c_idx in range(max(len(expanded_drow), max_cols)):
+        raw_val = expanded_drow[c_idx] if c_idx < len(expanded_drow) else ""
+        mr = re.search(r"\\multirow\{(\d+)\}\{[^}]*\}\{(.*)\}\s*$", raw_val, flags=re.DOTALL)
+        if mr:
+            span_r = max(1, int(mr.group(1)))
+            txt_r = _clean_latex_cell(mr.group(2))
+            if span_r > 1:
+                multirow_carry[c_idx] = [span_r - 1, txt_r]
+            cleaned_row.append(txt_r)
+        else:
+            c_txt = _clean_latex_cell(raw_val)
+            if not c_txt and c_idx in multirow_carry and multirow_carry[c_idx][0] > 0:
+                c_txt = multirow_carry[c_idx][1]
+                multirow_carry[c_idx][0] -= 1
+            cleaned_row.append(c_txt)
+    return cleaned_row
+
+
+def _build_cells_from_cleaned_row(
+    cleaned_row: list[str],
+    active_col_headers: list[list[str]],
+    leaf_counts: Mapping[str, int],
+    ctx: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Extracts entity-bound decimal metric cells from one cleaned table row."""
+    first_metric_col = next(
+        (idx for idx, v in enumerate(cleaned_row) if METRIC_CELL_RE.match(v)),
+        len(cleaned_row),
+    )
+    row_descriptors: list[str] = []
+    row_proto_parts: list[str] = []
+    skip_words = ("sites", "voxels", "samples", "params", "channels")
+    for c_idx in range(first_metric_col):
+        val_txt = cleaned_row[c_idx]
+        if not val_txt or re.match(r"^[+-]?\d+(?:\.\d+)?%?$", val_txt) or val_txt in {"-", "--", "—", "N/A", "n/a"}:
+            continue
+        hdr_norm = _norm_descriptor(" ".join(active_col_headers[c_idx])) if c_idx < len(active_col_headers) else ""
+        if hdr_norm in SKIP_INDEX_HEADERS or any(w in hdr_norm.split() for w in skip_words):
+            continue
+        row_descriptors.append(val_txt)
+        p = _extract_proto_tag(val_txt)
+        if p != "canonical":
+            row_proto_parts.append(p)
+
+    row_cells: list[dict[str, Any]] = []
+    for c_idx, val_txt in enumerate(cleaned_row):
+        mm = METRIC_CELL_RE.match(val_txt)
+        if not mm:
+            continue
+        col_stack = active_col_headers[c_idx] if c_idx < len(active_col_headers) else []
+        hdr_raw = " ".join(col_stack)
+        hdr_norm_full = _norm_descriptor(hdr_raw)
+        if hdr_norm_full in SKIP_INDEX_HEADERS or any(w in hdr_norm_full.split() for w in skip_words[:4]):
+            continue
+        num_str = mm.group(1)
+        col_proto = _extract_proto_tag(hdr_raw)
+        proto_cands = [p for p in [ctx["table_proto"], ctx["block_proto"], col_proto, *row_proto_parts] if p != "canonical"]
+        eff_proto = "+".join(sorted(set(proto_cands))) if proto_cands else "canonical"
+        chosen_col = (
+            (col_stack if leaf_counts.get(_norm_descriptor(col_stack[-1]), 0) > 1 else [col_stack[-1]])
+            if col_stack
+            else []
+        )
+        entities, metric_hints = _extract_entities_and_hints([*row_descriptors, *chosen_col])
+        if len(entities) >= 2:
+            row_cells.append({
+                "table_label": ctx["table_label"],
+                "proto": eff_proto,
+                "entities": frozenset(entities),
+                "metric_hint": metric_hints[-1] if metric_hints else (ctx["block_metric"] or ctx["caption_metric"]),
+                "value": float(num_str),
+                "decimals": len(num_str.split(".")[1]) if "." in num_str else 0,
+                "raw": num_str,
+            })
+    return row_cells
+
+
+def _extract_entities_and_hints(pieces: Sequence[str]) -> tuple[set[str], list[str]]:
+    """Splits normalized row/column header pieces into entity names and metric hints."""
+    entities: set[str] = set()
+    metric_hints: list[str] = []
+    strip_re = re.compile(
+        r"\b(?:test|val|validation|train|mean|avg|average|pooled|score|scores|"
+        r"r\s*2|r2|rsq|acc|accuracy|top\s*1|top\s*5|ppl|perplexity|latency|"
+        r"runtime|time|ms|gb|mb|s|f1|auc|auroc|recall|precision|loss|nll|rmse|mse|mae|corr)\b"
+    )
+    for raw_piece in pieces:
+        nd = _norm_descriptor(raw_piece)
+        if not nd or nd in GENERIC_ROLE_HEADERS or nd in SKIP_INDEX_HEADERS:
+            continue
+        mh = _classify_metric_hint(nd)
+        if mh:
+            metric_hints.append(mh)
+            rem = re.sub(r"\s+", " ", strip_re.sub(" ", nd)).strip()
+            if len(rem) >= 2 and rem not in GENERIC_ROLE_HEADERS:
+                entities.add(rem)
+        else:
+            entities.add(nd)
+    return entities, metric_hints
+
+
+def _merge_pending_headers(pending_header_rows: list[list[str]]) -> list[list[str]]:
+    """Merges stacked Booktabs header rows into per-column header stacks."""
+    max_h_cols = max(len(hr) for hr in pending_header_rows)
+    active: list[list[str]] = [[] for _ in range(max_h_cols)]
+    for hr in pending_header_rows:
+        for c_idx, htxt in enumerate(hr):
+            if htxt and (not active[c_idx] or active[c_idx][-1] != htxt):
+                active[c_idx].append(htxt)
+    return active
+
+
 def extract_table_metric_cells(table_rec: dict[str, Any]) -> list[dict[str, Any]]:
-    body = table_rec.get("raw_body", "")
-    caption = table_rec.get("caption_full", "")
+    """Extracts structured `(proto, entities, metric_hint, value)` cells from a LaTeX table."""
+    body, caption = table_rec.get("raw_body", ""), table_rec.get("caption_full", "")
     table_proto = _extract_proto_tag(caption)
     table_caption_metric = _classify_metric_hint(_norm_descriptor(_clean_latex_cell(caption)))
     out_cells: list[dict[str, Any]] = []
 
     for tm in TABULAR_ENV_RE.finditer(body):
-        env_name = tm.group(1)
-        tab_content = _strip_leading_tabular_args(env_name, tm.group(2))
+        tab_content = _strip_leading_tabular_args(tm.group(1), tm.group(2))
         segments = re.split(r"\\(?:midrule|hline)\b", tab_content)
-
         active_col_headers: list[list[str]] = []
         pending_header_rows: list[list[str]] = []
-        block_proto = "canonical"
-        block_metric = ""
+        block_proto, block_metric = "canonical", ""
 
         for seg_idx, seg in enumerate(segments):
             seg_rows = _split_tabular_rows(seg)
             if not seg_rows:
                 continue
-
-            # When a table has no \midrule/\hline at all, row 0 is header and rows 1: are data
             if len(segments) == 1 and seg_idx == 0 and len(seg_rows) >= 2 and not _row_has_decimal_metric(seg_rows[0]):
                 pending_header_rows.append(_expand_header_row(seg_rows[0]))
                 seg_rows = seg_rows[1:]
@@ -468,137 +649,39 @@ def extract_table_metric_cells(table_rec: dict[str, Any]) -> list[dict[str, Any]
                 continue
 
             if pending_header_rows:
-                max_h_cols = max(len(hr) for hr in pending_header_rows)
-                active_col_headers = [[] for _ in range(max_h_cols)]
-                for hr in pending_header_rows:
-                    for c_idx, htxt in enumerate(hr):
-                        if htxt and (not active_col_headers[c_idx] or active_col_headers[c_idx][-1] != htxt):
-                            active_col_headers[c_idx].append(htxt)
+                active_col_headers = _merge_pending_headers(pending_header_rows)
                 pending_header_rows = []
 
             max_cols = max([len(active_col_headers), *(len(r) for r in seg_rows)] or [0])
             while len(active_col_headers) < max_cols:
                 active_col_headers.append([])
-
             leaf_counts: dict[str, int] = {}
             for ch_stack in active_col_headers:
-                if ch_stack:
+                if ch_stack and _norm_descriptor(ch_stack[-1]):
                     ln = _norm_descriptor(ch_stack[-1])
-                    if ln:
-                        leaf_counts[ln] = leaf_counts.get(ln, 0) + 1
+                    leaf_counts[ln] = leaf_counts.get(ln, 0) + 1
 
             multirow_carry: dict[int, list[Any]] = {}
             for drow in seg_rows:
                 if not _row_has_decimal_metric(drow):
                     if len(drow) == 1 and drow[0].lstrip().startswith(r"\multicolumn"):
                         mc = re.search(r"\\multicolumn\{\d+\}\{[^}]*\}\{(.*)\}\s*$", drow[0], flags=re.DOTALL)
-                        banner_txt = _clean_latex_cell(mc.group(1) if mc else drow[0])
-                        block_proto = _extract_proto_tag(banner_txt)
+                        block_proto = _extract_proto_tag(_clean_latex_cell(mc.group(1) if mc else drow[0]))
                     continue
-
-                expanded_drow: list[str] = []
-                for raw_c in drow:
-                    mc = re.search(r"\\multicolumn\{(\d+)\}\{[^}]*\}\{(.*)\}\s*$", raw_c, flags=re.DOTALL)
-                    if mc:
-                        span = max(1, int(mc.group(1)))
-                        expanded_drow.extend([mc.group(2)] * span)
-                    else:
-                        expanded_drow.append(raw_c)
-
-                cleaned_row: list[str] = []
-                for c_idx in range(max(len(expanded_drow), max_cols)):
-                    raw_val = expanded_drow[c_idx] if c_idx < len(expanded_drow) else ""
-                    mr = re.search(r"\\multirow\{(\d+)\}\{[^}]*\}\{(.*)\}\s*$", raw_val, flags=re.DOTALL)
-                    if mr:
-                        span_r = max(1, int(mr.group(1)))
-                        txt_r = _clean_latex_cell(mr.group(2))
-                        if span_r > 1:
-                            multirow_carry[c_idx] = [span_r - 1, txt_r]
-                        cleaned_row.append(txt_r)
-                    else:
-                        c_txt = _clean_latex_cell(raw_val)
-                        if not c_txt and c_idx in multirow_carry and multirow_carry[c_idx][0] > 0:
-                            c_txt = multirow_carry[c_idx][1]
-                            multirow_carry[c_idx][0] -= 1
-                        cleaned_row.append(c_txt)
-
-                # Leading non-numeric columns before the first decimal metric are the row's entity descriptors
-                first_metric_col = next((idx for idx, v in enumerate(cleaned_row) if METRIC_CELL_RE.match(v)), len(cleaned_row))
-                row_descriptors: list[str] = []
-                row_proto_parts: list[str] = []
-                for c_idx in range(first_metric_col):
-                    val_txt = cleaned_row[c_idx]
-                    if not val_txt or re.match(r"^[+-]?\d+(?:\.\d+)?%?$", val_txt) or val_txt in {"-", "--", "—", "N/A", "n/a"}:
-                        continue
-                    hdr_norm = _norm_descriptor(" ".join(active_col_headers[c_idx])) if c_idx < len(active_col_headers) else ""
-                    if hdr_norm in SKIP_INDEX_HEADERS or any(w in hdr_norm.split() for w in ("sites", "voxels", "samples", "params", "channels")):
-                        continue
-                    row_descriptors.append(val_txt)
-                    p = _extract_proto_tag(val_txt)
-                    if p != "canonical":
-                        row_proto_parts.append(p)
-
-                for c_idx, val_txt in enumerate(cleaned_row):
-                    mm = METRIC_CELL_RE.match(val_txt)
-                    if not mm:
-                        continue
-                    col_stack = active_col_headers[c_idx] if c_idx < len(active_col_headers) else []
-                    hdr_raw = " ".join(col_stack)
-                    hdr_norm_full = _norm_descriptor(hdr_raw)
-                    if hdr_norm_full in SKIP_INDEX_HEADERS or any(w in hdr_norm_full.split() for w in ("sites", "voxels", "samples", "params")):
-                        continue
-
-                    num_str = mm.group(1)
-                    val_float = float(num_str)
-                    dec_places = len(num_str.split(".")[1]) if "." in num_str else 0
-
-                    col_proto = _extract_proto_tag(hdr_raw)
-                    proto_candidates = [p for p in [table_proto, block_proto, col_proto, *row_proto_parts] if p != "canonical"]
-                    effective_proto = "+".join(sorted(set(proto_candidates))) if proto_candidates else "canonical"
-
-                    # Use leaf column header unless the leaf header repeats across multiple columns in this block
-                    if col_stack:
-                        leaf_norm = _norm_descriptor(col_stack[-1])
-                        chosen_col_pieces = col_stack if leaf_counts.get(leaf_norm, 0) > 1 else [col_stack[-1]]
-                    else:
-                        chosen_col_pieces = []
-
-                    entities: set[str] = set()
-                    metric_hints: list[str] = []
-                    for raw_piece in [*row_descriptors, *chosen_col_pieces]:
-                        nd = _norm_descriptor(raw_piece)
-                        if not nd or nd in GENERIC_ROLE_HEADERS or nd in SKIP_INDEX_HEADERS:
-                            continue
-                        mh = _classify_metric_hint(nd)
-                        if mh:
-                            metric_hints.append(mh)
-                            rem = re.sub(
-                                r"\b(?:test|val|validation|train|mean|avg|average|pooled|score|scores|r\s*2|r2|rsq|acc|accuracy|top\s*1|top\s*5|ppl|perplexity|latency|runtime|time|ms|gb|mb|s|f1|auc|auroc|recall|precision|loss|nll|rmse|mse|mae|corr)\b",
-                                " ",
-                                nd,
-                            )
-                            rem = re.sub(r"\s+", " ", rem).strip()
-                            if len(rem) >= 2 and rem not in GENERIC_ROLE_HEADERS:
-                                entities.add(rem)
-                        else:
-                            entities.add(nd)
-
-                    if len(entities) >= 2:
-                        out_cells.append(
-                            {
-                                "table_label": table_rec["label"],
-                                "proto": effective_proto,
-                                "entities": frozenset(entities),
-                                "metric_hint": metric_hints[-1] if metric_hints else (block_metric or table_caption_metric),
-                                "value": val_float,
-                                "decimals": dec_places,
-                                "raw": num_str,
-                            }
-                        )
+                cleaned_row = _expand_data_row_cells(drow, max_cols, multirow_carry)
+                ctx = {
+                    "table_label": str(table_rec["label"]),
+                    "table_proto": table_proto,
+                    "block_proto": block_proto,
+                    "block_metric": block_metric,
+                    "caption_metric": table_caption_metric,
+                }
+                out_cells.extend(_build_cells_from_cleaned_row(cleaned_row, active_col_headers, leaf_counts, ctx))
     return out_cells
 
 
 def lint_cross_table_consistency(declared_tables: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Flags conflicting values across tables sharing `(protocol, entities, metric)`."""
     per_table_cells: list[list[dict[str, Any]]] = [extract_table_metric_cells(t) for t in declared_tables]
     # Count how many cells share `(proto, entities)` inside each table to know if metric_hint disambiguation is required
     entity_mult_per_table: list[dict[tuple[str, frozenset[str]], int]] = []
@@ -653,9 +736,38 @@ def lint_cross_table_consistency(declared_tables: list[dict[str, Any]]) -> list[
     return conflicts
 
 
+def _matches_body_number(
+    av: float,
+    ad: int,
+    tol_a: float,
+    body_parsed: Sequence[tuple[float, int]],
+    unique_floats: Sequence[float],
+) -> bool:
+    """Checks sign-consistent direct, percentage, or pairwise diff/ratio grounding."""
+    for bv, bd in body_parsed:
+        tol_pair = 0.500001 * (10.0 ** (-min(ad, bd))) if bd > 0 else tol_a
+        if (
+            abs(av - bv) <= tol_pair
+            or abs(av - 100.0 * bv) <= tol_a
+            or abs(av / 100.0 - bv) <= tol_a / 100.0
+        ):
+            return True
+    if len(unique_floats) <= 800:
+        for idx_a, x in enumerate(unique_floats):
+            for y in unique_floats[idx_a + 1 :]:
+                if abs(abs(y - x) - abs(av)) <= tol_a:
+                    return True
+                if av >= 0.0 and abs(x) > 1e-9 and abs(abs(y / x) - av) <= tol_a:
+                    return True
+                if av >= 0.0 and abs(y) > 1e-9 and abs(abs(x / y) - av) <= tol_a:
+                    return True
+    return False
+
+
 def lint_abstract_body_numbers(
     clean_tex: str, has_body: bool, extra_body_tex: str = ""
 ) -> list[dict[str, str]]:
+    """Flags decimal numbers in the Abstract unmatched in manuscript body or tables."""
     if not has_body:
         return []
     m = ABSTRACT_ENV_RE.search(clean_tex)
@@ -672,11 +784,10 @@ def lint_abstract_body_numbers(
         body_rest = body_rest + "\n" + extra_body_tex
 
     abs_clean = re.sub(r"\\(?:cite\w*|ref|cref|Cref|label)(?:\[[^\]]*\])*\{[^}]*\}", " ", raw_abs)
-    # Mask common significance thresholds & version numbers (e.g. p < 0.05, v2.1)
     abs_clean = re.sub(r"\b(?:p|alpha|\\alpha)\s*[<=]\s*0\.0\d+\b", " ", abs_clean, flags=re.IGNORECASE)
     abs_clean = re.sub(r"\bv\d+\.\d+\b", " ", abs_clean, flags=re.IGNORECASE)
 
-    abs_nums = re.findall(r"(?<![A-Za-z0-9_.])([+-]?\d+\.\d+)(?![A-Za-z0-9_.])", abs_clean)
+    abs_nums = re.findall(r"(?<![A-Za-z0-9_.])([+-]?\d+\.\d+)(?![A-Za-z0-9_])(?!\.\d)", abs_clean)
     if not abs_nums:
         return []
 
@@ -684,16 +795,13 @@ def lint_abstract_body_numbers(
     body_parsed: list[tuple[float, int]] = []
     for bt in body_tokens:
         try:
-            bv = float(bt)
-            bd = len(bt.split(".")[1]) if "." in bt else 0
-            body_parsed.append((bv, bd))
+            body_parsed.append((float(bt), len(bt.split(".")[1]) if "." in bt else 0))
         except ValueError:
             continue
 
-    unique_floats = sorted({bv for bv, _ in body_parsed})[:300]
+    unique_floats = sorted({bv for bv, _ in body_parsed})
     unmatched: list[dict[str, str]] = []
     seen_raw: set[str] = set()
-
     for raw_n in abs_nums:
         if raw_n in seen_raw:
             continue
@@ -701,41 +809,14 @@ def lint_abstract_body_numbers(
         av = float(raw_n)
         ad = len(raw_n.split(".")[1])
         tol_a = 0.55 * (10.0 ** (-ad))
-
-        matched = False
-        for bv, bd in body_parsed:
-            tol_pair = 0.500001 * (10.0 ** (-min(ad, bd))) if bd > 0 else tol_a
-            if (
-                abs(av - bv) <= tol_pair
-                or abs(abs(av) - abs(bv)) <= tol_pair
-                or abs(av - 100.0 * bv) <= tol_a
-                or abs(av / 100.0 - bv) <= tol_a / 100.0
-            ):
-                matched = True
-                break
-
-        if not matched and len(unique_floats) <= 300:
-            for idx_a, x in enumerate(unique_floats):
-                for y in unique_floats[idx_a + 1 :]:
-                    if abs(abs(y - x) - abs(av)) <= tol_a:
-                        matched = True
-                        break
-                    if abs(x) > 1e-9 and abs(abs(y / x) - abs(av)) <= tol_a:
-                        matched = True
-                        break
-                    if abs(y) > 1e-9 and abs(abs(x / y) - abs(av)) <= tol_a:
-                        matched = True
-                        break
-                if matched:
-                    break
-
-        if not matched:
-            unmatched.append(
-                {
-                    "number": raw_n,
-                    "message": f"Decimal metric '{raw_n}' in Abstract does not match any number (or pairwise diff/ratio) in manuscript body or tables (check for stale multi-round numbers).",
-                }
-            )
+        if not _matches_body_number(av, ad, tol_a, body_parsed, unique_floats):
+            unmatched.append({
+                "number": raw_n,
+                "message": (
+                    f"Decimal metric '{raw_n}' in Abstract does not match any sign-consistent "
+                    "number (or pairwise diff/ratio) in manuscript body or tables."
+                ),
+            })
     return unmatched
 
 
@@ -750,6 +831,7 @@ AI_SLOP_TELLS_RE = re.compile(
 
 
 def lint_ai_slop_tells(prose_only: str) -> list[dict[str, str]]:
+    """Detects high-signal AI-generated filler phrases (`delve into`, `tapestry`, etc.)."""
     normalized = re.sub(r"\s+", " ", prose_only)
     hits: list[dict[str, str]] = []
     for m in AI_SLOP_TELLS_RE.finditer(normalized):
@@ -805,9 +887,7 @@ def extract_tex_cited_keys(clean_tex: str) -> set[str]:
 def split_prose_sentences_keep_cites(prose_only: str) -> list[str]:
     """Splits LaTeX prose into sentences while preserving `\\cite*` commands and `et al.`."""
     txt = re.sub(r"\\(?:section|subsection|subsubsection|paragraph)\*?\{[^{}]*\}", ". ", prose_only)
-    txt = ABBREV_PROTECT_RE.sub(lambda am: am.group(0).replace(".", "<DOT>"), txt)
-    txt = re.sub(r"(\d)\.(\d)", r"\1<DOT>\2", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
+    txt = re.sub(r"\s+", " ", _protect_abbrev_dots(txt)).strip()
     return [
         p.replace("<DOT>", ".").strip()
         for p in re.split(r"[.!?]+(?:\s+|$)", txt)
@@ -896,9 +976,21 @@ SUPP_CALLOUT_RE = re.compile(
     r"\s*~?\s*S(\d+)(?:\s*(?:--|-|–|to)\s*S?(\d+))?",
     flags=re.IGNORECASE,
 )
-SUPP_EXPLICIT_CAP_RE = re.compile(
-    r"\b(?:Table|Tab\.|Figure|Fig\.)\s*~?\s*S(\d+)\b", flags=re.IGNORECASE
+SUPP_FIG_CAP_RE = re.compile(
+    r"^\s*(?:Supplementary\s+|Companion\s+|Appendix\s+)?(?:Figure|Fig\.)\s*~?\s*S(\d+)\b",
+    flags=re.IGNORECASE,
 )
+SUPP_TAB_CAP_RE = re.compile(
+    r"^\s*(?:Supplementary\s+|Companion\s+|Appendix\s+)?(?:Table|Tab\.)\s*~?\s*S(\d+)\b",
+    flags=re.IGNORECASE,
+)
+NON_MANUSCRIPT_STEM_RE = re.compile(
+    r"^(?:response|rebuttal|author_response|marked|diff|latexdiff|metrics_macros|cover_letter)(?:[_-].*)?$",
+    flags=re.IGNORECASE,
+)
+AUX_SUBDIR_NAMES = frozenset({
+    "figures", "figs", "tikz", "tikz_ref", "assets", "blind_review", "rebuttal",
+})
 CALLOUT_STOPWORDS = frozenset({
     "companion", "supplementary", "supplement", "appendix", "table", "tables",
     "figure", "figures", "section", "sections", "show", "shows", "shown",
@@ -964,9 +1056,9 @@ def parse_supplement_floats(
         body = m.group(2)
         caption = extract_balanced_caption(body)
         labels = [lb.strip() for lb in LABEL_RE.findall(body) if lb.strip()]
-        cap_m = SUPP_EXPLICIT_CAP_RE.search(caption)
         if env_type == "figure":
             fig_idx += 1
+            cap_m = SUPP_FIG_CAP_RE.search(caption)
             snum = int(cap_m.group(1)) if cap_m else fig_idx
             s_figs[snum] = {
                 "snum": snum,
@@ -978,6 +1070,7 @@ def parse_supplement_floats(
             }
         else:
             tab_idx += 1
+            cap_m = SUPP_TAB_CAP_RE.search(caption)
             snum = int(cap_m.group(1)) if cap_m else tab_idx
             rec = {
                 "snum": snum,
@@ -1009,6 +1102,50 @@ def _ubiquitous_supplement_stems(
     return {st for st, cnt in df_counts.items() if cnt >= cutoff}
 
 
+def _check_callout_topic_entailment(
+    sent: str,
+    cm: re.Match[str],
+    s_num: int,
+    kind_label: str,
+    index_map: Mapping[int, dict[str, Any]],
+    ubiq: set[str],
+) -> dict[str, Any] | None:
+    """Returns a `SUPPLEMENT_CALLOUT_TOPIC_MISMATCH` issue when claim stems miss target S-float."""
+    clause_split_re = re.compile(
+        r"[;:—]|,\s+(?:confirming|showing|indicating|demonstrating|while|whereas|and\b)",
+        flags=re.IGNORECASE,
+    )
+    target_rec = index_map[s_num]
+    clauses = clause_split_re.split(sent)
+    local_clause = next((cl for cl in clauses if cm.group(0) in cl), sent)
+    clause_wo_ref = re.sub(re.escape(cm.group(0)), " ", local_clause)
+    claim_stems = _domain_word_stems(clause_wo_ref) - ubiq
+    if len(claim_stems) < 3 or (claim_stems & target_rec["stems"]):
+        return None
+    best_alt = None
+    best_score = 0
+    for alt_num, alt_rec in index_map.items():
+        if alt_num == s_num:
+            continue
+        sc = len(claim_stems & alt_rec["stems"])
+        if sc > best_score:
+            best_score = sc
+            best_alt = f"{kind_label} S{alt_num}"
+    target_tag = f"{kind_label} S{s_num}"
+    return {
+        "code": "SUPPLEMENT_CALLOUT_TOPIC_MISMATCH",
+        "target": target_tag,
+        "target_caption": target_rec["caption_full"][:160],
+        "claim_stems": sorted(claim_stems)[:10],
+        "suggested_supplement_float": best_alt if best_score >= 2 else None,
+        "sentence": sent[:220],
+        "message": (
+            f"Prose attributes {sorted(claim_stems)[:6]} to {target_tag} "
+            f"('{target_rec['caption_full'][:90]}'), which shares zero domain terms with the claim."
+        ),
+    }
+
+
 def lint_companion_supplement_callouts(
     prose_only: str,
     s_figs: Mapping[int, dict[str, Any]],
@@ -1019,14 +1156,9 @@ def lint_companion_supplement_callouts(
     seen_sigs: set[tuple[str, str]] = set()
     ubiq_figs = _ubiquitous_supplement_stems(s_figs)
     ubiq_tabs = _ubiquitous_supplement_stems(s_tabs)
-    clause_split_re = re.compile(
-        r"[;:—]|,\s+(?:confirming|showing|indicating|demonstrating|while|whereas|and\b)",
-        flags=re.IGNORECASE,
-    )
     for sent in split_prose_sentences_keep_cites(prose_only):
         for cm in SUPP_CALLOUT_RE.finditer(sent):
-            raw_kind = cm.group(1).lower()
-            is_fig = raw_kind.startswith("fig")
+            is_fig = cm.group(1).lower().startswith("fig")
             kind_label = "Figure" if is_fig else "Table"
             index_map = s_figs if is_fig else s_tabs
             ubiq = ubiq_figs if is_fig else ubiq_tabs
@@ -1034,118 +1166,89 @@ def lint_companion_supplement_callouts(
             s_end = int(cm.group(3)) if cm.group(3) else s_start
             for snum in range(s_start, max(s_start, s_end) + 1):
                 target_tag = f"{kind_label} S{snum}"
-                if snum not in index_map:
-                    sig = ("GHOST", target_tag)
-                    if sig not in seen_sigs:
-                        seen_sigs.add(sig)
-                        issues.append({
-                            "code": "GHOST_SUPPLEMENT_CALLOUT",
-                            "target": target_tag,
-                            "available_count": len(index_map),
-                            "sentence": sent[:220],
-                            "message": f"Prose cites {target_tag}, which does not exist in the supplement ({len(index_map)} {kind_label.lower()}s declared).",
-                        })
+                if snum not in index_map and ("GHOST", target_tag) not in seen_sigs:
+                    seen_sigs.add(("GHOST", target_tag))
+                    issues.append({
+                        "code": "GHOST_SUPPLEMENT_CALLOUT",
+                        "target": target_tag,
+                        "available_count": len(index_map),
+                        "sentence": sent[:220],
+                        "message": f"Prose cites {target_tag}, which does not exist in the supplement ({len(index_map)} {kind_label.lower()}s declared).",
+                    })
             if s_start == s_end and s_start in index_map:
-                target_rec = index_map[s_start]
-                clauses = clause_split_re.split(sent)
-                local_clause = next((cl for cl in clauses if cm.group(0) in cl), sent)
-                clause_wo_ref = re.sub(re.escape(cm.group(0)), " ", local_clause)
-                claim_stems = _domain_word_stems(clause_wo_ref) - ubiq
-                overlap = claim_stems & target_rec["stems"]
-                if len(claim_stems) >= 3 and not overlap:
-                    best_alt = None
-                    best_score = 0
-                    for alt_num, alt_rec in index_map.items():
-                        if alt_num == s_start:
-                            continue
-                        sc = len(claim_stems & alt_rec["stems"])
-                        if sc > best_score:
-                            best_score = sc
-                            best_alt = f"{kind_label} S{alt_num}"
-                    target_tag = f"{kind_label} S{s_start}"
-                    sig = ("MISMATCH", f"{target_tag}:{sent[:80]}")
-                    if sig not in seen_sigs:
+                sig = ("MISMATCH", f"{kind_label} S{s_start}:{sent[:80]}")
+                if sig not in seen_sigs:
+                    mismatch = _check_callout_topic_entailment(
+                        sent, cm, s_start, kind_label, index_map, ubiq
+                    )
+                    if mismatch is not None:
                         seen_sigs.add(sig)
-                        issues.append({
-                            "code": "SUPPLEMENT_CALLOUT_TOPIC_MISMATCH",
-                            "target": target_tag,
-                            "target_caption": target_rec["caption_full"][:160],
-                            "claim_stems": sorted(claim_stems)[:10],
-                            "suggested_supplement_float": best_alt if best_score >= 2 else None,
-                            "sentence": sent[:220],
-                            "message": (
-                                f"Prose attributes {sorted(claim_stems)[:6]} to {target_tag} "
-                                f"('{target_rec['caption_full'][:90]}'), which shares zero domain terms with the claim."
-                            ),
-                        })
+                        issues.append(mismatch)
     return issues
+
+
+def _infer_column_direction(hdr: str) -> bool | None:
+    """Infers metric polarity (`True` = higher-is-better, `False` = lower-is-better)."""
+    if "↓" in hdr:
+        return False
+    if "↑" in hdr:
+        return True
+    if LOWER_METRIC_COL_RE.search(hdr):
+        return False
+    if HIGHER_METRIC_COL_RE.search(hdr):
+        return True
+    return None
+
+
+def _parse_tabular_headers_and_data(tab_content: str) -> tuple[list[str], list[list[str]]]:
+    """Merges multi-row Booktabs headers and collects metric data rows."""
+    segments = re.split(r"\\(?:midrule|hline)\b", tab_content)
+    header_rows: list[list[str]] = []
+    data_rows: list[list[str]] = []
+    for seg in segments:
+        rows = [r for r in _split_tabular_rows(seg) if any(_clean_latex_cell(c) for c in r)]
+        for r in rows:
+            if _row_has_decimal_metric(r):
+                data_rows.append(r)
+            elif not data_rows:
+                if len(r) == 1 and r[0].lstrip().startswith(r"\multicolumn"):
+                    continue
+                header_rows.append(_expand_header_row(r))
+    if not header_rows:
+        return [], data_rows
+    max_c = max(len(hr) for hr in header_rows)
+    merged: list[str] = []
+    for c_idx in range(max_c):
+        parts: list[str] = []
+        for hr in header_rows:
+            if c_idx < len(hr) and hr[c_idx] and (not parts or parts[-1] != hr[c_idx]):
+                parts.append(hr[c_idx])
+        merged.append(" ".join(parts))
+    return merged, data_rows
 
 
 def lint_unexplained_superior_rows(
     all_tables: list[dict[str, Any]], prose_only: str
 ) -> list[dict[str, Any]]:
-    """Flags >=3-row directional metric columns where an undiscussed rival row beats all prose-cited/bolded rows."""
+    """Flags >=3-row directional metric columns where an undiscussed row beats all highlighted rows."""
     prose_lower = re.sub(r"\s+", " ", prose_only).lower()
     findings: list[dict[str, Any]] = []
     for tab in all_tables:
         cap_lower = tab["caption_full"].lower()
         for tm in TABULAR_ENV_RE.finditer(tab["raw_body"]):
             tab_content = _strip_leading_tabular_args(tm.group(1), tm.group(2))
-            segments = re.split(r"\\(?:midrule|hline)\b", tab_content)
-            headers: list[str] = []
-            data_rows: list[list[str]] = []
-            for seg in segments:
-                rows = _split_tabular_rows(seg)
-                rows = [r for r in rows if any(_clean_latex_cell(c) for c in r)]
-                if not rows:
-                    continue
-                if not headers and not _row_has_decimal_metric(rows[0]):
-                    headers = _expand_header_row(rows[0])
-                    rows = rows[1:]
-                for r in rows:
-                    if _row_has_decimal_metric(r):
-                        data_rows.append(r)
+            headers, data_rows = _parse_tabular_headers_and_data(tab_content)
             if len(data_rows) < 3 or not headers:
                 continue
-
             for col_idx, hdr in enumerate(headers):
                 if col_idx == 0 or SKIP_NON_SCORE_COL_RE.search(hdr):
                     continue
-                hib: bool | None = None
-                if HIGHER_METRIC_COL_RE.search(hdr):
-                    hib = True
-                elif LOWER_METRIC_COL_RE.search(hdr):
-                    hib = False
+                hib = _infer_column_direction(hdr)
                 if hib is None:
                     continue
-
-                col_entries: list[dict[str, Any]] = []
-                for raw_r in data_rows:
-                    if col_idx >= len(raw_r):
-                        continue
-                    method_name = _clean_latex_cell(raw_r[0])
-                    if not method_name or NON_COMPETING_ROW_RE.search(method_name):
-                        continue
-                    raw_cell = raw_r[col_idx]
-                    clean_cell = _clean_latex_cell(raw_cell)
-                    mm = METRIC_CELL_RE.match(clean_cell)
-                    if not mm:
-                        continue
-                    val = float(mm.group(1))
-                    is_bold = r"\textbf" in raw_cell or r"\bf" in raw_cell
-                    m_low = method_name.lower()
-                    in_prose = len(m_low) >= 3 and (m_low in prose_lower or m_low in cap_lower)
-                    col_entries.append({
-                        "method": method_name,
-                        "val": val,
-                        "raw": mm.group(1),
-                        "highlighted": is_bold or in_prose,
-                        "in_prose": in_prose,
-                    })
-                if len(col_entries) < 3:
-                    continue
+                col_entries = _collect_rival_column_entries(data_rows, col_idx, prose_lower, cap_lower)
                 highlighted = [e for e in col_entries if e["highlighted"]]
-                if not highlighted:
+                if len(col_entries) < 3 or not highlighted:
                     continue
                 best_all = max(col_entries, key=lambda e: e["val"]) if hib else min(col_entries, key=lambda e: e["val"])
                 best_hi = max(highlighted, key=lambda e: e["val"]) if hib else min(highlighted, key=lambda e: e["val"])
@@ -1166,73 +1269,133 @@ def lint_unexplained_superior_rows(
     return findings
 
 
+def _collect_rival_column_entries(
+    data_rows: Sequence[list[str]], col_idx: int, prose_lower: str, cap_lower: str
+) -> list[dict[str, Any]]:
+    """Extracts competing numeric entries in column `col_idx` across `data_rows`."""
+    col_entries: list[dict[str, Any]] = []
+    for raw_r in data_rows:
+        if col_idx >= len(raw_r):
+            continue
+        method_name = _clean_latex_cell(raw_r[0])
+        if not method_name or NON_COMPETING_ROW_RE.search(method_name):
+            continue
+        raw_cell = raw_r[col_idx]
+        mm = METRIC_CELL_RE.match(_clean_latex_cell(raw_cell))
+        if not mm:
+            continue
+        m_low = method_name.lower()
+        in_prose = len(m_low) >= 3 and (m_low in prose_lower or m_low in cap_lower)
+        col_entries.append({
+            "method": method_name,
+            "val": float(mm.group(1)),
+            "raw": mm.group(1),
+            "highlighted": (
+                r"\textbf" in raw_cell or r"\bf" in raw_cell or r"\textbf" in raw_r[0]
+            ) or in_prose,
+            "in_prose": in_prose,
+        })
+    return col_entries
+
+
+def _is_candidate_manuscript_tex(tex_path: pathlib.Path, root_dir: pathlib.Path) -> bool:
+    """Excludes rebuttal letters, latexdiff files, macro files, and standalone TikZ subfiles."""
+    if NON_MANUSCRIPT_STEM_RE.match(tex_path.stem):
+        return False
+    rel_parts = tex_path.relative_to(root_dir).parts[:-1]
+    return not any(p.lower() in AUX_SUBDIR_NAMES for p in rel_parts)
+
+
 def discover_manuscript_roots(
-    target_path: Path, supplement_override: Path | None = None
-) -> tuple[str, str | None, list[Path]]:
+    target_path: pathlib.Path, supplement_override: pathlib.Path | None = None
+) -> tuple[str, str | None, list[pathlib.Path]]:
     """Resolves primary manuscript TeX and optional companion supplement TeX."""
     supp_tex: str | None = None
-    doc_roots: list[Path] = []
+    doc_roots: list[pathlib.Path] = []
+    supp_resolved: pathlib.Path | None = None
     if supplement_override is not None:
-        sp = supplement_override.expanduser().resolve()
-        supp_tex = flatten_manuscript(sp)
+        supp_resolved = supplement_override.expanduser().resolve()
+        supp_tex = flatten_manuscript(supp_resolved)
 
     if target_path.is_file():
         full_tex = flatten_manuscript(target_path)
-        doc_roots.append(target_path)
-        if supp_tex is None:
+        doc_roots.append(target_path.resolve())
+        if supp_resolved is not None and supp_resolved not in doc_roots:
+            doc_roots.append(supp_resolved)
+        elif supp_tex is None:
             for sib in sorted(target_path.parent.glob("*.tex")):
-                if sib.resolve() == target_path.resolve():
+                if sib.resolve() == target_path.resolve() or NON_MANUSCRIPT_STEM_RE.match(sib.stem):
                     continue
                 if SUPP_ROOT_STEM_RE.match(sib.stem):
                     txt = sib.read_text(encoding="utf-8", errors="ignore")
                     if "\\documentclass" in txt:
                         supp_tex = (supp_tex + "\n" if supp_tex else "") + flatten_manuscript(sib)
-                        doc_roots.append(sib)
+                        doc_roots.append(sib.resolve())
         return full_tex, supp_tex, doc_roots
 
-    tex_files = sorted(target_path.rglob("*.tex"))
+    root_dir = target_path.resolve()
+    tex_files = [
+        t for t in sorted(root_dir.rglob("*.tex")) if _is_candidate_manuscript_tex(t, root_dir)
+    ]
     roots = [
         t for t in tex_files if "\\documentclass" in t.read_text(encoding="utf-8", errors="ignore")
     ]
     if not roots:
-        return "\n".join(t.read_text(encoding="utf-8", errors="ignore") for t in tex_files), supp_tex, []
+        combined = "\n".join(t.read_text(encoding="utf-8", errors="ignore") for t in tex_files)
+        extra_roots = [supp_resolved] if supp_resolved is not None else []
+        return combined, supp_tex, extra_roots
 
     supp_roots = [r for r in roots if SUPP_ROOT_STEM_RE.match(r.stem)]
     main_roots = [r for r in roots if not SUPP_ROOT_STEM_RE.match(r.stem)]
     if not main_roots:
-        main_roots = [roots[0]]
-        supp_roots = roots[1:]
+        main_roots, supp_roots = [roots[0]], roots[1:]
     else:
         main_roots.sort(key=lambda r: (0 if r.stem.lower() in {"main", "paper", "manuscript"} else 1, r.name))
 
-    full_tex = "\n".join(flatten_manuscript(mr, target_path) for mr in main_roots)
+    full_tex = "\n".join(flatten_manuscript(mr, root_dir) for mr in main_roots)
     if supp_tex is None and supp_roots:
-        supp_tex = "\n".join(flatten_manuscript(sr, target_path) for sr in supp_roots)
-    return full_tex, supp_tex, [*main_roots, *supp_roots]
+        supp_tex = "\n".join(flatten_manuscript(sr, root_dir) for sr in supp_roots)
+    final_roots = [*main_roots, *supp_roots]
+    if supp_resolved is not None and supp_resolved not in final_roots:
+        final_roots.append(supp_resolved)
+    return full_tex, supp_tex, final_roots
 
 
 def stage_blind_pdf_pack(
-    target_path: Path, out_dir: Path, doc_roots: list[Path]
+    target_path: pathlib.Path, out_dir: pathlib.Path, doc_roots: list[pathlib.Path]
 ) -> dict[str, Any]:
-    """Stages ONLY compiled manuscript PDFs + a First-Principles Blind Referee brief into an isolated folder."""
+    """Stages ONLY compiled manuscript PDFs + a First-Principles Blind Referee brief into a clean folder."""
     base_dir = target_path.parent if target_path.is_file() else target_path
     out_resolved = out_dir.expanduser().resolve()
-    out_resolved.mkdir(parents=True, exist_ok=True)
+    if out_resolved.exists():
+        existing = list(out_resolved.iterdir())
+        non_pack = [
+            e.name for e in existing
+            if e.is_dir() or (e.suffix.lower() != ".pdf" and e.name != "BLIND_REFEREE_PROMPT.md")
+        ]
+        if non_pack:
+            raise ValueError(
+                f"Refusing to stage blind PDF pack into non-empty directory containing {non_pack[:5]}."
+            )
+        for stale in existing:
+            if stale.is_file():
+                stale.unlink()
+    else:
+        out_resolved.mkdir(parents=True, exist_ok=True)
 
-    candidate_pdfs: list[Path] = []
+    candidate_pdfs: list[pathlib.Path] = []
     for root_tex in doc_roots:
         pdf_cand = root_tex.with_suffix(".pdf")
         if pdf_cand.is_file() and pdf_cand not in candidate_pdfs:
             candidate_pdfs.append(pdf_cand)
-    if not candidate_pdfs:
+    if not candidate_pdfs and not doc_roots:
         for top_pdf in sorted(base_dir.glob("*.pdf")):
-            if top_pdf.is_file():
+            if top_pdf.is_file() and not NON_MANUSCRIPT_STEM_RE.match(top_pdf.stem):
                 candidate_pdfs.append(top_pdf)
 
     copied_names: list[str] = []
     for pdf_p in candidate_pdfs:
-        dest = out_resolved / pdf_p.name
-        shutil.copy2(pdf_p, dest)
+        shutil.copy2(pdf_p, out_resolved / pdf_p.name)
         copied_names.append(pdf_p.name)
 
     prompt_md = (
@@ -1241,29 +1404,31 @@ def stage_blind_pdf_pack(
         "> with `cwd` locked to this directory (`read-only`) and **zero access** to `.tex`, `.py`, `.json`, or git history.\n\n"
         "## Mandatory 4 First-Principles Mathematical & Empirical Audits\n"
         "1. **Degenerate Strata & Analytical Random / 0-Param Floor Audit**:\n"
-        "   - Inspect feature quantiles (`q25`, `median`, `q75`) in every cohort/stratum. If any feature is clamped/constant (`IQR = 0`), compute the analytical tie-averaged Uniform Random expectation from positive base rates and check whether trained models beat it.\n"
-        "   - Compare the paper's proposed method against **every 0-parameter / heuristic row** across both Main and Supplement tables. If it fails to significantly beat Uniform Random or 0-Param priors on primary benchmarks, recommend **Reject** as a prescriptive method and demand a **Genre Pivot to Diagnostic / Benchmark-Invalidity Refutation**.\n"
+        "   - Inspect feature quantiles and tie rates across cohorts/strata. Where inputs are constant/clamped, verify analytical Uniform Random expectation and compare proposed methods against every 0-parameter heuristic across Main and Supplement tables.\n"
         "2. **Cross-Protocol Dimensionless Scale Symmetry & Construct Fidelity Audit**:\n"
-        "   - Check whether shared temperatures/thresholds (`T`, `tau`, `lambda`) are applied across objectives with unequal score ranges (`[0, 1]` vs `[0, inf)`). Compare Round-0/Round-1 (`t=0`) gaps against final Round-T gaps and verify held-out `p_Holm` / 95% CIs.\n"
-        "   - Verify that prose nouns in the Abstract/Introduction (e.g., 'completion', 'calibration') match the exact mathematical indicator in table headers (`I{r >= 1}` vs `E[min(r, 1)]`).\n"
+        "   - Check whether shared temperatures/thresholds (`T`, `tau`, `lambda`) act on objectives with unequal ranges; compare `t=0` initial gaps vs. endpoint gaps and verify prose nouns match exact mathematical operators in table headers.\n"
         "3. **Same-Column Unexplained Superior Rivals & Noise-Flip Fraction**:\n"
-        "   - Scan top-to-bottom of every Main and Supplement table column for any unbolded/undiscussed row (e.g., simple binary indicator) that outperforms the highlighted method. Count how many claimed sign flips have two-sided 95% CIs excluding `0`.\n"
+        "   - Scan every Main and Supplement table column for unbolded/undiscussed rows outperforming highlighted rows, and verify how many claimed sign flips have two-sided 95% CIs excluding `0`.\n"
         "4. **Main <-> Supplement Claim-to-Table Entailment**:\n"
-        "   - Verify every `(Companion Table S*)` / `(Supplementary Fig. S*)` callout sentence against the actual target S-table/figure rows, loss function, and statistical significance.\n"
+        "   - Verify every `(Companion Table S*)` / `(Supplementary Fig. S*)` callout sentence against the actual target S-table/figure rows, loss/estimator, and p-values.\n"
     )
     prompt_path = out_resolved / "BLIND_REFEREE_PROMPT.md"
     prompt_path.write_text(prompt_md, encoding="utf-8")
 
-    leaked = [
-        f.name
-        for f in out_resolved.iterdir()
-        if f.is_file() and f.suffix.lower() not in {".pdf"} and f.name != "BLIND_REFEREE_PROMPT.md"
-    ]
+    expected_set = {*copied_names, "BLIND_REFEREE_PROMPT.md"}
+    actual_entries = list(out_resolved.iterdir())
+    exact_match = (
+        len(copied_names) > 0
+        and all(e.is_file() for e in actual_entries)
+        and {e.name for e in actual_entries} == expected_set
+    )
     return {
+        "clean": exact_match,
         "isolated_dir": str(out_resolved),
         "staged_pdfs": copied_names,
         "prompt_file": str(prompt_path),
-        "zero_source_leakage_verified": len(leaked) == 0,
+        "zero_source_leakage_verified": exact_match,
+        **({} if copied_names else {"error": "NO_COMPILED_MANUSCRIPT_PDF_FOUND"}),
     }
 
 
@@ -1328,30 +1493,38 @@ def lint_surface_and_linkage(
     return issues[:30]
 
 
+def _audit_tex_log_issues(log_path: pathlib.Path) -> list[dict[str, str]]:
+    """Extracts missing-glyph and severe overfull-hbox issues from a TeX `.log` file."""
+    issues: list[dict[str, str]] = []
+    log_txt = log_path.read_text(encoding="utf-8", errors="ignore")
+    for m_miss in re.finditer(r"Missing character: There is no (.+?) in font ([^!\n]+)!", log_txt):
+        issues.append({
+            "code": "MISSING_GLYPH_IN_TEX_LOG",
+            "match": f"{m_miss.group(1)} in {m_miss.group(2)}",
+            "message": "TeX silently dropped an unrenderable character; check font or math package.",
+        })
+    for m_ov in re.finditer(r"Overfull \\hbox \(([0-9.]+)pt too wide\)", log_txt):
+        if float(m_ov.group(1)) > 15.0:
+            issues.append({
+                "code": "SEVERE_OVERFULL_HBOX",
+                "match": f"{m_ov.group(1)}pt",
+                "message": f"Line or float overflows margin by {m_ov.group(1)} pt (> 15 pt).",
+            })
+    return issues
+
+
 def audit_compiled_pdf_and_log(
-    pdf_path: Path | None, log_path: Path | None = None
+    pdf_path: pathlib.Path | None, log_path: pathlib.Path | None = None
 ) -> dict[str, Any]:
     """Audits compiled PDF page-tree integrity, Type-3/unembedded fonts, and TeX .log missing glyphs."""
+    if pdf_path is not None and not pdf_path.is_file():
+        raise FileNotFoundError(f"Compiled PDF not found: {pdf_path}")
+    if log_path is not None and not log_path.is_file():
+        raise FileNotFoundError(f"TeX .log file not found: {log_path}")
     issues: list[dict[str, str]] = []
-    resolved_log = log_path
-    if resolved_log is None and pdf_path is not None and pdf_path.with_suffix(".log").is_file():
-        resolved_log = pdf_path.with_suffix(".log")
-
+    resolved_log = log_path or (pdf_path.with_suffix(".log") if (pdf_path and pdf_path.with_suffix(".log").is_file()) else None)
     if resolved_log is not None and resolved_log.is_file():
-        log_txt = resolved_log.read_text(encoding="utf-8", errors="ignore")
-        for m_miss in re.finditer(r"Missing character: There is no (.+?) in font ([^!\n]+)!", log_txt):
-            issues.append({
-                "code": "MISSING_GLYPH_IN_TEX_LOG",
-                "match": f"{m_miss.group(1)} in {m_miss.group(2)}",
-                "message": "TeX silently dropped an unrenderable character; check font or math package.",
-            })
-        for m_ov in re.finditer(r"Overfull \\hbox \(([0-9.]+)pt too wide\)", log_txt):
-            if float(m_ov.group(1)) > 15.0:
-                issues.append({
-                    "code": "SEVERE_OVERFULL_HBOX",
-                    "match": f"{m_ov.group(1)}pt",
-                    "message": f"Line or float overflows margin by {m_ov.group(1)} pt (> 15 pt).",
-                })
+        issues.extend(_audit_tex_log_issues(resolved_log))
 
     if pdf_path is not None and pdf_path.is_file():
         raw = pdf_path.read_bytes()
@@ -1361,24 +1534,16 @@ def audit_compiled_pdf_and_log(
                 "match": "/Subtype /Type3",
                 "message": "Compiled PDF embeds bitmap Type-3 fonts (rejected by NeurIPS/ICML/IEEE); use Type-42/Type-1.",
             })
-        for fd in re.finditer(rb"<<[^>]*?/Type\s*/FontDescriptor[^>]*?>>", raw, flags=re.DOTALL):
+        fd_re = re.compile(rb"<<(?:[^<>]|<[0-9A-Fa-f\s]*>)*?/Type\s*/FontDescriptor(?:[^<>]|<[0-9A-Fa-f\s]*>)*?>>", flags=re.DOTALL)
+        for fd in fd_re.finditer(raw):
             blk = fd.group(0)
             fn_m = re.search(rb"/FontName\s*/([A-Za-z0-9_.+-]+)", blk)
             fname = fn_m.group(1).decode("latin-1", errors="ignore") if fn_m else "Unknown"
-            base_clean = fname.split("+")[-1]
-            if base_clean not in BASE14_PDF_FONTS and not re.search(rb"/FontFile[23]?\b", blk):
-                issues.append({
-                    "code": "UNEMBEDDED_PDF_FONT",
-                    "match": fname,
-                    "message": f"Font '{fname}' lacks an embedded /FontFile stream in the PDF.",
-                })
+            if fname.split("+")[-1] not in BASE14_PDF_FONTS and not re.search(rb"/FontFile[23]?\b", blk):
+                issues.append({"code": "UNEMBEDDED_PDF_FONT", "match": fname, "message": f"Font '{fname}' lacks an embedded /FontFile stream."})
         leaf_pages = len(re.findall(rb"/Type\s*/Page\b(?!s)", raw))
-        counts = [
-            int(cm.group(1))
-            for pm in re.finditer(rb"<<[^>]*?/Type\s*/Pages\b[^>]*?>>", raw, flags=re.DOTALL)
-            for cm in [re.search(rb"/Count\s+(\d+)", pm.group(0))]
-            if cm
-        ]
+        pages_re = re.compile(rb"<<(?:[^<>]|<[0-9A-Fa-f\s]*>)*?/Type\s*/Pages\b(?:[^<>]|<[0-9A-Fa-f\s]*>)*?>>", flags=re.DOTALL)
+        counts = [int(cm.group(1)) for pm in pages_re.finditer(raw) for cm in [re.search(rb"/Count\s+(\d+)", pm.group(0))] if cm]
         if counts and leaf_pages > 0 and max(counts) != leaf_pages:
             issues.append({
                 "code": "PDF_PAGE_COUNT_CORRUPTION",
@@ -1388,48 +1553,89 @@ def audit_compiled_pdf_and_log(
     return {"clean": len(issues) == 0, "issues": issues}
 
 
-def _strip_revision_markup(tex: str) -> str:
-    """Strips common LaTeX revision macros (`\\added`, `\\revised`, `\\deleted`, `\\textcolor`) to plain text."""
-    out = strip_comments(tex)
-    out = re.sub(r"\\deleted\{[^{}]*\}", " ", out)
-    out = re.sub(r"\\textcolor\{[^{}]*\}\{([^{}]*)\}", r"\1", out)
-    out = re.sub(r"\\(?:added|revised|revtext|textbf|textit|emph)\{([^{}]*)\}", r"\1", out)
-    out = re.sub(r"\s+", " ", out).strip()
+def _apply_balanced_macro_op(tex: str, cmd_regex: str, mode: str) -> str:
+    """Deletes (`mode='drop'`) or unwraps (`mode='keep'`, `'keep2'`) balanced-brace LaTeX macros."""
+    pat = re.compile(cmd_regex)
+    out = tex
+    while True:
+        m = pat.search(out)
+        if not m:
+            break
+        i = m.end()
+        n = len(out)
+        args: list[str] = []
+        n_args = 2 if mode == "keep2" else 1
+        ok = True
+        for _ in range(n_args):
+            while i < n and out[i].isspace():
+                i += 1
+            if i >= n or out[i] != "{":
+                ok = False
+                break
+            depth = 1
+            i += 1
+            start_arg = i
+            while i < n and depth > 0:
+                if out[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if out[i] == "{":
+                    depth += 1
+                elif out[i] == "}":
+                    depth -= 1
+                i += 1
+            args.append(out[start_arg : max(start_arg, i - 1)])
+        if not ok:
+            break
+        repl = " " if mode == "drop" else args[-1]
+        out = out[: m.start()] + repl + out[i:]
     return out
 
 
+def _strip_revision_markup(tex: str) -> str:
+    """Strips nested LaTeX revision macros (`\\added`, `\\revised`, `\\deleted`, `\\textcolor`) cleanly."""
+    out = strip_comments(tex)
+    out = _apply_balanced_macro_op(out, r"\\deleted\s*(?=\{)", "drop")
+    out = _apply_balanced_macro_op(out, r"\\textcolor\s*(?=\{)", "keep2")
+    out = _apply_balanced_macro_op(
+        out, r"\\(?:added|revised|revtext|textbf|textit|emph)\s*(?=\{)", "keep"
+    )
+    return re.sub(r"\s+", " ", out).strip()
+
+
 def audit_revision_package(
-    main_tex: str, response_tex: str, marked_tex: str | None = None
+    main_tex: str, response_tex: str | None = None, marked_tex: str | None = None
 ) -> dict[str, Any]:
     """Verifies 3-way consistency across latest manuscript, response letter quotes, and marked diff."""
     issues: list[dict[str, str]] = []
     norm_main = _strip_revision_markup(main_tex).lower()
-    clean_resp = strip_comments(response_tex)
 
-    for macro in (r"\\RevisedExcerpt\s*\{", r"\\revquote\s*\{", r"\\quotedrevision\s*\{"):
-        pos = 0
-        while True:
-            m = re.search(macro, clean_resp[pos:])
-            if not m:
-                break
-            excerpt = extract_balanced_braces(clean_resp[pos + m.start() :], macro)
-            pos += m.end() + len(excerpt)
-            norm_exc = _strip_revision_markup(excerpt).lower()
-            if len(norm_exc.split()) >= 4 and norm_exc not in norm_main:
-                issues.append({
-                    "code": "QUOTE_NOT_IN_MANUSCRIPT",
-                    "excerpt": norm_exc[:140],
-                    "message": "Quoted revision excerpt in response letter does not match the current manuscript verbatim.",
-                })
+    if response_tex:
+        clean_resp = strip_comments(response_tex)
+        for macro in (r"\\RevisedExcerpt\s*\{", r"\\revquote\s*\{", r"\\quotedrevision\s*\{"):
+            pos = 0
+            while True:
+                m = re.search(macro, clean_resp[pos:])
+                if not m:
+                    break
+                excerpt = extract_balanced_braces(clean_resp[pos + m.start() :], macro)
+                pos += m.end() + len(excerpt)
+                norm_exc = _strip_revision_markup(excerpt).lower()
+                if len(norm_exc.split()) >= 4 and norm_exc not in norm_main:
+                    issues.append({
+                        "code": "QUOTE_NOT_IN_MANUSCRIPT",
+                        "excerpt": norm_exc[:140],
+                        "message": "Quoted revision excerpt in response letter does not match the current manuscript verbatim.",
+                    })
 
-    n_comm = len(re.findall(r"\\ReviewerComment\b", clean_resp))
-    n_resp = len(re.findall(r"\\AuthorResponse\b", clean_resp))
-    if (n_comm or n_resp) and n_comm != n_resp:
-        issues.append({
-            "code": "COMMENT_RESPONSE_COUNT_MISMATCH",
-            "excerpt": f"ReviewerComment={n_comm}, AuthorResponse={n_resp}",
-            "message": "Number of \\ReviewerComment blocks does not equal \\AuthorResponse blocks.",
-        })
+        n_comm = len(re.findall(r"\\ReviewerComment\b", clean_resp))
+        n_resp = len(re.findall(r"\\AuthorResponse\b", clean_resp))
+        if (n_comm or n_resp) and n_comm != n_resp:
+            issues.append({
+                "code": "COMMENT_RESPONSE_COUNT_MISMATCH",
+                "excerpt": f"ReviewerComment={n_comm}, AuthorResponse={n_resp}",
+                "message": "Number of \\ReviewerComment blocks does not equal \\AuthorResponse blocks.",
+            })
 
     if marked_tex is not None:
         norm_marked = _strip_revision_markup(marked_tex).lower()
@@ -1442,21 +1648,30 @@ def audit_revision_package(
     return {"clean": len(issues) == 0, "issues": issues}
 
 
-def lint_tex_source(
-    tex_text: str,
-    check_abstract: bool = True,
-    check_consistency: bool = True,
-    check_deslop: bool = True,
-    check_priority: bool = True,
-    check_rivals: bool = True,
-    check_surface: bool = True,
-    bib_years: Mapping[str, int] | None = None,
-    baseline_tex: str | None = None,
-    supplement_tex: str | None = None,
-) -> dict[str, Any]:
-    clean_tex = strip_comments(tex_text)
+@dataclasses.dataclass(frozen=True)
+class LintOptions:
+    """Configuration toggles and companion inputs for `lint_tex_source`."""
 
-    sections_index = [(sm.start(), re.sub(r"\s+", " ", sm.group(1)).strip()) for sm in SECTION_HEADING_RE.finditer(clean_tex)]
+    check_abstract: bool = True
+    check_consistency: bool = True
+    check_deslop: bool = True
+    check_priority: bool = True
+    check_rivals: bool = True
+    check_surface: bool = True
+    bib_years: Mapping[str, int] | None = None
+    baseline_tex: str | None = None
+    supplement_tex: str | None = None
+    macros_tex: str = ""
+
+
+def _parse_declared_floats(
+    clean_tex: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], set[str], list[tuple[int, str]]]:
+    """Extracts figure/table records, declared labels, and section positions from `clean_tex`."""
+    sections_index = [
+        (sm.start(), re.sub(r"\s+", " ", sm.group(1)).strip())
+        for sm in SECTION_HEADING_RE.finditer(clean_tex)
+    ]
 
     def _nearest_section(pos: int) -> str:
         sec = "(preamble/root)"
@@ -1470,7 +1685,6 @@ def lint_tex_source(
     declared_figures: list[dict[str, Any]] = []
     declared_tables: list[dict[str, Any]] = []
     declared_set: set[str] = set()
-
     for m in FLOAT_ENV_RE.finditer(clean_tex):
         env_type = m.group(1).rstrip("*")
         body = m.group(2)
@@ -1478,26 +1692,30 @@ def lint_tex_source(
         labels = [lb.strip() for lb in LABEL_RE.findall(body) if lb.strip()]
         if not labels:
             continue
-        primary_label = labels[0]
         rec = {
             "kind": env_type,
-            "label": primary_label,
+            "label": labels[0],
             "all_labels": labels,
             "section": _nearest_section(m.start()),
             "raw_body": body,
             "caption_full": caption,
             "caption_preview": caption[:200],
         }
-        for lb in labels:
-            declared_set.add(lb)
+        declared_set.update(labels)
         if env_type == "figure":
             declared_figures.append(rec)
         else:
             declared_tables.append(rec)
+    return declared_figures, declared_tables, declared_set, sections_index
 
-    # Remove float blocks before scanning prose callouts so self-references inside captions don't mask uncited floats
-    prose_only = FLOAT_ENV_RE.sub(" ", clean_tex)
 
+def _audit_callout_order_and_orphans(
+    prose_only: str,
+    declared_figures: list[dict[str, Any]],
+    declared_tables: list[dict[str, Any]],
+    declared_set: set[str],
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[str], dict[str, int]]:
+    """Checks orphan visuals, sequential callout order, and undefined visual `\\ref`s."""
     first_seen_order: list[str] = []
     seen_refs: set[str] = set()
     ref_counts: dict[str, int] = {}
@@ -1510,187 +1728,142 @@ def lint_tex_source(
                     seen_refs.add(k)
                     first_seen_order.append(k)
 
-    # 1. Orphan visuals (never cited in prose)
-    orphan_visuals: list[dict[str, str]] = []
-    for item in declared_figures + declared_tables:
-        if not any(lb in seen_refs for lb in item["all_labels"]):
-            orphan_visuals.append({"kind": item["kind"], "label": item["label"], "caption_preview": item["caption_preview"]})
-
-    # 2. Sequential ordering check (separately for figures and tables)
+    orphan_visuals = [
+        {"kind": it["kind"], "label": it["label"], "caption_preview": it["caption_preview"]}
+        for it in (declared_figures + declared_tables)
+        if not any(lb in seen_refs for lb in it["all_labels"])
+    ]
     out_of_order: list[dict[str, Any]] = []
     for kind_name, decl_list in (("figure", declared_figures), ("table", declared_tables)):
-        cited_decl_indices: list[tuple[int, str, int]] = []
+        cited_decl: list[tuple[int, str, int]] = []
         for decl_idx, item in enumerate(decl_list, start=1):
             positions = [first_seen_order.index(lb) for lb in item["all_labels"] if lb in seen_refs]
             if positions:
-                cited_decl_indices.append((min(positions), item["label"], decl_idx))
-        cited_decl_indices.sort(key=lambda t: t[0])
-        max_decl_seen = 0
-        max_label_seen = ""
-        for _, label, decl_idx in cited_decl_indices:
-            if decl_idx < max_decl_seen:
-                out_of_order.append(
-                    {
-                        "kind": kind_name,
-                        "label": label,
-                        "declared_number": decl_idx,
-                        "cited_after_label": max_label_seen,
-                        "cited_after_number": max_decl_seen,
-                    }
-                )
+                cited_decl.append((min(positions), item["label"], decl_idx))
+        cited_decl.sort(key=lambda t: t[0])
+        max_decl, max_lbl = 0, ""
+        for _, label, decl_idx in cited_decl:
+            if decl_idx < max_decl:
+                out_of_order.append({
+                    "kind": kind_name,
+                    "label": label,
+                    "declared_number": decl_idx,
+                    "cited_after_label": max_lbl,
+                    "cited_after_number": max_decl,
+                })
             else:
-                max_decl_seen = decl_idx
-                max_label_seen = label
+                max_decl, max_lbl = decl_idx, label
 
-    # 3. Undefined fig:/tab: refs
-    undefined_visual_refs = sorted(
-        k
-        for k in seen_refs
-        if k not in declared_set and (k.lower().startswith("fig:") or k.lower().startswith("tab:"))
+    undefined_refs = sorted(
+        k for k in seen_refs if k not in declared_set and (k.lower().startswith("fig:") or k.lower().startswith("tab:"))
     )
+    return orphan_visuals, out_of_order, undefined_refs, ref_counts
 
-    # 4. Pointer-Topic metadiscourse sentences in prose
-    pointer_sentences: list[str] = []
-    normalized_prose = re.sub(r"\s+", " ", prose_only)
-    for pm in POINTER_TOPIC_RE.finditer(normalized_prose):
-        start = pm.start()
-        end = normalized_prose.find(".", pm.end())
-        snippet = normalized_prose[start : (end + 1 if end != -1 else start + 180)].strip()
-        pointer_sentences.append(snippet[:220])
 
-    # 5. Weak descriptive figure captions
-    weak_captions: list[dict[str, str]] = []
-    for fig in declared_figures:
-        cap = fig["caption_preview"]
-        if cap and WEAK_CAPTION_START_RE.search(cap):
-            weak_captions.append({"label": fig["label"], "caption_preview": cap})
-
-    # 6. Abstract Narrative Spectrum (AAA / ABT / DHY)
-    abstract_info = lint_abstract_narrative(clean_tex) if check_abstract else {"present": False, "sentence_count": 0, "warnings": []}
-    abstract_warnings = abstract_info["warnings"]
-
-    # 7. Structured Visual Inventory Scaffold (for 5-Gate Assertion-Evidence Auditing)
-    visual_inventory: list[dict[str, Any]] = []
+def _build_visual_inventory(
+    declared_figures: list[dict[str, Any]],
+    declared_tables: list[dict[str, Any]],
+    prose_only: str,
+    ref_counts: Mapping[str, int],
+) -> list[dict[str, Any]]:
+    """Builds the structured 5-Gate Visual Inventory across declared figures and tables."""
+    inventory: list[dict[str, Any]] = []
     for kind_name, decl_list in (("figure", declared_figures), ("table", declared_tables)):
         for idx, item in enumerate(decl_list, start=1):
             total_cites = sum(ref_counts.get(lb, 0) for lb in item["all_labels"])
             sub_decl = extract_subpanels_from_caption(item["caption_full"]) if kind_name == "figure" else []
             sub_cited = extract_cited_subpanels(prose_only, item["all_labels"]) if sub_decl else []
-            uncited_sub = [sp for sp in sub_decl if sp not in sub_cited] if sub_decl else []
-            visual_inventory.append(
-                {
-                    "id": f"{'Figure' if kind_name == 'figure' else 'Table'} {idx}",
-                    "kind": kind_name,
-                    "number": idx,
-                    "label": item["label"],
-                    "section": item["section"],
-                    "callout_count": total_cites,
-                    "first_callout_sentence": extract_first_callout_sentence(prose_only, item["all_labels"]),
-                    "caption_first_sentence": extract_first_sentence(item["caption_full"]),
-                    "subpanels_declared": sub_decl,
-                    "subpanels_explicitly_cited": sub_cited,
-                    "uncited_subpanels_hint": uncited_sub,
-                }
-            )
+            inventory.append({
+                "id": f"{'Figure' if kind_name == 'figure' else 'Table'} {idx}",
+                "kind": kind_name,
+                "number": idx,
+                "label": item["label"],
+                "section": item["section"],
+                "callout_count": total_cites,
+                "first_callout_sentence": extract_first_callout_sentence(prose_only, item["all_labels"]),
+                "caption_first_sentence": extract_first_sentence(item["caption_full"]),
+                "subpanels_declared": sub_decl,
+                "subpanels_explicitly_cited": sub_cited,
+                "uncited_subpanels_hint": [sp for sp in sub_decl if sp not in sub_cited] if sub_decl else [],
+            })
+    return inventory
 
-    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. De-Slop + 10. Priority, Overlap, Supplement & Rivals
-    s_figs, s_tabs, supp_table_recs = (
-        parse_supplement_floats(supplement_tex) if supplement_tex is not None else ({}, {}, [])
-    )
-    combined_tables = [*declared_tables, *supp_table_recs]
-    clean_supp_tex = strip_comments(supplement_tex) if supplement_tex is not None else ""
-    supp_prose_only = FLOAT_ENV_RE.sub(" ", clean_supp_tex) if clean_supp_tex else ""
 
-    has_body = bool(sections_index or declared_figures or declared_tables)
-    cross_table_conflicts = lint_cross_table_consistency(combined_tables) if check_consistency else []
-    abstract_unmatched_numbers = (
-        lint_abstract_body_numbers(clean_tex, has_body, extra_body_tex=clean_supp_tex)
-        if check_consistency
-        else []
+def _assemble_lint_report(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Computes `counts` and `clean` directly from the assembled lint payload."""
+    blocking_keys = (
+        "orphan_visuals", "out_of_order_callouts", "undefined_visual_refs", "pointer_topic_sentences",
+        "weak_descriptive_figure_captions", "cross_table_conflicts", "abstract_unmatched_numbers",
+        "ai_slop_tells", "priority_claim_issues", "companion_supplement_issues",
+        "unexplained_superior_rows", "surface_and_linkage_issues", "dropped_baseline_citations",
     )
-    ai_slop_tells = lint_ai_slop_tells(prose_only) if check_deslop else []
-    priority_claim_issues = lint_priority_claims(prose_only, bib_years) if check_priority else []
-    section_citation_overlaps = lint_section_citation_overlap(clean_tex)
-    companion_supplement_issues = (
-        lint_companion_supplement_callouts(prose_only, s_figs, s_tabs)
-        if supplement_tex is not None
-        else []
-    )
-    unexplained_superior_rows = (
-        lint_unexplained_superior_rows(combined_tables, f"{prose_only}\n{supp_prose_only}")
-        if check_rivals
-        else []
-    )
-    cited_keys_now = extract_tex_cited_keys(clean_tex)
-    surface_and_linkage_issues = (
-        lint_surface_and_linkage(clean_tex, prose_only, has_cite_macros=bool(cited_keys_now))
-        if check_surface
-        else []
-    )
-    dropped_baseline_citations = (
-        sorted(extract_tex_cited_keys(strip_comments(baseline_tex)) - cited_keys_now)
-        if baseline_tex is not None
-        else []
-    )
-
-    return {
-        "counts": {
-            "declared_figures": len(declared_figures),
-            "declared_tables": len(declared_tables),
-            "declared_supplement_figures": len(s_figs),
-            "declared_supplement_tables": len(s_tabs),
-            "orphan_visuals": len(orphan_visuals),
-            "out_of_order_callouts": len(out_of_order),
-            "undefined_visual_refs": len(undefined_visual_refs),
-            "pointer_topic_sentences": len(pointer_sentences),
-            "weak_descriptive_figure_captions": len(weak_captions),
-            "abstract_narrative_warnings": len(abstract_warnings),
-            "cross_table_conflicts": len(cross_table_conflicts),
-            "abstract_unmatched_numbers": len(abstract_unmatched_numbers),
-            "ai_slop_tells": len(ai_slop_tells),
-            "priority_claim_issues": len(priority_claim_issues),
-            "section_citation_overlaps": len(section_citation_overlaps),
-            "companion_supplement_issues": len(companion_supplement_issues),
-            "unexplained_superior_rows": len(unexplained_superior_rows),
-            "surface_and_linkage_issues": len(surface_and_linkage_issues),
-            "dropped_baseline_citations": len(dropped_baseline_citations),
-        },
-        "clean": not (
-            orphan_visuals
-            or out_of_order
-            or undefined_visual_refs
-            or pointer_sentences
-            or weak_captions
-            or abstract_warnings
-            or cross_table_conflicts
-            or abstract_unmatched_numbers
-            or ai_slop_tells
-            or priority_claim_issues
-            or companion_supplement_issues
-            or unexplained_superior_rows
-            or surface_and_linkage_issues
-            or dropped_baseline_citations
-        ),
-        "visual_inventory": visual_inventory,
-        "cross_table_conflicts": cross_table_conflicts,
-        "abstract_unmatched_numbers": abstract_unmatched_numbers,
-        "ai_slop_tells": ai_slop_tells,
-        "priority_claim_issues": priority_claim_issues,
-        "section_citation_overlaps": section_citation_overlaps,
-        "companion_supplement_issues": companion_supplement_issues,
-        "unexplained_superior_rows": unexplained_superior_rows,
-        "surface_and_linkage_issues": surface_and_linkage_issues,
-        "dropped_baseline_citations": dropped_baseline_citations,
-        "orphan_visuals": orphan_visuals,
-        "out_of_order_callouts": out_of_order,
-        "undefined_visual_refs": undefined_visual_refs,
-        "pointer_topic_sentences": pointer_sentences[:25],
-        "weak_descriptive_figure_captions": weak_captions,
-        "abstract_narrative": abstract_info,
+    abs_warnings = payload["abstract_narrative"]["warnings"]
+    counts = {
+        "declared_figures": payload["_n_figs"],
+        "declared_tables": payload["_n_tabs"],
+        "declared_supplement_figures": payload["_n_sfigs"],
+        "declared_supplement_tables": payload["_n_stabs"],
+        "abstract_narrative_warnings": len(abs_warnings),
+        "section_citation_overlaps": len(payload["section_citation_overlaps"]),
+        **{k: len(payload[k]) for k in blocking_keys},
     }
+    clean = not abs_warnings and not any(payload[k] for k in blocking_keys)
+    out = {k: v for k, v in payload.items() if not k.startswith("_")}
+    out["pointer_topic_sentences"] = out["pointer_topic_sentences"][:25]
+    return {"counts": counts, "clean": clean, **out}
 
 
-def main() -> None:
+def lint_tex_source(
+    tex_text: str,
+    options: LintOptions | None = None,
+    **legacy_kwargs: Any,
+) -> dict[str, Any]:
+    """Runs full Prose <-> Visual, Abstract ABT, Cross-Table, Supplement, and Surface audits."""
+    opts = dataclasses.replace(options or LintOptions(), **legacy_kwargs) if legacy_kwargs else (options or LintOptions())
+    clean_tex = expand_metric_macros(strip_comments(tex_text), opts.macros_tex)
+    supp_exp = expand_metric_macros(strip_comments(opts.supplement_tex), f"{opts.macros_tex}\n{tex_text}") if opts.supplement_tex is not None else None
+    declared_figures, declared_tables, declared_set, sections_index = _parse_declared_floats(clean_tex)
+    prose_only = FLOAT_ENV_RE.sub(" ", clean_tex)
+    orphan_visuals, out_of_order, undefined_visual_refs, ref_counts = _audit_callout_order_and_orphans(
+        prose_only, declared_figures, declared_tables, declared_set
+    )
+    norm_prose = re.sub(r"\s+", " ", prose_only)
+    pointer_sentences = [
+        norm_prose[pm.start() : (norm_prose.find(".", pm.end()) + 1 if norm_prose.find(".", pm.end()) != -1 else pm.start() + 180)].strip()[:220]
+        for pm in POINTER_TOPIC_RE.finditer(norm_prose)
+    ]
+    weak_captions = [
+        {"label": fig["label"], "caption_preview": fig["caption_preview"]}
+        for fig in declared_figures
+        if fig["caption_preview"] and WEAK_CAPTION_START_RE.search(fig["caption_preview"])
+    ]
+    abstract_info = lint_abstract_narrative(clean_tex) if opts.check_abstract else {"present": False, "sentence_count": 0, "warnings": []}
+    s_figs, s_tabs, supp_table_recs = parse_supplement_floats(supp_exp) if supp_exp is not None else ({}, {}, [])
+    combined_tables = [*declared_tables, *supp_table_recs]
+    supp_prose = FLOAT_ENV_RE.sub(" ", supp_exp) if supp_exp else ""
+    has_body = bool(sections_index or declared_figures or declared_tables)
+    cited_now = extract_tex_cited_keys(clean_tex)
+    return _assemble_lint_report({
+        "_n_figs": len(declared_figures), "_n_tabs": len(declared_tables),
+        "_n_sfigs": len(s_figs), "_n_stabs": len(s_tabs),
+        "visual_inventory": _build_visual_inventory(declared_figures, declared_tables, prose_only, ref_counts),
+        "cross_table_conflicts": lint_cross_table_consistency(combined_tables) if opts.check_consistency else [],
+        "abstract_unmatched_numbers": lint_abstract_body_numbers(clean_tex, has_body, extra_body_tex=supp_exp or "") if opts.check_consistency else [],
+        "ai_slop_tells": lint_ai_slop_tells(prose_only) if opts.check_deslop else [],
+        "priority_claim_issues": lint_priority_claims(prose_only, opts.bib_years) if opts.check_priority else [],
+        "section_citation_overlaps": lint_section_citation_overlap(clean_tex),
+        "companion_supplement_issues": lint_companion_supplement_callouts(prose_only, s_figs, s_tabs) if supp_exp is not None else [],
+        "unexplained_superior_rows": lint_unexplained_superior_rows(combined_tables, f"{prose_only}\n{supp_prose}") if opts.check_rivals else [],
+        "surface_and_linkage_issues": lint_surface_and_linkage(clean_tex, prose_only, has_cite_macros=bool(cited_now)) if opts.check_surface else [],
+        "dropped_baseline_citations": sorted(extract_tex_cited_keys(strip_comments(opts.baseline_tex)) - cited_now) if opts.baseline_tex is not None else [],
+        "orphan_visuals": orphan_visuals, "out_of_order_callouts": out_of_order,
+        "undefined_visual_refs": undefined_visual_refs, "pointer_topic_sentences": pointer_sentences,
+        "weak_descriptive_figure_captions": weak_captions, "abstract_narrative": abstract_info,
+    })
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    """Constructs the CLI argument parser for `lint_manuscript_visuals`."""
     parser = argparse.ArgumentParser(
         description="Audit LaTeX prose <-> figure/table callouts, ordering, captions, Abstract ABT/AAA/DHY narrative, De-Slop tells, and Cross-Table/Abstract numeric consistency."
     )
@@ -1702,6 +1875,7 @@ def main() -> None:
     parser.add_argument("--no-rival-lint", action="store_true", help="Skip unexplained superior table-row checks")
     parser.add_argument("--no-surface-lint", action="store_true", help="Skip cross-type ref, literal bracket, and workflow leak checks")
     parser.add_argument("--supplement-tex", help="Optional companion supplementary.tex file to cross-verify S-table/figure callouts")
+    parser.add_argument("--macros-tex", help="Optional metrics_macros.tex file to expand \\Metric{<id>} values")
     parser.add_argument("--pdf", help="Optional compiled manuscript .pdf to audit Type-3/unembedded fonts and page integrity")
     parser.add_argument("--tex-log", help="Optional pdflatex/xelatex .log file to detect dropped glyphs and severe overfull boxes")
     parser.add_argument("--response-tex", help="Optional rebuttal response.tex to verify quoted manuscript excerpts verbatim")
@@ -1710,67 +1884,113 @@ def main() -> None:
     parser.add_argument("--bib", help="Optional .bib path for resolving citation years in priority checks")
     parser.add_argument("--baseline-tex", help="Optional prior .tex file/dir to guard against silently dropped citations")
     parser.add_argument("--output", "-o", help="Optional JSON report output path")
-    args = parser.parse_args()
+    parser.add_argument("--strict", action="store_true", help="Exit with code 1 if `report['clean']` is False")
+    return parser
 
-    p = Path(args.target).expanduser().resolve()
-    base_dir = p.parent if p.is_file() else p
-    supp_override = Path(args.supplement_tex) if args.supplement_tex else None
-    full_tex, supp_tex, doc_roots = discover_manuscript_roots(p, supp_override)
 
-    bib_years: dict[str, int] = {}
-    bib_files = [Path(args.bib).expanduser()] if args.bib else sorted(base_dir.glob("*.bib"))
-    for bf in bib_files:
-        if bf.is_file():
-            bib_years.update(parse_bib_years(bf.read_text(encoding="utf-8", errors="ignore")))
+def _require_existing_path(raw_path: str | None, label: str) -> pathlib.Path | None:
+    """Resolves an optional CLI path and raises `FileNotFoundError` when missing."""
+    if not raw_path:
+        return None
+    resolved = pathlib.Path(raw_path).expanduser().resolve()
+    if not resolved.exists():
+        raise FileNotFoundError(f"{label} does not exist: {resolved}")
+    return resolved
 
-    baseline_str: str | None = None
-    if args.baseline_tex:
-        bp = Path(args.baseline_tex).expanduser().resolve()
-        baseline_str = flatten_manuscript(bp) if bp.is_file() else "\n".join(
-            t.read_text(encoding="utf-8", errors="ignore") for t in sorted(bp.rglob("*.tex"))
-        )
 
-    report = lint_tex_source(
-        full_tex,
-        check_abstract=not args.no_abstract_lint,
-        check_consistency=not args.no_consistency_lint,
-        check_deslop=not args.no_deslop_lint,
-        check_priority=not args.no_priority_lint,
-        check_rivals=not args.no_rival_lint,
-        check_surface=not args.no_surface_lint,
-        bib_years=bib_years,
-        baseline_tex=baseline_str,
-        supplement_tex=supp_tex,
-    )
-    if args.pdf or args.tex_log:
-        pdf_rep = audit_compiled_pdf_and_log(
-            Path(args.pdf).expanduser() if args.pdf else None,
-            Path(args.tex_log).expanduser() if args.tex_log else None,
-        )
+def _run_optional_artifact_audits(
+    args: argparse.Namespace,
+    target_path: pathlib.Path,
+    full_tex: str,
+    doc_roots: Sequence[pathlib.Path],
+    report: dict[str, Any],
+) -> None:
+    """Runs optional PDF/.log, rebuttal/marked-diff, and blind-PDF pack audits."""
+    pdf_p = _require_existing_path(args.pdf, "--pdf")
+    log_p = _require_existing_path(args.tex_log, "--tex-log")
+    resp_p = _require_existing_path(args.response_tex, "--response-tex")
+    marked_p = _require_existing_path(args.marked_tex, "--marked-tex")
+    if pdf_p is not None or log_p is not None:
+        pdf_rep = audit_compiled_pdf_and_log(pdf_p, log_p)
         report["pdf_and_log_audit"] = pdf_rep
         if not pdf_rep["clean"]:
             report["clean"] = False
-    if args.response_tex:
-        resp_str = flatten_manuscript(Path(args.response_tex).expanduser().resolve())
-        marked_str = (
-            flatten_manuscript(Path(args.marked_tex).expanduser().resolve())
-            if args.marked_tex
-            else None
-        )
+    if resp_p is not None or marked_p is not None:
+        resp_str = flatten_manuscript(resp_p) if resp_p is not None else None
+        marked_str = flatten_manuscript(marked_p) if marked_p is not None else None
         rev_rep = audit_revision_package(full_tex, resp_str, marked_str)
         report["revision_package_audit"] = rev_rep
         if not rev_rep["clean"]:
             report["clean"] = False
     if args.stage_blind_pdf_pack:
-        report["blind_pdf_pack"] = stage_blind_pdf_pack(
-            p, Path(args.stage_blind_pdf_pack), doc_roots
+        pack_rep = stage_blind_pdf_pack(target_path, pathlib.Path(args.stage_blind_pdf_pack), doc_roots)
+        report["blind_pdf_pack"] = pack_rep
+        if not pack_rep["clean"]:
+            report["clean"] = False
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = _build_cli_parser().parse_args(argv)
+    try:
+        p = _require_existing_path(args.target, "Manuscript target")
+        if p is None:
+            raise FileNotFoundError("Manuscript target is required.")
+        supp_override = _require_existing_path(args.supplement_tex, "--supplement-tex")
+        macros_p = _require_existing_path(args.macros_tex, "--macros-tex")
+        bib_p = _require_existing_path(args.bib, "--bib")
+        base_tex_p = _require_existing_path(args.baseline_tex, "--baseline-tex")
+
+        base_dir = p.parent if p.is_file() else p
+        full_tex, supp_tex, doc_roots = discover_manuscript_roots(p, supp_override)
+        if not full_tex.strip():
+            raise FileNotFoundError(f"No readable manuscript .tex content found in: {p}")
+
+        macros_str = macros_p.read_text(encoding="utf-8", errors="ignore") if macros_p else (
+            (base_dir / "metrics_macros.tex").read_text(encoding="utf-8", errors="ignore")
+            if (base_dir / "metrics_macros.tex").is_file()
+            else ""
         )
+        bib_years: dict[str, int] = {}
+        for bf in ([bib_p] if bib_p else sorted(base_dir.glob("*.bib"))):
+            if bf and bf.is_file():
+                bib_years.update(parse_bib_years(bf.read_text(encoding="utf-8", errors="ignore")))
+
+        baseline_str: str | None = None
+        if base_tex_p is not None:
+            baseline_str = flatten_manuscript(base_tex_p) if base_tex_p.is_file() else "\n".join(
+                t.read_text(encoding="utf-8", errors="ignore") for t in sorted(base_tex_p.rglob("*.tex"))
+            )
+
+        report = lint_tex_source(
+            full_tex,
+            LintOptions(
+                check_abstract=not args.no_abstract_lint,
+                check_consistency=not args.no_consistency_lint,
+                check_deslop=not args.no_deslop_lint,
+                check_priority=not args.no_priority_lint,
+                check_rivals=not args.no_rival_lint,
+                check_surface=not args.no_surface_lint,
+                bib_years=bib_years,
+                baseline_tex=baseline_str,
+                supplement_tex=supp_tex,
+                macros_tex=macros_str,
+            ),
+        )
+        _run_optional_artifact_audits(args, p, full_tex, doc_roots, report)
+    except (FileNotFoundError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
+
     out_str = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:
-        Path(args.output).expanduser().write_text(out_str, encoding="utf-8")
+        out_file = pathlib.Path(args.output).expanduser()
+        out_file.parent.mkdir(parents=True, exist_ok=True)
+        out_file.write_text(out_str, encoding="utf-8")
     else:
         sys.stdout.write(out_str)
+    return 1 if (args.strict and not report["clean"]) else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

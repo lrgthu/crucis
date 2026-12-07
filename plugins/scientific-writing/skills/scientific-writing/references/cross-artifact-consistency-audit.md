@@ -6,9 +6,9 @@ Even when the underlying science and code are 100% sound, cross-artifact discrep
 
 ---
 
-## 1. Taxonomy of the 6 Reviewer-Fatal Consistency Pathologies
+## 1. Taxonomy of the 9 Reviewer-Fatal Consistency Pathologies
 
-Audit every manuscript, rebuttal, and supplement explicitly against all six root causes:
+Audit every manuscript, rebuttal, and supplement explicitly against all nine root causes:
 
 | # | Pathology | Typical Underlying Root Cause | How Reviewers Catch It |
 | :--- | :--- | :--- | :--- |
@@ -18,7 +18,7 @@ Audit every manuscript, rebuttal, and supplement explicitly against all six root
 | **4** | **Multi-Round Stale Cache / Script Skew** (*多轮实验陈旧缓存漂移*) | Main `Table 1` and `Results` were regenerated from `v36` JSON outputs after fixing preprocessing, while `Abstract`, `Introduction` preview, `Figure 4` script, or `Appendix Table S2` still hardcodes or loads `v32` JSONs. | Abstract claims `+4.1%` gain (`84.7%`), while `Table 1` shows `84.2%` vs. `80.5%` (`+3.7%`). |
 | **5** | **Arithmetic, Unit, & Percentage-Point (`pp`) Confusion** (*算术差值与相对/绝对百分比混淆*) | Prose computes $\Delta$ from rounded display numbers when the table computed $\Delta$ before rounding (without noting it), or calls an increase from `20.0%` to `22.0%` a `"2% improvement"` (ambiguous) vs. `"10% improvement"` (relative) without distinguishing **`+2.0 percentage points (pp)`** from **`+10.0% relative`**. | Reviewer subtracts two table columns and gets a different $\Delta$ than stated in the text or abstract. |
 | **6** | **Sample-Size ($N$), Split, & Hyperparameter Drift** (*元数据与超参前后不一*) | `Methods` states `5-fold nested CV, n = 10 seeds, λ = 0.1`; `Figure 2` caption states `n = 5 seeds`; `Appendix B` lists `8-fold CV` or `Top-1000` instead of `Top-500`. | Erodes confidence in experimental hygiene across the entire submission. |
-| **7** | **Hidden Worse-Than-Random / 0-Param Floor & Genre Inversion** (*输给随机/零参数硬地板与体裁选反*) | A clamped feature (`IQR = 0`, e.g. $d \equiv c$) forces 0-param rules into constant ties equal to **Exact Uniform Random expectation**, beating or tying all trained models ($p_{\mathrm{Holm}} \ll 10^{-6}$ or null)—yet the paper pitches a *"prescriptive method fix"* instead of pivoting to a *Benchmark-Validity / Selection-Inversion Refutation*. | Cold-start referee derives the analytical random score from base rates + Table S-rows and rejects the prescriptive story immediately. |
+| **7** | **Hidden Worse-Than-Random / 0-Param Floor & Genre Inversion** (*输给随机/零参数硬地板与体裁选反*) | A clamped constant feature (`n_unique = 1`, e.g. $d \equiv c$) forces 0-param rules into constant ties equal to **Exact Uniform Random expectation**, beating or tying all trained models ($p_{\mathrm{Holm}} \ll 10^{-6}$ or null)—yet the paper pitches a *"prescriptive method fix"* instead of pivoting to a *Benchmark-Validity / Selection-Inversion Refutation*. | Cold-start referee derives the analytical random score from base rates + Table S-rows and rejects the prescriptive story immediately. |
 | **8** | **Cross-Protocol Unstandardized Scale Artifact & Construct Misnaming** (*未标准化温度伪影与字段概念拔高*) | Closed-loop evaluation applies a fixed unstandardized $T = 0.03$ across `[0,1]` bounded vs. `[0,\infty)` unbounded scores—manufacturing a Round-1 (`t=0`) entropy gap before any feedback—or maps JSON key `completion_lift` ($\mathbb{E}[\min(r,1)]$) into *"completion gain"* when true binary $\mathbb{I}\{r \ge 1\}$ inverts. | Referee compares `t=0` vs. `t=T` and checks the exact indicator column in Supplement tables. |
 | **9** | **Multi-Root `Companion Table~S*` Ghost/Mismatch & Undiscussed Rival Row** (*跨文件幽灵表号与底行反证漏报*) | Two-PDF submissions (`main.tex` + `supplementary.tex`) hand-type `(Companion Table~S10)` for a fixed-effects slope that does not exist in `Table S10`, or bold `+1.90` (`p=0.18`) while an undiscussed bottom row in the same column scores `+3.55` / `+4.80`. | Multi-root `lint_manuscript_visuals.py` or a pure-PDF referee cross-reads `main.pdf` + `supplementary.pdf` side-by-side. |
 
@@ -93,10 +93,10 @@ def assert_cross_artifact_consistency(tables_registry: dict[str, dict[tuple, flo
 Before declaring any manuscript, revision, or rebuttal complete (and during **Anti-Patchwork `Tier-2 / Tier-3`** rewrites and **`SCFL` Pass 5**), run `lint_manuscript_visuals.py` on the full flattened LaTeX tree (`main.tex` + `appendix.tex`) **AND** verify these five cross-check matrices:
 
 1. **Matrix 1 — `Abstract ⇄ Intro Preview ⇄ Results ⇄ Discussion ⇄ Conclusion`**:
-   - [ ] Every headline score, $\Delta$, fold-change, $p$-value, dataset count, and parameter/budget figure in the Abstract matches the exact numbers in `Results` and main tables (zero `ABSTRACT_UNMATCHED_NUMBER` warnings).
+   - [ ] Every headline score, $\Delta$, fold-change, $p$-value, dataset count, and parameter/budget figure in the Abstract matches the exact numbers in `Results` and main tables (zero entries in `abstract_unmatched_numbers`).
    - [ ] Absolute differences (`+3.2 percentage points` / `+0.0187 R^2`) are never conflated with relative ratios (`1.04x` / `+3.9% relative`).
 2. **Matrix 2 — `Main Tables ⇄ Supplementary / Appendix Tables`**:
-   - [ ] Zero `CROSS_TABLE_VALUE_CONFLICT` warnings in `lint_manuscript_visuals.py`: every shared `(Dataset, Region/Subset, Baseline, Metric)` cell matches across all tables sharing a protocol.
+   - [ ] Zero entries in `cross_table_conflicts` from `lint_manuscript_visuals.py`: every shared `(Dataset, Region/Subset, Baseline, Metric)` cell matches across all tables sharing a protocol.
    - [ ] Any table using a modified feature rank, subset mask, split, or aggregation formula carries an explicit **`Protocol ID` badge (`P2`)** in its caption and headers, with pairing boundaries stated explicitly.
 3. **Matrix 3 — `Rendered Figures ⇄ Tables (Visual Value & Rank Lock)`**:
    - [ ] Call `read_file` on every rendered `.png` figure preview (main + supplement!) and cross-check bar heights, dot coordinates, reference lines, and legend labels against the corresponding table cells.

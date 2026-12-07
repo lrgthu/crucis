@@ -23,6 +23,7 @@ from collections.abc import Sequence
 import dataclasses
 import datetime
 import json
+import keyword
 import pathlib
 import re
 import sys
@@ -38,6 +39,7 @@ import datetime
 import hashlib
 import importlib.metadata
 import json
+import keyword
 import pathlib
 import platform
 import re
@@ -93,6 +95,7 @@ def build_provenance_record(
     *,
     config: Mapping[str, Any],
     seed: int,
+    repo_dir: pathlib.Path | None = None,
     inputs: Sequence[pathlib.Path] = (),
     packages: Sequence[str] = ("numpy",),
 ) -> dict[str, Any]:
@@ -101,6 +104,7 @@ def build_provenance_record(
     Args:
         config: Serializable parameter dictionary governing the experiment run.
         seed: Explicit integer random seed passed to the local RNG generator.
+        repo_dir: Repository root directory for querying Git commit/dirty state.
         inputs: Input file paths to hash via SHA-256.
         packages: Installed distribution names whose versions should be recorded.
 
@@ -116,7 +120,7 @@ def build_provenance_record(
 
     return {
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-        "git": git_state(),
+        "git": git_state(repo_dir),
         "python_version": platform.python_version(),
         "platform": platform.platform(),
         "packages": pkg_versions,
@@ -336,12 +340,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             time_s = step_idx * cfg.dt_seconds
             for pid in range(traj.shape[1]):
                 writer.writerow(
-                    [step_idx, f"{time_s:.6f}", pid, f"{traj[step_idx, pid]:.10f}"]
+                    [step_idx, f"{time_s:.12g}", pid, f"{traj[step_idx, pid]:.12g}"]
                 )
 
     prov_record = provenance.build_provenance_record(
         config=dataclasses.asdict(cfg),
         seed=args.seed,
+        repo_dir=_REPO_ROOT,
     )
     provenance.write_provenance_json(
         args.output_dir / "ornstein_uhlenbeck_trajectory_provenance.json",
@@ -359,6 +364,7 @@ _SMOKE_TESTS_TEMPLATE = '''r"""Analytical, invariance, precondition, and smoke t
 from __future__ import annotations
 
 import json
+import keyword
 import pathlib
 import subprocess
 import sys
@@ -476,9 +482,9 @@ def derive_package_name(raw_name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_name.strip().lower()).strip("_")
     if cleaned and cleaned[0].isdigit():
         cleaned = f"proj_{cleaned}"
-    if not _PACKAGE_RE.match(cleaned):
+    if not _PACKAGE_RE.match(cleaned) or keyword.iskeyword(cleaned):
         raise ValueError(
-            f"Cannot derive a valid snake_case Python package name from {raw_name!r}."
+            f"Cannot derive a valid non-keyword snake_case Python package name from {raw_name!r}."
         )
     return cleaned
 
@@ -506,35 +512,60 @@ def render_license(license_id: str, author: str, year: int) -> str:
         )
     if license_id == "BSD-3-Clause":
         return (
-            f"BSD 3-Clause License\n\nCopyright (c) {year}, {author}\n"
-            "All rights reserved.\n\n"
+            f"BSD 3-Clause License\n\nCopyright (c) {year}, {author}\n\n"
             "Redistribution and use in source and binary forms, with or without\n"
-            "modification, are permitted provided that the standard BSD 3-Clause\n"
-            "conditions are met.\n"
+            "modification, are permitted provided that the following conditions are met:\n\n"
+            "1. Redistributions of source code must retain the above copyright notice, this\n"
+            "   list of conditions and the following disclaimer.\n\n"
+            "2. Redistributions in binary form must reproduce the above copyright notice,\n"
+            "   this list of conditions and the following disclaimer in the documentation\n"
+            "   and/or other materials provided with the distribution.\n\n"
+            "3. Neither the name of the copyright holder nor the names of its\n"
+            "   contributors may be used to endorse or promote products derived from\n"
+            "   this software without specific prior written permission.\n\n"
+            'THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"\n'
+            "AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE\n"
+            "IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE\n"
+            "DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE\n"
+            "FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL\n"
+            "DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR\n"
+            "SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER\n"
+            "CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,\n"
+            "OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE\n"
+            "OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.\n"
         )
     return (
+        "                                 Apache License\n"
+        "                           Version 2.0, January 2004\n"
+        "                        http://www.apache.org/licenses/LICENSE-2.0\n\n"
         f"Copyright {year} {author}\n\n"
         'Licensed under the Apache License, Version 2.0 (the "License");\n'
         "you may not use this file except in compliance with the License.\n"
         "You may obtain a copy of the License at\n\n"
-        "    http://www.apache.org/licenses/LICENSE-2.0\n"
+        "    http://www.apache.org/licenses/LICENSE-2.0\n\n"
+        "Unless required by applicable law or agreed to in writing, software\n"
+        'distributed under the License is distributed on an "AS IS" BASIS,\n'
+        "WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n"
+        "See the License for the specific language governing permissions and\n"
+        "limitations under the License.\n"
     )
 
 
 def render_pyproject(spec: ScaffoldSpec) -> str:
     """Renders pyproject.toml with src-layout, pytest, and Google-docstring Ruff rules."""
+    author_toml = json.dumps(spec.author)
     return f"""[build-system]
 requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "{spec.dist_name}"
+name = {json.dumps(spec.dist_name)}
 version = "0.1.0"
 description = "Reproducible scientific computing pipeline and core library."
 readme = "README.md"
-requires-python = "{spec.python_req}"
-license = {{text = "{spec.license_id}"}}
-authors = [{{name = "{spec.author}"}}]
+requires-python = {json.dumps(spec.python_req)}
+license = {{text = {json.dumps(spec.license_id)}}}
+authors = [{{name = {author_toml}}}]
 dependencies = [
   "numpy>=1.26",
 ]
@@ -582,9 +613,9 @@ def _render_docs_map(spec: ScaffoldSpec, today: datetime.date) -> dict[str, str]
         "CITATION.cff": (
             "cff-version: 1.2.0\n"
             'message: "If you use this software, please cite it using this metadata."\n'
-            f'title: "{spec.dist_name}"\nversion: 0.1.0\n'
+            f"title: {json.dumps(spec.dist_name)}\nversion: 0.1.0\n"
             f"date-released: {today.isoformat()}\nlicense: {spec.license_id}\n"
-            f'authors:\n  - name: "{spec.author}"\n'
+            f"authors:\n  - name: {json.dumps(spec.author)}\n"
         ),
         ".gitignore": (
             "__pycache__/\n*.py[cod]\n.venv/\ndist/\nbuild/\n*.egg-info/\n"
@@ -712,8 +743,8 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--python",
         dest="python_req",
-        default=">=3.11",
-        help="Python version constraint for pyproject.toml (default: '>=3.11').",
+        default=">=3.10",
+        help="Python version constraint for pyproject.toml (default: '>=3.10').",
     )
     parser.add_argument(
         "--force",

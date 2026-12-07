@@ -67,11 +67,11 @@ Divide research into repositories by **code and data overlap**: separate efforts
    - Express pipeline stages via a `Makefile`, `justfile`, or top-level driver script so `make all` (or `uv run scripts/run_pipeline.py`) regenerates cleaned data → statistical summaries → figures/tables end-to-end.
    - **Never Toggle Behavior by Commenting/Uncommenting Code (`2h`)**: Control ablations, seeds, and regimes exclusively through CLI flags or versioned YAML/TOML/dataclass configs.
 2. **Automatic Provenance Sidecars**:
-   - Alongside every generated result file (`results/tables/main_metrics.json`), automatically write a machine-readable provenance record capturing:
-     - `timestamp_utc`, `git_commit_sha`, and `git_is_dirty` boolean (`subprocess.check_output(["git", "status", "--porcelain"])`),
-     - Full resolved configuration / CLI arguments and explicit `seed`,
-     - Python, OS, hardware device, and key library versions (`numpy`, `scipy`, `torch`, `jax`),
-     - SHA-256 digests (or dataset version IDs) of input files.
+   - Alongside every generated result file (`results/tables/main_metrics.json`), automatically write a machine-readable provenance record (matching `build_provenance_record()` in `scaffold_research_project.py`) capturing:
+     - `timestamp_utc`, `run_name`, and nested `git: {"commit": ..., "dirty": ...}` (`git status --porcelain`),
+     - Full resolved `config` / CLI arguments and explicit `seed`,
+     - `python_version`, `platform`, and key `library_versions` (`numpy`, `scipy`, `torch`, `jax`),
+     - `input_sha256` digests (or dataset version IDs) of input files.
    - *Downstream Bridge*: This provenance sidecar directly feeds `scientific-figures` (repeatable plotting) and `scientific-writing` (`Lock Hard Assets` with zero unverified numbers!).
 
 ---

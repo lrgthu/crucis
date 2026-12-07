@@ -2,22 +2,44 @@
 set -euo pipefail
 
 # Cross-Agent Installer, Global Pinner & Health Check Script for scientific-research-skills
-# Supports: Antigravity / Gemini CLI, Claude Code, Codex CLI, and Cursor.
+# Supports: Antigravity, Gemini CLI, Claude Code, Codex CLI, and Cursor.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROUTER_BLOCK_FILE="$REPO_ROOT/rules/GLOBAL_RESEARCH_ROUTER.md"
+MANAGED_MARKER=".scientific-research-skills-managed"
 TARGET="antigravity"
+TARGET_EXPLICIT="false"
 MODE="install"
 PIN_GLOBAL="false"
+FORCE_OVERWRITE="false"
+
+PLUGINS=(
+  "scientific-ideation"
+  "research-literature"
+  "scientific-computing"
+  "scientific-writing"
+  "llm-review-triage"
+)
+
+FLAT_SKILL_REL_PATHS=(
+  "plugins/scientific-ideation/skills/scientific-ideation"
+  "plugins/research-literature/skills/scholarly-graph-audit"
+  "plugins/research-literature/skills/literature-evidence-workflow"
+  "plugins/scientific-computing/skills/scientific-computing"
+  "plugins/scientific-writing/skills/scientific-writing"
+  "plugins/scientific-writing/skills/scientific-figures"
+  "plugins/llm-review-triage/skills/llm-review-triage"
+)
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/install.sh [--target antigravity|claude|codex|cursor|all] [--pin-global] [--check]
+Usage: ./scripts/install.sh [--target antigravity|gemini|claude|codex|cursor|all] [--pin-global] [--force] [--check]
 
 Options:
   --target, -t       Destination agent runtime (default: antigravity)
   --pin-global, -p   Pin the Default Scientific Research Router into global Always-On rules
-                     (~/.gemini/config/rules/AGENTS.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md)
+                     (~/.gemini/config/rules/AGENTS.md, ~/.gemini/GEMINI.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md)
+  --force, -f        Overwrite an existing target directory even if unmanaged
   --check, -c        Verify prerequisites (uv), installed plugins/skills, and global pin state
   --help, -h         Show this help message
 EOF
@@ -26,11 +48,21 @@ EOF
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target|-t)
-      TARGET="${2:-}"
+      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == -* ]]; then
+        echo "Missing target name for $1" >&2
+        usage
+        exit 2
+      fi
+      TARGET="$2"
+      TARGET_EXPLICIT="true"
       shift 2
       ;;
     --pin-global|-p)
       PIN_GLOBAL="true"
+      shift
+      ;;
+    --force|-f)
+      FORCE_OVERWRITE="true"
       shift
       ;;
     --check|-c)
@@ -85,63 +117,186 @@ if max_bytes > 0 and encoded_len > max_bytes:
     )
     raise SystemExit(0)
 
-rule_path.write_text(updated, encoding="utf-8")
+tmp_path = rule_path.with_suffix(rule_path.suffix + ".tmp")
+tmp_path.write_text(updated, encoding="utf-8")
+tmp_path.replace(rule_path)
 print(f"[{label}] Pinned global research router -> {rule_path} ({encoded_len} bytes)")
 PY
 }
 
-if [[ "$MODE" == "check" ]]; then
+is_known_existing_dir() {
+  local dir_path="$1"
+  local expected_name="$2"
+  if [[ -f "$dir_path/$MANAGED_MARKER" ]]; then
+    return 0
+  fi
+  if [[ -f "$dir_path/plugin.json" ]] && grep -q "\"name\"[[:space:]]*:[[:space:]]*\"$expected_name\"" "$dir_path/plugin.json"; then
+    return 0
+  fi
+  if [[ -f "$dir_path/SKILL.md" ]] && grep -q "^name:[[:space:]]*$expected_name[[:space:]]*$" "$dir_path/SKILL.md"; then
+    return 0
+  fi
+  return 1
+}
+
+atomic_sync_dir() {
+  local label="$1"
+  local src_dir="$2"
+  local dest_parent="$3"
+  local item_name="$4"
+  local final_dir="$dest_parent/$item_name"
+
+  mkdir -p "$dest_parent"
+  if [[ -e "$final_dir" && "$FORCE_OVERWRITE" != "true" ]]; then
+    if ! is_known_existing_dir "$final_dir" "$item_name"; then
+      echo "[$label] ERROR: Refusing to overwrite unmanaged existing path: $final_dir (pass --force to replace)" >&2
+      exit 1
+    fi
+  fi
+
+  local stage_dir="$dest_parent/.srs_stage_${item_name}_$$"
+  local backup_dir="$dest_parent/.srs_prev_${item_name}_$$"
+  rm -rf "$stage_dir" "$backup_dir"
+  cp -R "$src_dir" "$stage_dir"
+  find "$stage_dir" -name "__pycache__" -type d -prune -exec rm -rf {} +
+  printf "scientific-research-skills\n" > "$stage_dir/$MANAGED_MARKER"
+
+  if [[ -e "$final_dir" ]]; then
+    mv "$final_dir" "$backup_dir"
+  fi
+  if mv "$stage_dir" "$final_dir"; then
+    rm -rf "$backup_dir"
+  else
+    if [[ -e "$backup_dir" ]]; then
+      mv "$backup_dir" "$final_dir"
+    fi
+    rm -rf "$stage_dir"
+    echo "[$label] ERROR: Failed to swap staged directory into $final_dir" >&2
+    exit 1
+  fi
+}
+
+check_flat_runtime() {
+  local label="$1"
+  local base_dir="$2"
+  local required="$3"
+  local missing=0
+  local present=0
+
+  for rel in "${FLAT_SKILL_REL_PATHS[@]}"; do
+    local sname
+    sname="$(basename "$rel")"
+    if [[ -f "$base_dir/$sname/SKILL.md" ]]; then
+      echo "  [PRESENT] $base_dir/$sname"
+      present=$((present + 1))
+    else
+      if [[ "$required" == "true" ]]; then
+        echo "  [MISSING] $base_dir/$sname"
+      fi
+      missing=$((missing + 1))
+    fi
+  done
+
+  if [[ "$required" == "true" && "$missing" -gt 0 ]]; then
+    return 1
+  fi
+  if [[ "$present" -gt 0 && "$missing" -gt 0 ]]; then
+    echo "  [INCOMPLETE] $label has $present/7 skills ($missing missing)"
+    return 1
+  fi
+  return 0
+}
+
+run_health_check() {
+  local failures=0
+  local any_runtime_present=0
+
   echo "=== Prerequisites ==="
   if command -v uv >/dev/null 2>&1; then
     echo "  [OK] uv: $(uv --version)"
   else
     echo "  [WARN] uv not found on PATH (install: curl -LsSf https://astral.sh/uv/install.sh | sh)"
+    failures=$((failures + 1))
   fi
+
   echo "=== Installed Locations ==="
-  for d in \
-    "$HOME/.gemini/config/plugins/scientific-ideation" \
-    "$HOME/.gemini/config/plugins/research-literature" \
-    "$HOME/.gemini/config/plugins/scientific-computing" \
-    "$HOME/.gemini/config/plugins/scientific-writing" \
-    "$HOME/.gemini/config/plugins/llm-review-triage" \
-    "$HOME/.claude/skills/scientific-ideation" \
-    "$HOME/.claude/skills/scholarly-graph-audit" \
-    "$HOME/.claude/skills/scientific-computing" \
-    "$HOME/.claude/skills/scientific-writing" \
-    "$HOME/.claude/skills/llm-review-triage" \
-    "$HOME/.codex/skills/scientific-ideation" \
-    "$HOME/.codex/skills/scholarly-graph-audit" \
-    "$HOME/.codex/skills/scientific-computing" \
-    "$HOME/.codex/skills/scientific-writing" \
-    "$HOME/.codex/skills/llm-review-triage" \
-    "$HOME/.cursor/skills/scientific-ideation" \
-    "$HOME/.cursor/skills/scholarly-graph-audit" \
-    "$HOME/.cursor/skills/scientific-computing" \
-    "$HOME/.cursor/skills/scientific-writing" \
-    "$HOME/.cursor/skills/llm-review-triage"; do
-    if [[ -d "$d" ]]; then
-      echo "  [PRESENT] $d"
+  local req_anty="false" req_gem="false" req_claude="false" req_codex="false" req_cursor="false"
+  if [[ "$TARGET_EXPLICIT" == "true" ]]; then
+    case "$TARGET" in
+      antigravity) req_anty="true" ;;
+      gemini) req_gem="true" ;;
+      claude) req_claude="true" ;;
+      codex) req_codex="true" ;;
+      cursor) req_cursor="true" ;;
+      all) req_anty="true"; req_gem="true"; req_claude="true"; req_codex="true"; req_cursor="true" ;;
+      *) echo "Unsupported target: $TARGET" >&2; exit 1 ;;
+    esac
+  fi
+
+  local anty_present=0 anty_missing=0
+  for p in "${PLUGINS[@]}"; do
+    local pd="$HOME/.gemini/config/plugins/$p"
+    if [[ -f "$pd/plugin.json" ]]; then
+      echo "  [PRESENT] $pd"
+      anty_present=$((anty_present + 1))
+    else
+      [[ "$req_anty" == "true" ]] && echo "  [MISSING] $pd"
+      anty_missing=$((anty_missing + 1))
     fi
   done
+  [[ "$anty_present" -eq "${#PLUGINS[@]}" ]] && any_runtime_present=1
+  if [[ "$req_anty" == "true" && "$anty_missing" -gt 0 ]] || [[ "$anty_present" -gt 0 && "$anty_missing" -gt 0 ]]; then
+    failures=$((failures + 1))
+  fi
+
+  for pair in \
+    "gemini:$HOME/.gemini/skills:$req_gem" \
+    "claude:$HOME/.claude/skills:$req_claude" \
+    "codex:$HOME/.codex/skills:$req_codex" \
+    "cursor:$HOME/.cursor/skills:$req_cursor"; do
+    IFS=":" read -r lbl bdir req_flag <<< "$pair"
+    if ! check_flat_runtime "$lbl" "$bdir" "$req_flag"; then
+      failures=$((failures + 1))
+    elif [[ -f "$bdir/scientific-ideation/SKILL.md" ]]; then
+      any_runtime_present=1
+    fi
+  done
+
+  if [[ "$TARGET_EXPLICIT" == "false" && "$any_runtime_present" -eq 0 ]]; then
+    echo "  [MISSING] Zero complete skill runtimes installed"
+    failures=$((failures + 1))
+  fi
+
   echo "=== Global Always-On Router Pin State ==="
   for rf in \
     "$HOME/.gemini/config/rules/AGENTS.md" \
+    "$HOME/.gemini/GEMINI.md" \
     "$HOME/.claude/CLAUDE.md" \
     "$HOME/.codex/AGENTS.md"; do
-    if [[ -f "$rf" ]] && grep -q "scientific-research-skills:start" "$rf"; then
-      echo "  [PINNED] $rf"
+    if [[ -f "$rf" ]] && grep -q "<!-- scientific-research-skills:start -->" "$rf"; then
+      if grep -q "<!-- scientific-research-skills:end -->" "$rf"; then
+        echo "  [PINNED] $rf"
+      else
+        echo "  [CORRUPT PIN] $rf (missing end marker)"
+        failures=$((failures + 1))
+      fi
     fi
   done
+
+  if [[ "$failures" -gt 0 ]]; then
+    exit 1
+  fi
   exit 0
+}
+
+if [[ "$MODE" == "check" ]]; then
+  run_health_check
 fi
 
 install_antigravity() {
   local dest="$HOME/.gemini/config/plugins"
-  mkdir -p "$dest"
-  for p in scientific-ideation research-literature scientific-computing scientific-writing llm-review-triage; do
-    rm -rf "$dest/$p"
-    cp -R "$REPO_ROOT/plugins/$p" "$dest/$p"
-    find "$dest/$p" -name "__pycache__" -type d -prune -exec rm -rf {} +
+  for p in "${PLUGINS[@]}"; do
+    atomic_sync_dir "antigravity" "$REPO_ROOT/plugins/$p" "$dest" "$p"
     echo "[antigravity] Synced plugin -> $dest/$p"
   done
   if [[ "$PIN_GLOBAL" == "true" ]]; then
@@ -152,20 +307,10 @@ install_antigravity() {
 install_flat_skills() {
   local label="$1"
   local dest="$2"
-  mkdir -p "$dest"
-  for skill_dir in \
-    "$REPO_ROOT/plugins/scientific-ideation/skills/scientific-ideation" \
-    "$REPO_ROOT/plugins/research-literature/skills/scholarly-graph-audit" \
-    "$REPO_ROOT/plugins/research-literature/skills/literature-evidence-workflow" \
-    "$REPO_ROOT/plugins/scientific-computing/skills/scientific-computing" \
-    "$REPO_ROOT/plugins/scientific-writing/skills/scientific-writing" \
-    "$REPO_ROOT/plugins/scientific-writing/skills/scientific-figures" \
-    "$REPO_ROOT/plugins/llm-review-triage/skills/llm-review-triage"; do
+  for rel in "${FLAT_SKILL_REL_PATHS[@]}"; do
     local sname
-    sname="$(basename "$skill_dir")"
-    rm -rf "$dest/$sname"
-    cp -R "$skill_dir" "$dest/$sname"
-    find "$dest/$sname" -name "__pycache__" -type d -prune -exec rm -rf {} +
+    sname="$(basename "$rel")"
+    atomic_sync_dir "$label" "$REPO_ROOT/$rel" "$dest" "$sname"
     echo "[$label] Synced skill -> $dest/$sname"
   done
 }
@@ -173,6 +318,12 @@ install_flat_skills() {
 case "$TARGET" in
   antigravity)
     install_antigravity
+    ;;
+  gemini)
+    install_flat_skills "gemini" "$HOME/.gemini/skills"
+    if [[ "$PIN_GLOBAL" == "true" ]]; then
+      upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0
+    fi
     ;;
   claude)
     install_flat_skills "claude" "$HOME/.claude/skills"
@@ -188,9 +339,15 @@ case "$TARGET" in
     ;;
   cursor)
     install_flat_skills "cursor" "$HOME/.cursor/skills"
+    if [[ "$PIN_GLOBAL" == "true" ]]; then
+      mkdir -p "$HOME/.cursor/rules"
+      cp "$ROUTER_BLOCK_FILE" "$HOME/.cursor/rules/scientific-research-skills.mdc"
+      echo "[cursor] Wrote global router rule -> $HOME/.cursor/rules/scientific-research-skills.mdc"
+    fi
     ;;
   all)
     install_antigravity
+    install_flat_skills "gemini" "$HOME/.gemini/skills"
     install_flat_skills "claude" "$HOME/.claude/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
       upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0
@@ -200,6 +357,11 @@ case "$TARGET" in
       upsert_router_block "codex" "$HOME/.codex/AGENTS.md" 32768
     fi
     install_flat_skills "cursor" "$HOME/.cursor/skills"
+    if [[ "$PIN_GLOBAL" == "true" ]]; then
+      mkdir -p "$HOME/.cursor/rules"
+      cp "$ROUTER_BLOCK_FILE" "$HOME/.cursor/rules/scientific-research-skills.mdc"
+      echo "[cursor] Wrote global router rule -> $HOME/.cursor/rules/scientific-research-skills.mdc"
+    fi
     ;;
   *)
     echo "Unsupported target: $TARGET" >&2

@@ -9,7 +9,7 @@
 
 An end-to-end, **zero-subscription open-stack research skill suite** for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
-Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills + `11` standalone `uv` Python CLIs):
+Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills, `11` standalone `uv` Python CLIs, `1` Matplotlib publication helper module, and `1` parallel workflow template):
 
 ```text
 Raw Curiosity / Seed Papers / Observed Anomaly
@@ -78,7 +78,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
 scientific-research-skills/
 ├── .claude-plugin/marketplace.json      # Claude Code plugin marketplace manifest
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # Optional Always-On Stage 0–3 global research router (--pin-global)
-├── scripts/install.sh                   # Cross-agent installer (antigravity | claude | codex | cursor | all)
+├── scripts/install.sh                   # Cross-agent installer (antigravity | claude | codex | gemini | cursor | all)
 └── plugins/
     ├── scientific-ideation/             # Plugin 0: Problem Taste, Strong Inference & Pareto Ideation
     │   ├── plugin.json
@@ -107,19 +107,19 @@ scientific-research-skills/
     │           ├── SKILL.md
     │           ├── references/{project-data-and-reproducibility.md, google-python-scientific-style.md, testing-profiling-and-numerical-rigor.md}
     │           └── scripts/{scaffold_research_project.py, audit_scientific_python.py}
-    └── scientific-writing/              # Plugin 3: Scholarly Writing & Publication Figures
-        ├── plugin.json
-        ├── rules/AGENTS.md              # Scope gates + Anti-Patchwork & Proportional-Ink rules
-        └── skills/
-            ├── scientific-writing/
-            │   ├── SKILL.md
-            │   ├── scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}
-            │   └── references/{macro-structure-and-sections.md, micro-style-flow-and-condensing.md, scfl-editing-and-examples.md, cross-artifact-consistency-audit.md}
-            └── scientific-figures/
-                ├── SKILL.md
-                ├── scripts/figure_asset_atlas.py
-                ├── references/{figure-table-assertion-evidence-audit.md, ml-and-neuroscience-figure-workflows.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
-                └── resources/publication_rcparams.py
+    ├── scientific-writing/              # Plugin 3: Scholarly Writing & Publication Figures
+    │   ├── plugin.json
+    │   ├── rules/AGENTS.md              # Scope gates + Anti-Patchwork & Proportional-Ink rules
+    │   └── skills/
+    │       ├── scientific-writing/
+    │       │   ├── SKILL.md
+    │       │   ├── scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}
+    │       │   └── references/{macro-structure-and-sections.md, micro-style-flow-and-condensing.md, scfl-editing-and-examples.md, cross-artifact-consistency-audit.md}
+    │       └── scientific-figures/
+    │           ├── SKILL.md
+    │           ├── scripts/figure_asset_atlas.py
+    │           ├── references/{figure-table-assertion-evidence-audit.md, ml-and-neuroscience-figure-workflows.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
+    │           └── resources/publication_rcparams.py
     └── llm-review-triage/               # Standalone On-Demand Plugin: Area-Chair Filter for AI Reviews
         ├── plugin.json                  # (Intentionally NO rules/AGENTS.md -> 0 Always-On overhead)
         └── skills/
@@ -149,13 +149,15 @@ cd scientific-research-skills
 # Install for Google Antigravity (~/.gemini/config/plugins/) and pin global default research router
 ./scripts/install.sh --target antigravity --pin-global
 
-# Install skills for Claude Code (~/.claude/skills/), Codex (~/.codex/skills/), or Cursor (~/.cursor/skills/)
+# Install skills for Claude Code (~/.claude/skills/), Codex (~/.codex/skills/), Gemini CLI (~/.gemini/skills/), or Cursor (~/.cursor/skills/)
 ./scripts/install.sh --target claude --pin-global
 ./scripts/install.sh --target codex
+./scripts/install.sh --target gemini
 ./scripts/install.sh --target cursor
 
-# Or install everywhere at once and pin global Always-On research routing
+# Install everywhere at once, pin global Always-On research routing, and verify status
 ./scripts/install.sh --target all --pin-global
+./scripts/install.sh --check
 ```
 
 For **Claude Code Plugin Marketplace** users, you can also register the repository directly:
@@ -167,7 +169,7 @@ For **Claude Code Plugin Marketplace** users, you can also register the reposito
 
 ## Standalone CLI Quickstart (Zero API Keys Required)
 
-Every script in `research-literature` works out of the box **without API keys**—caching responses locally in `~/.cache/research-literature/http_cache.sqlite3` and automatically falling back across **Semantic Scholar → OpenAlex → Crossref → arXiv LaTeX source** whenever public rate limits are encountered.
+Every online query subcommand in `research-literature` works out of the box **without API keys**—caching HTTP responses locally in `~/.cache/research-literature/http_cache.sqlite3` and automatically falling back across **Semantic Scholar → OpenAlex → Crossref → OpenReview → arXiv LaTeX source** whenever public rate limits are encountered (`render_citation_map.py` and `compile_evidence_matrix.py` compile local JSON inputs completely offline).
 
 ### 1. Map Citation Lineage & Render an Interactive Graph (ResearchRabbit + Litmaps)
 ```bash
@@ -253,12 +255,13 @@ uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json \
 ```bash
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
 
-# Scaffold & summarize an Area-Chair review triage ledger (separating 20% high-ROI substance from overthinking noise)
+# Fact-check reviewer citations/quotes, then scaffold & validate an Area-Chair triage ledger
+uv run "$TRIAGE_CLI" verify-review ./reviews/llm_review.md --tex ./manuscript --bib references.bib --strict
 uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
 
-# Audit a manuscript diff before/after review edits to block stacked hedge chains & apologetic scar tissue
-uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
+# Audit a manuscript diff before/after review edits to block stacked hedge chains, scar tissue, & dropped invariants
+uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --lock-invariants --strict
 ```
 
 ### 8. Compile Single-Source `\Metric{...}` Macros, Diagnose Sign Reversals & Auto-Route Figures
@@ -267,19 +270,22 @@ METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compil
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
 
-# Compile results JSON -> LaTeX \Metric{<id>} macros + decompose pooled-vs-macro weight reversals + diff across rounds
+# Compile results JSON -> LaTeX \Metric{<id>} macros + floor/scale/construct gates + statcheck/GRIM + diff across rounds
 uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
-uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" statcheck ./manuscript --check-grim --strict
 uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json
 
-# Auto-route a visualization task & search Oral/Spotlight Figure 1 exemplars, OpenTikZ templates, or Bioicons SVGs
+# Auto-route a visualization task, search exemplars/templates/icons, & audit rendered vector typography/palettes
 uv run "$FIG_CLI" route --task "Design Figure 1 architecture diagram for sparse KV-cache transformer routing"
 uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
 uv run "$FIG_CLI" tikz --query "attention" --limit 5
 uv run "$FIG_CLI" bioicons --query "macaque cortex" --free-only
+uv run "$FIG_CLI" audit-palette --mode qualitative
+uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
 
-# Lint flattened main.tex + appendix.tex for orphan/out-of-order visuals, cross-table numeric drift, Abstract ABT, & AI-slop tells
-uv run "$LINT_CLI" ./manuscript/main.tex
+# Lint multi-root main.tex + supplementary.tex for orphan/out-of-order visuals, S-table entailment, rivals, PDF fonts, & blind-PDF pack
+uv run "$LINT_CLI" ./manuscript --strict
 ```
 
 *(Optional Rate-Limit Keys)*: For heavy batch workloads, literature scripts automatically pick up `S2_API_KEY`, `OPENALEX_API_KEY`, and `CROSSREF_MAILTO` from `~/.env` if defined.

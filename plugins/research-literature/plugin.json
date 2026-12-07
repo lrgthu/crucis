@@ -1,10 +1,10 @@
 {
   "name": "research-literature",
   "displayName": "Research Literature Intelligence",
-  "version": "1.4.0",
+  "version": "2.7.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
-  "description": "Open-stack scholarly literature intelligence suite: seed-based citation lineage & interactive graph mapping (ResearchRabbit/Litmaps), in-text citation context/stance & retraction auditing (Scite + Crossref Retraction Watch), iterative deep recall & parallel arXiv LaTeX/full-text evidence matrices (Undermind + Elicit), and zero-hallucination canonical .bib verification.",
+  "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), multi-hop deep recall & parallel arXiv LaTeX/full-text evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Map the citation lineage (co-cited roots, active frontier, and SPECTER2 siblings) from these seed papers and render an interactive citation graph",

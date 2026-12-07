@@ -1,117 +1,65 @@
 ---
 name: scientific-figures
 description: >-
-  Authoritative scientific figure & table assertion-evidence auditing, data visualization, publication table formatting, and visual storytelling skill synthesizing Jean-luc Doumont (Trees, Maps, and Theorems), Michael Alley (Assertion-Evidence / Craft of Scientific Writing), Felice Frankel & Angela DePace (Visual Strategies), Cargill & O'Connor / Schimel (Figure-First Storyboarding), Claus O. Wilke (Fundamentals of Data Visualization, Ch. 1–29), and Rougier, Droettboom & Bourne (Ten Simple Rules for Better Figures). Use whenever auditing/critiquing whether figures or tables earn their place, planning a paper/slide visual storyboard, or designing, coding (Matplotlib/Seaborn/R/ggplot2/TikZ/PGFPlots/Vega/D3), styling, refactoring, or captioning 2D research figures, benchmark/ablation plots, statistical charts, publication tables, conceptual schematics, poster graphics, or oral presentation slides. Don't use for 3D biomolecular structure viewing (use interactive sidecar viewers first) or non-scientific web/app UI styling and infrastructure ops dashboards.
+  Scientific figure & table assertion-evidence auditing, data visualization,
+  schematic routing, Booktabs table design, and slide visual storytelling
+  (Doumont, Alley, Frankel & DePace, Wilke, Rougier). Use when auditing visuals,
+  planning storyboards, or coding/styling 2D research plots, Figure 1
+  schematics, brain maps, tables, or 16:9 slides.
 ---
 
 # Scientific Figures, Tables & Assertion-Evidence Audit Skill
 
-> **Core Premise**: Every scientific figure, sub-panel, and table is an **active step in an argument**, never a chronological trophy of lab labor. Each visual must justify its existence via a **one-sentence verb-driven message**, occupy a unique **`OCAR` / `ABT` storyboard slot**, provide an **unbroken visual inference bridge**, and honor human visual perception *(synthesizing Jean-luc Doumont, Trees, Maps, and Theorems, 2009; Michael Alley, The Craft of Scientific Writing / Presentations; Felice Frankel & Angela DePace, Visual Strategies, 2012; Margaret Cargill & Patrick O'Connor, Writing Scientific Research Articles; Claus O. Wilke, Fundamentals of Data Visualization, 2019; Nicolas P. Rougier et al., PLOS Comp. Biol., 2014)*.
+> **Core Premise**: Every scientific figure, sub-panel, and table is an **active deductive step**, never a trophy of lab effort. Each visual must earn its medium, state a **one-sentence verb-driven claim**, occupy a unique **`OCAR`/`ABT` slot**, and honor visual perception *(Doumont 2009; Alley; Frankel & DePace 2012; Cargill & O'Connor; Wilke 2019; Rougier et al. 2014)*.
 
-## Bundled Resources (Progressive Disclosure — Read Before Auditing or Coding!)
+## Task Routing, Helper Module & Bundled CLIs
 
-1. **[Figure & Table Assertion-Evidence Audit Protocol (Doumont · Alley · Frankel & DePace · Schimel · Cargill)](./references/figure-table-assertion-evidence-audit.md)** — **Read FIRST when auditing/critiquing manuscript figures & tables, planning a paper/talk storyboard, or deciding keep vs. cut/merge/refactor**: Whole-paper Storyboard Continuity Test, the **5-Gate Visual-by-Visual Inspection Protocol** (Necessity & Deletion Counterfactual · Doumont/Alley 1-Sentence Claim · Unique `OCAR`/`ABT` Slot & Anti-Chimera Sub-panel Audit · Frankel & DePace Visual Inference Bridge & Overclaim Check · Signal-to-Noise & Pareto/$\Delta$ Encoding Upgrades), the **6 Disposition Verdicts** (`KEEP`, `REFACTOR`, `SPLIT/PRUNE PANELS`, `MERGE`, `INLINE TO PROSE`, `DEMOTE/DELETE`), Audit Ledger template, and worked audit example.
-2. **[Automatic ML & Neuroscience `Figure 1`, Brain Map & Collision-Free Router](./references/ml-and-neuroscience-figure-workflows.md)** + **`<SKILL_DIR>/scripts/figure_asset_atlas.py`** — **AUTO-ROUTE BY CONTENT (never wait for the user to name tools)**:
-   - **Conceptual `Figure 1` / Method / Experimental Paradigm Schematics**: Automatically run `uv run "<SKILL_DIR>/scripts/figure_asset_atlas.py" fig1` (`17.5k` ML + `300+` NeuroAI `Figure 1`s, `--tier oral,spotlight --include-rivals`), `tikz` (`OpenTikZ` compiling `.tex` + `edit_contract`), and/or `bioicons` (`2,804` vector `.svg` neuroscience/animal/rig icons). **Strictly ban uneditable raster text-to-image PNGs!**
-   - **Neuroscience / NeuroAI Quantitative Figures**: Auto-select **`python-ggseg`** (2D vector cortical/subcortical polygons), **`yabplot` / `nilearn` / `pycortex`** (3D surfaces, tracts, flatmaps), **`brainglobe-heatmap`** (Allen CCF slices), **`mne-python`** (joint topomaps), optimal-leaf-ordered population rasters + PSTHs, and **Noise-Ceiling (`NC`) shaded bands**.
-   - **Hero-Panel & Collision-Free Direct Labeling**: Allocate `45–60%` area to the Hero Panel on asymmetric plates and use **`adjustText` / `matplotlib-label-lines`** via `uv` PEP 723 when direct labels are tight.
-3. **[Encodings, Scales, Color Theory & Complete Chart Directory (Wilke Ch. 2–16)](./references/chart-directory-and-encodings.md)** — **Read when choosing *what* chart to plot or *how* to transform/encode data**: Aesthetic mappings, Cartesian aspect ratios, Log/Ratio & Sqrt laws, Functional color theory (Distinguish / Represent / Highlight), and full decision rules + banned anti-patterns across **Amounts**, **Single & Multi-Group Distributions** (KDE, ECDF, Q–Q, Boxplot, Violin, Sina, Ridgeline), **Proportions & Nested Proportions** (Pie vs. Side-by-Side vs. Mosaic vs. Treemap vs. Parallel Sets), **Associations & Paired Data** (SPLOM, Correlogram, PCA, `x = y` scatter, Slopegraph), **Time Series & Trends** (Connected Scatterplots, LOESS/GAM, Log-Linearized Fits, Detrending/STL), **Geospatial Maps/Cartograms**, and **Uncertainty** (Frequency Framing, Quantile Dotplots, Graded CIs, Contrast CIs vs. `0`, Bayesian Half-Eyes, Posterior Fitted Draws, HOPs).
-4. **[Perceptual Laws, Clean Tables, Visual Storytelling & Matplotlib Recipes (Wilke Ch. 1, 17–29 + Rougier Ten Rules)](./references/design-principles-tables-and-storytelling.md)** — **Read when styling plots, formatting tables, assembling multi-panel figures, or writing code**: `Ugly vs. Bad vs. Wrong` triage, Principle of Proportional Ink, Overplotting ladder, CVD + Thin-Element Size laws, Redundant Coding & Direct Labeling (legend-free design), Small Multiples vs. Compound Alignment, **Wilke's 6 Rules for Clean Tables**, Perpendicular Context Grids, Larger Axis Labels, Solid Shapes over Line Drawings, Banning Gratuitous/Static 3D, Vector/Lossless File Formats (`PDF`/`SVG`/`PNG` vs. `JPEG`), Programmatic Repeatability, Ch. 29 Visual Storytelling, and ready-to-adapt Python/Matplotlib recipes.
-5. **[Publication Matplotlib Helper (`publication_rcparams.py`)](./resources/publication_rcparams.py)** — **Import or inspect when writing Python scripts**: Okabe–Ito hex/paired-shade palettes, exact journal column widths (`scale=1.0`), Type-42 TrueType PDF settings, perpendicular grid helper, and seeded repeatable RNG.
-6. **Sibling Prose Skill, Cross-Artifact Consistency & LaTeX Visual Linter (`scientific-writing`)**: Read [`../scientific-writing/references/cross-artifact-consistency-audit.md`](../scientific-writing/references/cross-artifact-consistency-audit.md) whenever generating multi-table/multi-figure suites (`Protocol P1/P2` badging, single-source canonical aggregation, zero pooled-vs-stratified sign inversions), run `uv run "../scientific-writing/scripts/lint_manuscript_visuals.py" path/to/main.tex` to audit `visual_inventory` & `cross_table_conflicts`, and cross-check [`../scientific-writing/SKILL.md`](../scientific-writing/SKILL.md).
-
----
-
-## Mandatory 6-Phase Audit & Visualization Workflow
-
-### Phase 0: Visual-by-Visual Assertion-Evidence Audit Gate (Mandatory Before Designing or Revising)
-
-Consult [figure-table-assertion-evidence-audit.md](./references/figure-table-assertion-evidence-audit.md). For **every** candidate or existing Figure, Sub-panel (`a, b, c...`), and Table (inspecting rendered `.png` figure previews via `read_file` and LaTeX `visual_inventory`—or decomposing multi-page manuscript `.pdf`s via `paper-processing` when available—when auditing existing drafts), demand crisp answers to **Five Gates—if Gates 1–4 fail, do NOT polish the plot; refactor, inline, or cut it**:
-
-1. **Gate 1 — Existence & Medium Necessity (Schimel · Cargill & O'Connor)**: Does deleting it break a deductive step in `OCAR` / `ABT`? Is the medium justified ($\le 3\text{–}4$ numbers / flat insensitivity $\rightarrow$ **inline prose**; exact decimal comparison $\rightarrow$ **Table**; trends, scaling, distributions, Pareto frontiers $\rightarrow$ **Figure**; **zero duplicate table + plot**)?
-2. **Gate 2 — One-Sentence Claim / Message (Doumont · Alley)**: Write **one complete, verb-driven conclusion sentence** (*what it proves*, never a topic header like `"Ablation study"` or `"Results on X"`). *Doumont's Guillotine*: if no clear 1-sentence claim exists, re-slice around the governing variable or delete the visual.
-3. **Gate 3 — Storyline Slot & Anti-Chimera Sub-Panel Unity (Cargill · Schimel · Olson)**: Reading *only* `Assertion 1 → Assertion K` in sequence must reconstruct `[BUT] Problem/Gap → [HOW] Mechanism → [THEREFORE] Headline → [WHY] Cause → [SCOPE] Boundary/Pareto` with zero slot collisions. Every compound sub-panel must be cited in prose and serve **one shared umbrella claim**.
-4. **Gate 4 — Visual Inference Bridge & Honest Calibration (Frankel & DePace · Alley)**: Verify **Audience × Purpose** (*Explanatory* proof vs. *Exploratory* map) across *Compare & Contrast* (shared baselines, aligned scales, explicit CIs/$\Delta$), *Process & Time* (`① → ② → ③` state transformations, not black-box code names), or *Form & Structure* (focal accent vs. gray context). Bound assertions honestly to error bars and outliers (`"But, yes"`—zero overclaiming).
-5. **Gate 5 — Signal-to-Noise & Encoding Upgrade (Doumont · Wilke)**: Does the eye hit the proving contrast in `<2 s`? Upgrade split accuracy/latency tables to **2D Pareto plots**, 90%-tall baseline bars to **$\Delta$ dot/contrast plots**, and pure code-wiring `Fig. 1` boxes to **`[BUT] Bottleneck (a) → [THEREFORE] Mechanism (b)`**. Output the **Visual Audit Ledger** (`KEEP` / `REFACTOR` / `SPLIT` / `MERGE` / `INLINE TO PROSE` / `DEMOTE OR DELETE`) whenever auditing a draft!
-
----
-
-### Phase 1: Triage, Medium Adaptation, & Repeatable Pipeline (Wilke Ch. 1, 28–29 · Alley · Rougier Rules 1–3, 9–10)
-
-1. **`Ugly` vs. `Bad` vs. `Wrong` Gate (Ch. 1)**:
-   - Eliminate **Wrong** errors first (broken math, missing units, `>100%` double-counted pies, KDE tails predicting negative ages/impossible values), then **Bad** perceptual traps (truncated bars, spaghetti curves, `jet`/`rainbow`, unmatched legends), then **Ugly** imbalances (tiny fonts, rotated tick labels, misaligned panels).
-2. **Programmatic Repeatability & Content/Design Separation (Preface, Ch. 28)**:
-   - Generate figures directly from raw data via **automated scripts** with **fixed RNG seeds** (`np.random.default_rng(42)`) so jitter, bootstrap intervals, and posterior draws are pixel-repeatable across revisions. Avoid unlogged interactive GUI tweaks or brittle manual Illustrator/Excel post-processing in iterative research pipelines. Separate **content** (data, transforms, plot type) from **design** (`rcParams` / themes).
-3. **"Make a Figure for the Generals" & Visual `ABT` Story Sequence (Ch. 29, Olson Ch. 7 & 10, Rules 1–2, 9)**:
-   - Strip tangential dimensions (*"when you try to show too much data at once, you may end up not showing anything"*). Order panels left-to-right (`Context/Input/Baseline on Left → Mechanism/Result on Right`).
-   - Across a paper or talk: **ban `"and here's another graph"` (`AAA`) figure/slide dumps**—sequence visuals as **`ABT` arcs** (`Setup/Expectation [AND] → Anomaly/Bottleneck [BUT] → New Mechanism/Result [THEREFORE]`, opening talks with an ultra-specific **Arouse & Fulfill** visual hook), **build up toward complex small multiples** (show 1 representative panel first in talks), progress from **raw-data views → derived summary metrics**, **vary chart types across distinct analyses**, and target **`3–6` core figures per storyline** (demoting excess plots to Supplement).
-4. **Adapt Strictly to Medium — NEVER Copy-Paste Paper Figures Into Slides (Rule 3, Ch. 24, Alley Assertion-Evidence)**:
-   - **Journal / Conference Paper**: Design at **exact physical column width** (`3.25–3.5 in` single-col, `6.75–7.2 in` double-col) with **`7–9 pt` fonts** so LaTeX includes at `scale=1.0` without shrinking text!
-   - **Oral Presentation Slides (`16:9` — Alley's Assertion-Evidence Architecture)**: Rebuild from scratch—place a **`1–2` line (`8–14` word) full-sentence Assertion headline** at the top stating the slide's conclusion (never `"Results"` or `"Ablation"`), dedicate the body entirely to **clean visual evidence** (**eliminate bulleted text lists**), thicken lines (`2.0–3.0 pt`), enlarge horizontal text (`≥14–18 pt`), and add direct visual callouts.
-
----
-
-### Phase 2: Automatic Domain & Message-Driven Selection Router (Wilke Ch. 2–16 + ML/Neuro Router)
-
-First, **auto-dispatch by domain & visual kind** via [ml-and-neuroscience-figure-workflows.md](./references/ml-and-neuroscience-figure-workflows.md) (running `uv run "<SKILL_DIR>/scripts/figure_asset_atlas.py" route --task "..."` or `fig1` / `tikz` / `bioicons` automatically whenever designing `Figure 1` schematics or Neuroscience brain/electrophysiology figures—never wait for the user to ask!). For quantitative charts, consult [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md) and apply these hard selection rules:
-
-| Primary Message | Preferred Encodings | Strictly Banned / Pitfall to Avoid |
+| Task | Reference / Resource | CLI Command (`<SKILL_DIR>/scripts/figure_asset_atlas.py`) |
 | :--- | :--- | :--- |
-| **Amounts** (Ch. 6) | **Horizontal bars** for long labels; **vertical bars** (`start=0`); **Cleveland dot plots** for tight non-zero ranges (`85%–92%`) or log amounts; **faceted bars** or **ordered heatmaps** for 2-way tables. | Rotated 45°/90° tick labels; alphabetical unordered bars; reordering naturally ordered factors (age brackets); bars starting away from `0` (linear) or on log scales for raw amounts. |
-| **Distributions** (Ch. 7–9) | **1–4 groups**: Filled histogram (test multiple binwidths!), clipped KDE, **ECDF** (descending log–log for power laws), **Q–Q** (`x=y`), **fractional KDE vs. gray total**, **age pyramid** (exact 2 groups). **Many groups**: Light-shaded **boxplot**, **violin** (large `N`), **sina plot** (raw points + density!), **ridgeline KDE** (time trends). | **`Mean ± 2·SD` error bars** for population spread; **stacked or overlapping histograms**; KDE curves bleeding into impossible negative/`>100%` regions; ridgeline histograms. |
-| **Proportions** (Ch. 10–11) | **Side-by-side bars** (many slices / multi-year); **2-group stacked bars** (`50%` dashed line); **faceted partial densities**; **pie chart** (*only* 1 snapshot of 2–4 simple fractions like `1/2`, `1/4`). **Nested**: **Mosaic plot** (orthogonal 100% partitions + printed counts), **Treemap** (hierarchies + inside labels), **Parallel sets** (`3+` vars, color origin on **far left**, minimize crossings). | Multi-year pies; `≥3`-category stacked bar series (shifting middle baselines); **`>100%` overlapping pies**; double-counting concentric pies. |
-| **$x$–$y$ Associations & Trends** (Ch. 12–14) | **Scatter plot** / **SPLOM** (beats bubble charts!); **Correlogram** with circle area $\propto |r|$; **PCA** score + loadings biplot; **`x = y` diagonal scatter** (paired large `N`) or **Slopegraph** (paired small `N` / `3+` times); **Direct-labeled line graph**; **Connected scatterplot** (with progressive color/arrows + dates); **LOESS** / analytical fit / **linear fit on log-transformed data** / **STL decomposition**. | Unannotated connected scatterplots; nonlinear exponential least-squares on untransformed `y`; shaded area under lines when `y` does not start at `0`. |
-| **Geospatial** (Ch. 15) | **Equal-area projections** (Goode homolosine, Albers); **binned (4–6 levels) density choropleths** (`qty / area`) + scale bar & north arrow; **population cartograms**, **equal-square statebins**, or **geofacets**. | Mercator world area comparisons; shrinking inset Alaska arbitrarily; unnormalized raw-count choropleths dominated by giant sparse regions. |
-| **Uncertainty** (Ch. 16) | **Graded error bars** (`80%/95%/99%`), **Contrast CIs plotted directly against `Δ = 0`**, **Quantile dotplots** (`10–20` dots) / waffle frequency grids, Bayesian **half-eyes / eyes**, **graded confidence bands + posterior fitted draws**, **HOPs** (crisp cuts). | Confusing **SD** with **SE / CI**; unstated error-bar meaning; **eyeballing overlapping group error bars for significance**. |
-
-- **Critical Ratio & Log-Scale Law (Ch. 3 & 17)**: **ALWAYS plot ratios / fold-changes on a log scale**, with bars/references anchored at **`1`** (never on a linear scale!). Label log-scale axes with the **original variable name** (`1, 10, 100`), or specify the explicit base if plotting log-transformed numbers (`log₁₀(x)` / `log₂(x)`).
+| **Auditing visuals & keep/cut/merge ledger** | [figure-table-assertion-evidence-audit.md](./references/figure-table-assertion-evidence-audit.md) | `uv run "<SKILL_DIR>/../scientific-writing/scripts/lint_manuscript_visuals.py" main.tex` |
+| **`Figure 1` schematics, Neuro maps & tight labels** | [ml-and-neuroscience-figure-workflows.md](./references/ml-and-neuroscience-figure-workflows.md) | `uv run "<SKILL_DIR>/scripts/figure_asset_atlas.py" route --task "..."` |
+| **Choosing chart types, scales & uncertainty encodings** | [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md) | — |
+| **Styling plots, Booktabs tables & `16:9` slides** | [design-principles-tables-and-storytelling.md](./references/design-principles-tables-and-storytelling.md) | `uv run "<SKILL_DIR>/scripts/figure_asset_atlas.py" audit-palette --mode qualitative` |
+| **Matplotlib `scale=1.0`, palettes & geometry QA** | [publication_rcparams.py](./resources/publication_rcparams.py) | `uv run "<SKILL_DIR>/scripts/figure_asset_atlas.py" audit-render fig.pdf --strict` |
 
 ---
 
-### Phase 3: Perceptual Integrity, Color, Direct Labeling, & Multi-Panel Design (Wilke Ch. 17–26 · Rougier Rules 5–8)
+## Mandatory 5-Phase Audit & Visualization Workflow
 
-1. **Proportional Ink & Solid Shapes (Ch. 17 & 25)**:
-   - Linear bars and shaded curve areas **must start at `0`**; log-scale ratio bars **must start at `1`**; bubble **`area` (`s`) $\propto$ value** (never radius!).
-   - **Prefer solid colored/gray shapes over hollow line drawings** (fill histogram bars, shade boxplot interiors lightly, use semi-transparent filled KDEs, and use solid scatter markers `o, s, ^, D` rather than noisy hollow symbols/cross-hatching).
-2. **Overplotting Ladder (Ch. 18)**: `alpha + subtle jitter` (moderate `N`) → **`hexbin` / 2D histogram** (large `N`) → **2D contours** (`≤3` separated groups) or **faceted small multiples** (`≥4` overlapping groups).
-3. **Color Discipline, CVD Safety, & Redundant Coding (Ch. 4, 19–20, Rule 6)**:
-   - Default context/baselines to neutral gray; reserve vivid accent color to highlight the focal finding.
-   - Cap qualitative palettes at **`3–5` categories** (hard max **`8`**, **Okabe–Ito**); for `>8` items, color by parent group and **direct-label** focal items. Ban `jet`/`rainbow` and neon oversaturated large fills; center diverging scales strictly at the neutral reference (`TwoSlopeNorm(vcenter=0)`).
-   - **Thin-Element CVD Law**: Colors collapse on thin lines and tiny dots (especially under CVD)—thicken lines, pair color with solid shapes, **order legend entries to match the visual data rank** (never alphabetical!), and **eliminate legends via direct labeling** whenever possible (using a slightly darker hue shade for thin text labels than for area fills).
-4. **Balanced Context Grids & Multi-Panel Alignment (Ch. 21, 23, 26)**:
-   - Draw light-gray major gridlines **perpendicular to the variable of interest** (horizontal for time series/vertical bars; vertical for horizontal bars/dot plots; **`x = y` diagonal ONLY without rectangular grid** for paired scatters). Never strip context so far that bars/facets float in space.
-   - **Small Multiples**: Enforce identical axis ranges across facets and logical panel ordering. **Compound Figures**: Enforce one **unified visual language** (identical category colors and left-to-right order across all panels), aligned spines/baselines, and discreet page-number-style `a, b` / `A, B` labels.
-   - **Ban Gratuitous & Static 3D** (Ch. 26): Replace 3D pies/bars/scatters with 2D Trellis/facets or multi-encoding 2D plots (for 3D proteins/nucleic acids/complexes, delegate to `biomolecular-structure-viewer` Mol* sidecar + `sidecar://` pill link when installed, falling back to `pymol` only for static manuscript renders).
+### Phase 0: 5-Gate Visual Assertion-Evidence Audit ([figure-table-assertion-evidence-audit.md](./references/figure-table-assertion-evidence-audit.md))
+Before coding or polishing any visual (inspecting existing `.png` renders via `read_file` or decomposing multi-page `.pdf`s via `paper-processing` when installed), test all 5 gates—if Gates 1–4 fail, refactor, inline, or cut:
+1. **Existence & Right Medium**: `<= 4` flat numbers $\to$ **inline prose**; exact decimal lookup $\to$ **Booktabs Table**; trends, distributions, scaling, Pareto fronts $\to$ **Figure** (**zero duplicate main-text table + plot**).
+2. **One-Sentence Claim**: Complete verb-driven finding (*what it proves*, never `"Ablation study"`).
+3. **Unique Story Slot & Panel Unity**: `Assertion 1 → Assertion K` reconstructs `[BUT] → [HOW] → [THEREFORE] → [WHY] → [SCOPE]`; every compound sub-panel is cited and shares one umbrella claim.
+4. **Unbroken Visual Inference Bridge**: Shared baselines, aligned facet scales, explicit uncertainty/CIs, and honest `"But, yes"` calibration to outliers.
+5. **`<2 s` Signal-to-Noise**: Upgrade accuracy+latency tables to **2D Pareto plots**, tall `90%` bars to **$\Delta$ contrast plots**, and code-box `Fig. 1`s to **`[BUT] Bottleneck (a) → [THEREFORE] Mechanism (b)`**. Emit the **Visual Audit Ledger** (`KEEP` / `REFACTOR` / `SPLIT` / `MERGE` / `INLINE TO PROSE` / `DEMOTE OR DELETE`).
 
----
+### Phase 1: Medium Adaptation & Repeatable Code ([publication_rcparams.py](./resources/publication_rcparams.py))
+- **Triage `Wrong → Bad → Ugly`**: Fix broken math/units/impossible KDE tails (`Wrong`) and perceptual distortions (`Bad`) before cosmetic polish (`Ugly`).
+- **Scripted & Seeded**: Generate figures from tidy data with explicit `np.random.default_rng(42)` and `apply_publication_style()` (`pdf.fonttype = 42`, `savefig.bbox = "standard"`).
+- **Never Copy-Paste Paper Figures Into Slides**:
+  - **Paper**: Exact physical column width (`figsize_for("single")` = `3.5 in`, `"double"` = `7.0 in`), **`7–9 pt` fonts**, included in LaTeX at `scale=1.0`.
+  - **Oral Slides (`16:9` Alley Assertion-Evidence)**: Rebuild from scratch with a `1–2` line (`8–14` word) **full-sentence Assertion headline**, **`14–18 pt` horizontal text**, `2.0–3.0 pt` lines, and zero bullet lists.
 
-### Phase 4: Titles, Self-Contained Captions, Clean Tables, & File Formats (Wilke Ch. 22, 27 · Rougier Rule 4)
+### Phase 2: Automatic Domain & Chart Routing ([ml-and-neuroscience-figure-workflows.md](./references/ml-and-neuroscience-figure-workflows.md) · [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md))
+Auto-dispatch by content without waiting for user tool names:
+1. **`Figure 1` / Conceptual / Paradigm Schematics**:
+   - Run `figure_asset_atlas.py fig1 -q "..." --tier oral,spotlight --include-rivals` (normative exemplars + anti-clone check), `tikz -q "..."` (`OpenTikZ` `.tex` + `edit_contract`), and `bioicons -q "..."` (`CC0`/`MIT`/`CC-BY` vector `.svg` icons). **Strictly ban uneditable raster text-to-image PNGs!**
+2. **Brain / Neuroscience Quantitative Data**:
+   - Auto-select `python-ggseg` (2D atlas polygons), `yabplot` / `nilearn` / `pycortex` (3D surfaces/flatmaps), `brainglobe-heatmap` (Allen CCF slices), `mne` (joint topomaps), optimal-leaf-ordered rasters + PSTHs, and **shaded Noise-Ceiling (`NC`) bands**.
+   - For 3D proteins/complexes, use `biomolecular-structure-viewer` (`sidecar://`) first, falling back to `pymol` only for static print plates.
+3. **Quantitative Encoding Essentials** (full matrix in [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md)):
+   - **Amounts & Ratios**: Linear bars/areas **start at `0`**; Cleveland dots for tight non-zero ranges; **ratios/fold-changes ALWAYS on log scale anchored at `1`**.
+   - **Distributions & Uncertainty**: Prefer sina/violin/boxplot/ECDF/ridgelines (ban `Mean ± 2·SD` spread bars and overlapping histograms); plot **contrast CIs directly vs. $\Delta = 0$** (use $t_{0.975, N-1}$ for small-$N$ cohorts; never eyeball overlapping group error bars).
+   - **Multi-Panel & Tight Labels**: Allocate **`45–60%` area** to the Hero Panel on asymmetric plates and resolve tight direct labels with `adjustText` / `matplotlib-label-lines`.
 
-1. **One-Title Rule, Declarative Takeaway Captions, & Prose Symbiosis (Ch. 22.1–22.2, Rule 4)**:
-   - **Manuscripts / Books (Caption Below Figure)**: **Omit top titles inside the figure canvas**; open the caption with a **bold declarative takeaway sentence stating the finding** (`"Figure 3. Spectral gating preserves constant loss up to 128k tokens."` — **never** a descriptive catalog phrase like `"This figure shows..."` or `"Relationship between X and Y"`, except concise functional titles on conceptual architecture schematics). Follow immediately with complete panel `(a)–(c)` / axis / unit / encoding keys, sample size $n$, and exact error-bar definition (`mean ± SEM`, `95% CI`) so the visual is **100% self-contained** without reading the main text.
-   - **Prose ⇄ Visual Lock**: Ensure every figure/sub-panel and table is cited in sequential order in prose, never duplicate the exact same data in both a main-text table and a main-text figure, and lock 100% identical method names, acronyms, and math symbols ($\beta$, $\lambda$) between figure labels/legends and manuscript prose (ban leaked run IDs like `Ours-v2`).
-   - Always include **units** on quantitative axis/legend titles (`Latency (ms)`); omit obvious redundant titles (`2020, 2022` needs no `Time (years AD)`).
-2. **Wilke's 6 Rules for Publication Tables (Ch. 22.3)**:
-   - **(1) Zero vertical lines**; **(2) Zero horizontal lines between data rows** (top/header/bottom rules or subtle row tint only); **(3) Left-align text, right-align numbers with uniform decimals**, center single chars; **(4) Align column headers identically with their data** (right-align headers over number columns!); **(5) Sort rows/columns purposefully**; **(6) Place Table Captions ABOVE the table** (and Figure Captions BELOW).
-3. **File Format Discipline (Ch. 27)**:
-   - Export **`PDF` (`pdf.fonttype=42`)** for print/LaTeX (set `rasterized=True` on multi-hundred-thousand-point scatter layers so PDF viewers stay instant!) or **`SVG`** for web/schematics; use lossless **`PNG` (`≥300–600 DPI`) / `TIFF`** for bitmaps; **STRICTLY BAN `JPEG`** for any plot, schematic, line art, or text.
+### Phase 3: Color, Typography, Captions & Booktabs Tables ([design-principles-tables-and-storytelling.md](./references/design-principles-tables-and-storytelling.md))
+- **Color & CVD Modes**: Use neutral gray for context and vivid accent for focal findings (`<= 8` categories, `OKABE_ITO` + solid marker shapes + direct labels; ban `jet`/`rainbow` and static 3D; center diverging maps via `TwoSlopeNorm(vmin=-m, vcenter=0, vmax=m)`).
+  - Verify categorical series via `audit-palette --mode qualitative` (CIE $\Delta E^*_{ab} \ge 12$, `WCAG >= 2.1`, paired with shapes/direct labels) and grayscale-only ramps via `--mode sequential` ($\Delta L^* \ge 10$, `WCAG >= 3.0`).
+- **Captions & Booktabs Tables**: Omit top canvas titles on paper plots; place a **self-contained declarative takeaway caption below** figures (units, $n$, error-bar definition). Format tables with **zero vertical lines**, **zero inter-row lines**, **right-aligned numbers and numeric headers**, and **caption above**.
+- **Formats**: Export TrueType `.pdf` (`rasterized=True` on `>100k`-point scatter layers) or `.svg` + lossless `>=300 DPI` `.png`; **strictly ban `.jpeg`**.
 
----
-
-### Phase 5: Mandatory Post-Render Visual Inspection Gate
-
-After executing any figure generation script, **ALWAYS export a lossless `.png` (`≥300 DPI`) alongside vector `.pdf`/`.svg` and call `read_file` on the rendered `.png`** to pass all 10 checks before delivering:
-- [ ] **Zero `Wrong` / `Bad` defects**: No negative KDE tails, `>100%` pies, truncated linear bars, log-scale amount bars, radius-scaled bubbles, or overlapping-CI significance guesses?
-- [ ] **Proportional & Balanced Typography**: Text (`7–9 pt` paper / `14–18 pt` slide) and markers balanced and legible when viewed at true `3.5 in` / `7.0 in` physical width; zero rotated category labels?
-- [ ] **Zero Collisions / Clipping**: No cut-off labels, colliding direct annotations, or legends occluding data?
-- [ ] **Color & CVD Integrity**: Gray context + purposeful accent; `≤8` Okabe–Ito categories; zero `jet`/`rainbow`; zero-centered diverging norm; thin text darker than fill?
-- [ ] **Legend-Free or Rank-Matched**: Direct-labeled where feasible, or legend entries ordered to match visual data rank?
-- [ ] **Solid Shapes & Clean Context**: Filled bars/shaded boxes/solid markers; light perpendicular grid (or `x = y` diagonal on paired scatters)?
-- [ ] **Multi-Panel Coherence**: Shared facet scales; aligned compound axes; unified category colors & left-to-right ordering across panels; discreet consistent `a, b` labels?
-- [ ] **Title, Caption & Table Compliance**: No duplicate top title on paper figures; self-contained Rule 4 caption below figure (or Booktabs caption above table with zero vertical/inter-row lines and right-aligned numeric headers)?
-- [ ] **Cross-Artifact Value, Protocol & Sign Lock**: Plotted bar/dot values, subgroup rankings, sample sizes ($n$), and caption directional claims match companion main/appendix tables (`Protocol P1/P2` badged explicitly; zero pooled-vs-stratified sign inversions)?
-- [ ] **Deterministic Post-Render Geometry, Font, Palette & Panel-Crop QA + Blind Reader Check**:
-  - Run `audit_matplotlib_figure(fig)` + `export_panel_crops(fig, out_dir)` from `publication_rcparams.py` (checking `text-text`, `text-spine` crossings, `1.5 pt` multi-panel grid alignment, `< 5 pt` shrunk labels, and exporting native-DPI per-panel PNG crops so `read_file` inspects dense subplots without whole-page downscaling!), plus `figure_asset_atlas.py audit-render <fig.pdf|fig.svg>` (verifying `CTM × Tm` physical glyph sizes and zero Type-3 fonts) and `figure_asset_atlas.py audit-palette --colors ...` (WCAG contrast + CIE $\Delta L^* \ge 10$ grayscale separability).
-  - For `Figure 1` / primary discovery figures, pass **only** the rendered `.png` (stripping manuscript title and claim caption) to a read-only subagent asking: *(1) What is the primary contrast? (2) Which method/regime wins? (3) Are any individual counterexamples or zero-crossing CIs visible? (4) Which label/encoding is ambiguous?* Refactor visual hierarchy if the blind readout misses your intended claim!
-- [ ] **Lossless Format & Repeatability**: Saved as TrueType vector `.pdf`/`.svg` + lossless `.png` (never `.jpeg`), generated from a seeded repeatable script?
-- [ ] **Iterated Until Clean**: Re-run and re-inspect if *any* visual flaw appears.
+### Phase 4: Mandatory Post-Render Visual & Geometry QA Gate
+Before delivering any generated figure:
+1. Run `audit_matplotlib_figure(fig)` + `export_panel_crops(fig, out_dir)` from `publication_rcparams.py` (catches `text-text` overlaps, `text-spine` crossings, `<5 pt` text, and `>1.5 pt` spine misalignments), plus `figure_asset_atlas.py audit-render <fig.pdf|fig.svg> --strict`.
+2. **Visually inspect** the rendered `.png` (and per-panel crops on dense plates) via `read_file` to confirm zero clipped/colliding labels, exact protocol/sign match with manuscript tables, and `<2 s` claim legibility (running a caption-stripped read-only subagent check on flagship `Figure 1` / discovery plates). Iterate until 100% clean.

@@ -17,8 +17,12 @@ Follows Antigravity Generative UI conventions:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping, Sequence
+import html as html_lib
 import json
-from pathlib import Path
+import pathlib
+import sys
+from typing import Any
 
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
@@ -184,14 +188,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const padX = 64, padY = 42;
 
       // 1. Chronological Timeline Layout (X = Year, Y = Role band + deterministic spread)
-      const years = nodes.map(n => n.year).filter(y => y && y > 1950);
+      const years = nodes.map(n => n.year).filter(y => y && y >= 1800);
       const minY = years.length ? Math.min(...years) : 2018;
       const maxY = years.length ? Math.max(...years) : 2026;
       const spanY = Math.max(1, maxY - minY);
 
       const byYear = new Map();
       nodes.forEach(n => {
-        const y = (n.year && n.year > 1950) ? n.year : Math.round((minY + maxY) / 2);
+        const y = (n.year && n.year >= 1800) ? n.year : Math.round((minY + maxY) / 2);
         if (!byYear.has(y)) byYear.set(y, []);
         byYear.get(y).push(n);
       });
@@ -228,7 +232,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           const s = nodeMap.get(e.source), t = nodeMap.get(e.target);
           let dx = t.fx - s.fx, dy = t.fy - s.fy;
           let dist = Math.sqrt(dx * dx + dy * dy) || 1;
-          let targetDist = e.type === 'specter2_similar' ? 120 : 85;
+          let targetDist = (e.type === 'specter2_similar' || e.type === 'openalex_related') ? 120 : 85;
           let k = (dist - targetDist) * 0.04 * alpha;
           s.fx += (dx / dist) * k; s.fy += (dy / dist) * k;
           t.fx -= (dx / dist) * k; t.fy -= (dy / dist) * k;
@@ -302,7 +306,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       // Draw subtle year ticks in timeline mode
       if (layoutMode === 'timeline') {
-        const years = nodes.map(n => n.year).filter(y => y && y > 1950);
+        const years = nodes.map(n => n.year).filter(y => y && y >= 1800);
         if (years.length) {
           const minY = Math.min(...years), maxY = Math.max(...years);
           const spanY = Math.max(1, maxY - minY);
@@ -335,7 +339,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
         ctx.save();
         ctx.beginPath();
-        if (e.type === 'specter2_similar') {
+        if (e.type === 'specter2_similar' || e.type === 'openalex_related') {
           ctx.setLineDash([4, 4]);
           ctx.strokeStyle = '#CC79A7';
         } else {
@@ -617,35 +621,45 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 """
 
 
-def render_html(graph_data: dict, mode: str = "standalone", title: str = "Citation Lineage Map") -> str:
-    compact_nodes = []
-    for n in graph_data.get("nodes", []):
-        compact_nodes.append(
-            {
-                "canonical_id": n.get("canonical_id"),
-                "role": n.get("role", "semantic_sibling"),
-                "title": n.get("title"),
-                "authors": (n.get("authors") or [])[:8],
-                "year": n.get("year"),
-                "venue": n.get("venue"),
-                "is_published_venue": bool(n.get("is_published_venue")),
-                "doi": n.get("doi"),
-                "arxiv_id": n.get("arxiv_id"),
-                "citation_count": n.get("citation_count", 0),
-                "influential_citation_count": n.get("influential_citation_count", 0),
-                "seed_overlap": n.get("seed_overlap", 0),
-                "is_retracted": bool(n.get("is_retracted")),
-                "tldr": n.get("tldr"),
-                "abstract": (n.get("abstract") or "")[:450] if not n.get("tldr") else None,
-                "url": n.get("url"),
-            }
-        )
-
+def render_html(
+    graph_data: Mapping[str, Any],
+    mode: str = "standalone",
+    title: str = "Citation Lineage Map",
+) -> str:
+    """Renders a self-contained interactive HTML citation lineage map safely."""
+    compact_nodes = [
+        {
+            "canonical_id": n.get("canonical_id"),
+            "role": n.get("role", "semantic_sibling"),
+            "title": n.get("title"),
+            "authors": list(n.get("authors") or []),
+            "year": n.get("year"),
+            "venue": n.get("venue"),
+            "is_published_venue": bool(n.get("is_published_venue")),
+            "doi": n.get("doi"),
+            "arxiv_id": n.get("arxiv_id"),
+            "citation_count": n.get("citation_count"),
+            "influential_citation_count": n.get("influential_citation_count", 0),
+            "seed_overlap": n.get("seed_overlap", 0),
+            "is_retracted": bool(n.get("is_retracted")),
+            "tldr": n.get("tldr"),
+            "abstract": (n.get("abstract") or "")[:450] if not n.get("tldr") else None,
+            "url": n.get("url"),
+        }
+        for n in graph_data.get("nodes", [])
+    ]
     payload = {
         "seeds": [{"canonical_id": s.get("canonical_id")} for s in graph_data.get("seeds", [])],
         "nodes": compact_nodes,
         "edges": graph_data.get("edges", []),
     }
+    safe_title = html_lib.escape(title, quote=True)
+    safe_graph_json = (
+        json.dumps(payload, ensure_ascii=False)
+        .replace("</", "<\\/")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
 
     if mode == "inline":
         body_class = "bg-transparent text-[var(--foreground)] antialiased p-0 m-0"
@@ -658,25 +672,23 @@ def render_html(graph_data: dict, mode: str = "standalone", title: str = "Citati
         grid_class = "grid-cols-1 lg:grid-cols-3"
         canvas_height = "560"
 
-    # Replace CANVAS_HEIGHT on canvas vs inspector cleanly: canvas gets col-span-2!
-    html = (
-        HTML_TEMPLATE.replace("__TITLE__", title)
+    rendered = (
+        HTML_TEMPLATE.replace("__TITLE__", safe_title)
         .replace("__BODY_CLASS__", body_class)
         .replace("__WRAPPER_CLASS__", wrapper_class)
         .replace("__GRID_CLASS__", grid_class)
         .replace("__CANVAS_HEIGHT__", canvas_height)
         .replace("__TOTAL_NODES__", str(len(compact_nodes)))
-        .replace("__GRAPH_JSON__", json.dumps(payload, ensure_ascii=False))
+        .replace("__GRAPH_JSON__", safe_graph_json)
     )
-    # Give canvas 2/3 width on multi-column layout
-    html = html.replace(
+    return rendered.replace(
         'class="relative rounded border border-[var(--card-border)] bg-[var(--card)] overflow-hidden"',
         'class="relative md:col-span-2 lg:col-span-2 rounded border border-[var(--card-border)] bg-[var(--card)] overflow-hidden"',
     )
-    return html
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
     parser = argparse.ArgumentParser(description="Render interactive citation map HTML from lineage JSON.")
     parser.add_argument("graph_json", help="Input JSON generated by scholarly_graph.py lineage")
     parser.add_argument("--output", "-o", required=True, help="Output HTML file path")
@@ -687,15 +699,22 @@ def main() -> None:
         help="standalone (560px side-pane explorer) or inline (<=395px total height for <agent-embed>)",
     )
     parser.add_argument("--title", default="Citation Lineage & Discovery Map", help="Document title")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    data = json.loads(Path(args.graph_json).expanduser().read_text(encoding="utf-8"))
-    html = render_html(data, mode=args.mode, title=args.title)
-    out = Path(args.output).expanduser()
+    src = pathlib.Path(args.graph_json).expanduser()
+    if not src.is_file():
+        sys.stderr.write(f"Graph JSON not found: {src}\n")
+        return 2
+    data = json.loads(src.read_text(encoding="utf-8"))
+    html_out = render_html(data, mode=args.mode, title=args.title)
+    out = pathlib.Path(args.output).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(html, encoding="utf-8")
-    print(f"Rendered {args.mode} interactive citation map ({len(data.get('nodes', []))} nodes) -> {out}")
+    out.write_text(html_out, encoding="utf-8")
+    sys.stdout.write(
+        f"Rendered {args.mode} interactive citation map ({len(data.get('nodes', []))} nodes) -> {out}\n"
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

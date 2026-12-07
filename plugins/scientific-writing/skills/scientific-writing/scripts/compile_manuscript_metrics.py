@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-r"""Single-source manuscript metric macro compiler, heterogeneity decomposer, and claim diff tool.
+r"""Single-source manuscript metric macro compiler, heterogeneity decomposer, and statcheck CLI.
 
 Bridges Stage-2 experimental JSON outputs (`scientific-computing`) and Stage-3
-LaTeX manuscripts (`scientific-writing`) with three deterministic subcommands:
-1. `init-template`: Emits a starter `metrics_registry.json` binding Protocol IDs
-   (`P1`, `P2`), provenance SHAs, per-unit paired deltas/weights, and claims.
+LaTeX manuscripts (`scientific-writing`) with four deterministic subcommands:
+1. `init-template`: Emits a starter `metrics_registry.json` binding 8-tuple
+   Protocol IDs (`P1`, `P2`), provenance SHAs, per-unit deltas/weights, and claims.
 2. `compile`: Validates `P1/P2` protocol bindings, decomposes pooled-vs-macro
-   sign reversals into exact sample-weight covariance vs. unit outlier leverage
-   (Kitagawa covariance identity + Leave-One-Unit-Out jackknife), checks single-
-   cohort dependency, evaluates claim predicates, and emits `metrics_macros.tex`
-   (`\Metric{<id>}`).
-3. `diff`: Compares `old` vs. `new` registries to pinpoint flipped claims and
-   newly exposed sign reversals, deterministically recommending `TIER_1` numeric
-   sync vs. `TIER_3` holistic manuscript reconstruction.
+   sign reversals (Kitagawa covariance identity + Leave-One-Unit-Out jackknife),
+   enforces random/0-param floors, scale symmetry, and construct naming, and
+   emits collision-safe `metrics_macros.tex` (`\Metric{<id>}`).
+3. `diff`: Compares `old` vs. `new` registries for added/removed/modified/flipped
+   claims and sign reversals, recommending `TIER_1` vs. `TIER_3` revision.
+4. `statcheck`: Recomputes two-sided `(t, z, F, chi2)` p-values and optional
+   GRIM integer-mean granularity checks across `.tex`/`.md` manuscripts.
 """
 
 # /// script
@@ -35,17 +35,23 @@ from typing import Any
 
 VALID_PREDICATES = frozenset({
     "value_gt_threshold",
+    "value_lt_threshold",
     "pooled_gt_threshold",
+    "pooled_lt_threshold",
     "macro_gt_threshold",
+    "macro_lt_threshold",
     "ci95_lo_gt_threshold",
+    "ci95_hi_lt_threshold",
     "all_units_gt_threshold",
+    "all_units_lt_threshold",
     "majority_units_gt_threshold",
+    "majority_units_lt_threshold",
     "abs_le_threshold",
 })
 
 VALID_GENRES = frozenset({"prescriptive_method", "diagnostic_refutation"})
 
-SAFE_METRIC_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_:-]{0,63}$")
+SAFE_METRIC_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -92,19 +98,19 @@ def _require_finite_float(val: Any, label: str) -> float:
 
 
 def _compute_loco_bounds(
-    deltas: Sequence[float], norm_weights: Sequence[float], fallback: float
+    deltas: Sequence[float], raw_weights: Sequence[float], fallback: float
 ) -> tuple[float, float]:
-    """Computes min/max leave-one-unit-out weighted means across S units."""
+    """Computes min/max leave-one-unit-out weighted means directly from unnormalized weights."""
     count = len(deltas)
     if count <= 1:
         return (fallback, fallback)
     loco_vals: list[float] = []
     for drop_idx in range(count):
-        rem_w = 1.0 - norm_weights[drop_idx]
-        if rem_w <= 1e-12:
+        rem_w = sum(raw_weights[i] for i in range(count) if i != drop_idx)
+        if rem_w <= 0.0:
             continue
         rem_num = sum(
-            norm_weights[i] * deltas[i] for i in range(count) if i != drop_idx
+            raw_weights[i] * deltas[i] for i in range(count) if i != drop_idx
         )
         loco_vals.append(rem_num / rem_w)
     if not loco_vals:
@@ -157,7 +163,7 @@ def decompose_unit_effects(
     pooled = sum(w * d for w, d in zip(norm_w, deltas))
     cov_shift = pooled - macro
     pos_frac = sum(1 for d in deltas if d > 0.0) / count
-    loco_lo, loco_hi = _compute_loco_bounds(deltas, norm_w, pooled)
+    loco_lo, loco_hi = _compute_loco_bounds(deltas, raw_w, pooled)
 
     sign_flip = (pooled > 0.0 > macro) or (pooled < 0.0 < macro)
     loco_flip = (pooled > 0.0 and loco_lo <= 0.0) or (
@@ -215,7 +221,11 @@ def _extract_floor_and_scale_meta(
     raw_end_ci = entry.get("heldout_endpoint_ci95")
     end_ci: tuple[float, float] | None = None
     if raw_end_ci is not None:
-        if not isinstance(raw_end_ci, Sequence) or len(raw_end_ci) != 2:
+        if (
+            isinstance(raw_end_ci, (str, bytes))
+            or not isinstance(raw_end_ci, Sequence)
+            or len(raw_end_ci) != 2
+        ):
             raise ValueError(f"metrics[{mid}].heldout_endpoint_ci95 must have length 2.")
         lo = _require_finite_float(raw_end_ci[0], f"metrics[{mid}].heldout_endpoint_ci95[0]")
         hi = _require_finite_float(raw_end_ci[1], f"metrics[{mid}].heldout_endpoint_ci95[1]")
@@ -223,8 +233,17 @@ def _extract_floor_and_scale_meta(
             raise ValueError(f"metrics[{mid}].heldout_endpoint_ci95 lo > hi ({lo} > {hi}).")
         end_ci = (lo, hi)
 
-    forb_raw = entry.get("forbidden_prose_terms") or []
-    forb = [str(t).strip() for t in forb_raw if str(t).strip()]
+    n_uniq_raw = entry.get("feature_n_unique")
+    n_uniq: int | None = None
+    if n_uniq_raw is not None:
+        if isinstance(n_uniq_raw, bool) or not isinstance(n_uniq_raw, int) or n_uniq_raw < 1:
+            raise ValueError(f"metrics[{mid}].feature_n_unique must be an int >= 1.")
+        n_uniq = n_uniq_raw
+
+    forb_raw = entry.get("forbidden_prose_terms")
+    if isinstance(forb_raw, (str, bytes)):
+        raise ValueError(f"metrics[{mid}].forbidden_prose_terms must be a sequence of strings.")
+    forb = [str(t).strip() for t in (forb_raw or []) if str(t).strip()]
     return {
         "primary_benchmark": bool(entry.get("primary_benchmark", False)),
         "higher_is_better": bool(entry.get("higher_is_better", True)),
@@ -232,6 +251,8 @@ def _extract_floor_and_scale_meta(
         "zero_param_prior_floor": _opt_float(entry, "zero_param_prior_floor", mid),
         "holm_p_vs_floor": holm_p,
         "feature_iqr": feat_iqr,
+        "feature_n_unique": n_uniq,
+        "constant_feature": bool(entry.get("constant_feature", False)),
         "t0_gap": _opt_float(entry, "t0_gap", mid),
         "tend_gap": _opt_float(entry, "tend_gap", mid),
         "unstandardized_shared_temperature": bool(
@@ -250,7 +271,7 @@ def _evaluate_metric_entry(
     """Validates and resolves one metric record from the registry."""
     mid = str(entry.get("id", "")).strip()
     if not SAFE_METRIC_ID_RE.match(mid):
-        raise ValueError(f"Invalid metric id {mid!r}; use [A-Za-z0-9_:-].")
+        raise ValueError(f"Invalid metric id {mid!r}; use [A-Za-z][A-Za-z0-9_-]* (':' reserved).")
     pid = str(entry.get("protocol_id", "")).strip()
     if pid not in protocols:
         raise ValueError(f"Metric {mid!r} references unknown protocol_id {pid!r}.")
@@ -334,73 +355,151 @@ def _eval_predicate_bool(
     cid: str,
 ) -> bool:
     """Computes boolean satisfaction for a validated claim predicate."""
-    if pred == "value_gt_threshold":
-        return float(mrec["value"]) > thresh
-    if pred == "abs_le_threshold":
-        return abs(float(mrec["value"])) <= thresh
+    val = float(mrec["value"])
+    scalar_map = {
+        "value_gt_threshold": val > thresh,
+        "value_lt_threshold": val < thresh,
+        "abs_le_threshold": abs(val) <= thresh,
+    }
+    if pred in scalar_map:
+        return scalar_map[pred]
     if pred == "ci95_lo_gt_threshold":
         if mrec["ci95_lo"] is None:
             raise ValueError(f"Claim {cid!r} requires ci95_lo on {mrec['id']!r}.")
         return float(mrec["ci95_lo"]) > thresh
+    if pred == "ci95_hi_lt_threshold":
+        if mrec["ci95_hi"] is None:
+            raise ValueError(f"Claim {cid!r} requires ci95_hi on {mrec['id']!r}.")
+        return float(mrec["ci95_hi"]) < thresh
     if decomp is None or units is None:
         raise ValueError(f"Claim {cid!r} ({pred}) requires unit_deltas on {mrec['id']!r}.")
-    if pred == "pooled_gt_threshold":
-        return float(decomp["pooled_weighted"]) > thresh
-    if pred == "macro_gt_threshold":
-        return float(decomp["macro_mean"]) > thresh
-    if pred == "all_units_gt_threshold":
-        return all(u > thresh for u in units)
-    return sum(1 for u in units if u > thresh) > (len(units) / 2.0)
+    unit_map = {
+        "pooled_gt_threshold": float(decomp["pooled_weighted"]) > thresh,
+        "pooled_lt_threshold": float(decomp["pooled_weighted"]) < thresh,
+        "macro_gt_threshold": float(decomp["macro_mean"]) > thresh,
+        "macro_lt_threshold": float(decomp["macro_mean"]) < thresh,
+        "all_units_gt_threshold": all(u > thresh for u in units),
+        "all_units_lt_threshold": all(u < thresh for u in units),
+        "majority_units_gt_threshold": sum(1 for u in units if u > thresh) > (len(units) / 2.0),
+        "majority_units_lt_threshold": sum(1 for u in units if u < thresh) > (len(units) / 2.0),
+    }
+    return unit_map[pred]
 
 
-def _audit_floor_and_genre_gates(
-    m_out: Mapping[str, Any], paper_genre: str, warnings: list[dict[str, Any]]
+def _audit_feature_degeneracy(
+    m_out: Mapping[str, Any], is_presc: bool, is_prim: bool, warnings: list[dict[str, Any]]
 ) -> None:
-    """Checks analytical random / 0-param floors and degenerate constant-feature strata."""
+    """Distinguishes true constant-feature ties (`n_unique == 1`) from sparse zero-IQR features."""
     mid = str(m_out["id"])
-    val = float(m_out["value"])
-    hib = bool(m_out["higher_is_better"])
-    is_presc = paper_genre == "prescriptive_method"
-    is_prim = bool(m_out["primary_benchmark"])
-
     iqr = m_out.get("feature_iqr")
-    if iqr is not None and iqr <= 1e-12:
+    n_uniq = m_out.get("feature_n_unique")
+    is_const = bool(m_out.get("constant_feature")) or (n_uniq is not None and n_uniq <= 1)
+    if is_const or (iqr is not None and iqr <= 1e-12 and n_uniq is None):
         warnings.append({
             "code": "DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE",
             "target": mid,
             "blocking": is_presc and is_prim,
             "message": (
-                f"Metric {mid!r} lies in a zero-IQR stratum (feature_iqr={iqr:.4g}); "
-                "clamped features yield constant ties equal to Exact Uniform Random expectation."
+                f"Metric {mid!r} has constant/zero-IQR feature dispersion "
+                f"(feature_iqr={iqr}, feature_n_unique={n_uniq}); constant predictions equal "
+                "Exact Uniform Random tie expectation (pass `feature_n_unique>=2` if sparse binary)."
+            ),
+        })
+    elif iqr is not None and iqr <= 1e-12 and n_uniq is not None and n_uniq >= 2:
+        warnings.append({
+            "code": "SPARSE_ZERO_IQR_FEATURE_NOTE",
+            "target": mid,
+            "blocking": False,
+            "message": (
+                f"Metric {mid!r} has feature_iqr=0 with {n_uniq} distinct values (sparse/heavy-zero "
+                "feature); verify non-trivial tie fraction and floor separation directly."
             ),
         })
 
-    failures: list[str] = []
-    for label, key in (
-        ("Uniform Random", "uniform_random_floor"),
-        ("0-Param Prior", "zero_param_prior_floor"),
-    ):
+
+_PRIMARY_FLOOR_ANCHOR_KEYS: tuple[str, ...] = (
+    "uniform_random_floor",
+    "zero_param_prior_floor",
+    "holm_p_vs_floor",
+    "heldout_endpoint_ci95",
+    "heldout_holm_p",
+    "ci95_lo",
+    "ci95_hi",
+    "unit_deltas",
+)
+
+
+def _audit_floor_and_genre_gates(
+    m_out: Mapping[str, Any], paper_genre: str, warnings: list[dict[str, Any]]
+) -> None:
+    """Checks analytical random / 0-param floors and unverified primary benchmarks."""
+    mid, val, hib = str(m_out["id"]), float(m_out["value"]), bool(m_out["higher_is_better"])
+    is_presc, is_prim = (paper_genre == "prescriptive_method"), bool(m_out["primary_benchmark"])
+    _audit_feature_degeneracy(m_out, is_presc, is_prim, warnings)
+    if is_prim and is_presc and not any(m_out.get(k) is not None for k in _PRIMARY_FLOOR_ANCHOR_KEYS):
+        warnings.append({
+            "code": "UNVERIFIED_PRIMARY_BENCHMARK_FLOOR",
+            "target": mid,
+            "blocking": True,
+            "message": f"Prescriptive primary metric {mid!r} lacks analytical floors, CIs, or unit deltas.",
+        })
+
+    floor_failures: list[str] = []
+    for label, key in (("Uniform Random", "uniform_random_floor"), ("0-Param Prior", "zero_param_prior_floor")):
         fl = m_out.get(key)
-        if fl is None:
-            continue
-        fval = float(fl)
-        beats = (val > fval + 1e-12) if hib else (val < fval - 1e-12)
-        if not beats:
-            failures.append(f"fails to beat {label} ({val:.4f} vs {fval:.4f})")
+        if fl is not None:
+            fval = float(fl)
+            if not ((val > fval + 1e-12) if hib else (val < fval - 1e-12)):
+                floor_failures.append(f"fails to beat {label} ({val:.4f} vs {fval:.4f})")
 
     hp = m_out.get("holm_p_vs_floor")
-    if hp is not None and float(hp) > 0.05:
-        failures.append(f"non-significant vs floor (holm_p={float(hp):.4g} > 0.05)")
-
-    if is_prim and is_presc and failures:
+    sig_failure = hp is not None and float(hp) > 0.05
+    if is_prim and is_presc and floor_failures:
+        extra = [f"non-significant vs floor (holm_p={float(hp):.4g} > 0.05)"] if sig_failure else []
         warnings.append({
             "code": "GENRE_MELTDOWN_TO_DIAGNOSTIC",
             "target": mid,
             "blocking": True,
             "message": (
-                f"Prescriptive primary metric {mid!r} {'; '.join(failures)}. "
+                f"Prescriptive primary metric {mid!r} {'; '.join(floor_failures + extra)}. "
                 "Trigger Cloud Pivot: re-frame paper_genre as 'diagnostic_refutation'!"
             ),
+        })
+    elif is_prim and is_presc and sig_failure:
+        warnings.append({
+            "code": "INSUFFICIENT_FLOOR_SEPARATION",
+            "target": mid,
+            "blocking": True,
+            "message": f"Prescriptive primary metric {mid!r} lacks statistical floor separation (holm_p={float(hp):.4g} > 0.05).",
+        })
+
+
+def _audit_heldout_endpoint_gate(
+    m_out: Mapping[str, Any], is_presc: bool, warnings: list[dict[str, Any]]
+) -> None:
+    """Checks held-out dynamical endpoints for statistical inversion or null overlap."""
+    if not (is_presc and bool(m_out["primary_benchmark"])):
+        return
+    mid, hib = str(m_out["id"]), bool(m_out["higher_is_better"])
+    end_ci, end_p = m_out.get("heldout_endpoint_ci95"), m_out.get("heldout_holm_p")
+    ci_null = end_ci is not None and float(end_ci[0]) <= 0.0 <= float(end_ci[1])
+    ci_adverse = end_ci is not None and (
+        (hib and float(end_ci[1]) < 0.0) or ((not hib) and float(end_ci[0]) > 0.0)
+    )
+    p_null = end_p is not None and float(end_p) > 0.05
+    if ci_adverse:
+        warnings.append({
+            "code": "ADVERSE_HELDOUT_DYNAMICAL_ENDPOINT",
+            "target": mid,
+            "blocking": True,
+            "message": f"Primary metric {mid!r} has a statistically adverse held-out endpoint (ci95={end_ci}).",
+        })
+    elif ci_null or p_null:
+        warnings.append({
+            "code": "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
+            "target": mid,
+            "blocking": True,
+            "message": f"Primary metric {mid!r} has a statistically null held-out endpoint (ci95={end_ci}, holm_p={end_p}).",
         })
 
 
@@ -413,13 +512,10 @@ def _audit_scale_and_construct_gates(
     """Checks t=0 scale artifacts, null held-out endpoints, and construct overclaims."""
     mid = str(m_out["id"])
     is_presc = paper_genre == "prescriptive_method"
-    t0 = m_out.get("t0_gap")
-    tend = m_out.get("tend_gap")
+    t0, tend = m_out.get("t0_gap"), m_out.get("tend_gap")
     unstd_temp = bool(m_out["unstandardized_shared_temperature"])
     if unstd_temp or (
-        t0 is not None
-        and tend is not None
-        and abs(float(t0)) >= 0.5 * max(abs(float(tend)), 1e-12)
+        t0 is not None and tend is not None and abs(float(t0)) >= 0.5 * max(abs(float(tend)), 1e-12)
     ):
         warnings.append({
             "code": "PRE_EXISTING_T0_SCALE_ARTIFACT",
@@ -432,27 +528,9 @@ def _audit_scale_and_construct_gates(
             ),
         })
 
-    end_ci = m_out.get("heldout_endpoint_ci95")
-    end_p = m_out.get("heldout_holm_p")
-    ci_null = end_ci is not None and float(end_ci[0]) <= 0.0 <= float(end_ci[1])
-    p_null = end_p is not None and float(end_p) > 0.05
-    if is_presc and bool(m_out["primary_benchmark"]) and (ci_null or p_null):
-        warnings.append({
-            "code": "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
-            "target": mid,
-            "blocking": True,
-            "message": (
-                f"Primary metric {mid!r} has a statistically null held-out endpoint "
-                f"(ci95={end_ci}, holm_p={end_p}); do not claim closed-loop gains."
-            ),
-        })
-
+    _audit_heldout_endpoint_gate(m_out, is_presc, warnings)
     if clean_tex_lower and m_out["forbidden_prose_terms"]:
-        hits = [
-            term
-            for term in m_out["forbidden_prose_terms"]
-            if term.lower() in clean_tex_lower
-        ]
+        hits = [t for t in m_out["forbidden_prose_terms"] if t.lower() in clean_tex_lower]
         if hits:
             formula = m_out["math_formula"] or "(unspecified formula)"
             warnings.append({
@@ -467,9 +545,17 @@ def _audit_scale_and_construct_gates(
 
 
 def _strip_tex_comments(tex_text: str) -> str:
-    """Strips unescaped LaTeX comments and collapses whitespace for phrase matching."""
-    body = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines())
-    return re.sub(r"\s+", " ", body).lower()
+    """Strips unescaped LaTeX comments (preserving URL `%` escapes) and collapses whitespace."""
+    url_re = re.compile(r"\\(?:url|href)\{[^{}]*\}")
+    lines: list[str] = []
+    for raw in tex_text.splitlines():
+        stash: list[str] = []
+        masked = url_re.sub(lambda m: (stash.append(m.group(0)), f"@@U{len(stash)-1}@@")[1], raw)
+        stripped = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", masked)
+        for idx, orig in enumerate(stash):
+            stripped = stripped.replace(f"@@U{idx}@@", orig)
+        lines.append(stripped)
+    return re.sub(r"\s+", " ", "\n".join(lines)).lower()
 
 
 def compile_registry(
@@ -592,7 +678,7 @@ def render_latex_macros(compiled: Mapping[str, Any]) -> str:
         f"% Auto-generated by compile_manuscript_metrics.py (git_sha: {sha}) — DO NOT EDIT",
         r"\providecommand{\Metric}[1]{%",
         r"  \ifcsname srsmetric@#1\endcsname\csname srsmetric@#1\endcsname"
-        r"\else\textbf{??#1??}\fi%",
+        r"\else\texttt{\detokenize{??#1??}}\fi%",
         r"}",
     ]
     for mid, mrec in sorted(compiled["metrics"].items()):
@@ -622,26 +708,14 @@ def render_latex_macros(compiled: Mapping[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def diff_registries(
-    old_payload: Mapping[str, Any], new_payload: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Compares old vs. new registries and recommends Tier-1 vs. Tier-3 revision.
-
-    Args:
-        old_payload: Previously locked metrics registry dictionary.
-        new_payload: Updated metrics registry dictionary after new runs.
-
-    Returns:
-        Diff report listing changed metric values, flipped claims, newly exposed
-        sign reversals, and deterministic `recommended_revision_tier`.
-    """
-    old_c = compile_registry(old_payload)
-    new_c = compile_registry(new_payload)
-
+def _compare_registry_metrics(
+    old_metrics: Mapping[str, Any], new_metrics: Mapping[str, Any]
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Computes value shifts and newly exposed sign flips across shared metric IDs."""
     changed_metrics: list[dict[str, Any]] = []
     new_sign_flips: list[str] = []
-    for mid, new_m in sorted(new_c["metrics"].items()):
-        old_m = old_c["metrics"].get(mid)
+    for mid, new_m in sorted(new_metrics.items()):
+        old_m = old_metrics.get(mid)
         if old_m is None:
             continue
         delta = float(new_m["value"]) - float(old_m["value"])
@@ -652,18 +726,32 @@ def diff_registries(
                 "new_formatted": new_m["formatted"],
                 "raw_shift": delta,
             })
-        old_flip = bool(
-            old_m["decomposition"]
-            and old_m["decomposition"]["pooled_vs_macro_sign_flip"]
-        )
-        new_flip = bool(
-            new_m["decomposition"]
-            and new_m["decomposition"]["pooled_vs_macro_sign_flip"]
-        )
+        old_flip = bool(old_m["decomposition"] and old_m["decomposition"]["pooled_vs_macro_sign_flip"])
+        new_flip = bool(new_m["decomposition"] and new_m["decomposition"]["pooled_vs_macro_sign_flip"])
         if new_flip and not old_flip:
             new_sign_flips.append(mid)
+    return changed_metrics, new_sign_flips
+
+
+def diff_registries(
+    old_payload: Mapping[str, Any], new_payload: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Compares old vs. new registries and recommends Tier-1 vs. Tier-3 revision."""
+    old_c, new_c = compile_registry(old_payload), compile_registry(new_payload)
+    changed_metrics, new_sign_flips = _compare_registry_metrics(old_c["metrics"], new_c["metrics"])
+    old_mids, new_mids = set(old_c["metrics"].keys()), set(new_c["metrics"].keys())
+    added_metrics, removed_metrics = sorted(new_mids - old_mids), sorted(old_mids - new_mids)
 
     old_claims = {c["id"]: c for c in old_c["claims"]}
+    new_claims = {c["id"]: c for c in new_c["claims"]}
+    added_claims = sorted(set(new_claims.keys()) - set(old_claims.keys()))
+    removed_claims = sorted(set(old_claims.keys()) - set(new_claims.keys()))
+    modified_claims = sorted(
+        cid
+        for cid in (set(old_claims.keys()) & set(new_claims.keys()))
+        if (old_claims[cid]["metric_id"], old_claims[cid]["predicate"], old_claims[cid]["threshold"])
+        != (new_claims[cid]["metric_id"], new_claims[cid]["predicate"], new_claims[cid]["threshold"])
+    )
     flipped_claims = [
         {
             "id": nc["id"],
@@ -675,14 +763,22 @@ def diff_registries(
         for nc in new_c["claims"]
         if nc["id"] in old_claims and old_claims[nc["id"]]["holds"] != nc["holds"]
     ]
+    structural_change = bool(
+        added_metrics or removed_metrics or added_claims or removed_claims
+        or modified_claims or old_c["paper_genre"] != new_c["paper_genre"]
+    )
     same_sha = (
         old_c["provenance_git_sha"] == new_c["provenance_git_sha"]
         and old_c["provenance_git_sha"] != "unknown"
         and not changed_metrics
+        and not structural_change
     )
     tier = (
         "TIER_3_HOLISTIC_RECONSTRUCTION"
-        if (flipped_claims or new_sign_flips or not new_c["clean"])
+        if (
+            flipped_claims or removed_claims or modified_claims or removed_metrics
+            or old_c["paper_genre"] != new_c["paper_genre"] or new_sign_flips or not new_c["clean"]
+        )
         else "TIER_1_NUMERIC_SYNC"
     )
     return {
@@ -690,6 +786,11 @@ def diff_registries(
         "new_git_sha": new_c["provenance_git_sha"],
         "identical_stale_snapshot_warning": same_sha,
         "changed_metrics": changed_metrics,
+        "added_metrics": added_metrics,
+        "removed_metrics": removed_metrics,
+        "added_claims": added_claims,
+        "removed_claims": removed_claims,
+        "modified_claims": modified_claims,
         "flipped_claims": flipped_claims,
         "newly_exposed_sign_reversals": new_sign_flips,
         "recommended_revision_tier": tier,
@@ -783,27 +884,34 @@ def _reg_inc_beta(a: float, b: float, x: float) -> float:
 
 
 def _reg_upper_gamma(a: float, x: float) -> float:
-    """Computes regularized upper incomplete gamma Q(a, x) for a > 0, x >= 0."""
+    """Computes regularized upper incomplete gamma Q(a, x) accurately across all df scales."""
     if x <= 0.0:
         return 1.0
+    if a > 4000.0:
+        # Wilson-Hilferty cube-root normal transformation (<2e-6 global error for a > 4000)
+        cube = (x / a) ** (1.0 / 3.0)
+        mu = 1.0 - 1.0 / (9.0 * a)
+        sigma = 1.0 / (3.0 * math.sqrt(a))
+        z = (cube - mu) / sigma
+        return 0.5 * math.erfc(z / math.sqrt(2.0))
     lg = math.lgamma(a)
     if x < a + 1.0:
         ap = a
         term = 1.0 / a
         total = term
-        for _ in range(160):
+        for _ in range(10000):
             ap += 1.0
             term *= x / ap
             total += term
-            if abs(term) < abs(total) * 1e-13:
+            if abs(term) < abs(total) * 1e-14:
                 break
-        return max(0.0, 1.0 - total * math.exp(-x + a * math.log(x) - lg))
+        return max(0.0, min(1.0, 1.0 - total * math.exp(-x + a * math.log(x) - lg)))
     tiny = 1e-30
     b = x + 1.0 - a
     c = 1.0 / tiny
     d = 1.0 / max(b, tiny)
     h = d
-    for i in range(1, 160):
+    for i in range(1, 10000):
         an = -i * (i - a)
         b += 2.0
         d = an * d + b
@@ -815,9 +923,9 @@ def _reg_upper_gamma(a: float, x: float) -> float:
         d = 1.0 / d
         delta = d * c
         h *= delta
-        if abs(delta - 1.0) < 1e-13:
+        if abs(delta - 1.0) < 1e-14:
             break
-    return max(0.0, math.exp(-x + a * math.log(x) - lg) * h)
+    return max(0.0, min(1.0, math.exp(-x + a * math.log(x) - lg) * h))
 
 
 def recompute_two_sided_p(
@@ -846,42 +954,108 @@ def recompute_two_sided_p(
 
 _STAT_TUPLE_RE = re.compile(
     r"(?:\b(t|F)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)|"
-    r"(?:\\chi\^2|chi2|χ²)\s*\(\s*(\d+(?:\.\d+)?)\s*\)|"
+    r"(?:chi2|χ²)\s*\(\s*(\d+(?:\.\d+)?)\s*\)|"
     r"\b(z)\b)"
-    r"\s*=\s*([+-]?\d+(?:\.\d+)?)\s*,\s*p\s*([=<>≤≥]+)\s*([0-9]*\.[0-9]+(?:[eE][+-]?\d+)?)",
+    r"\s*=\s*([+-]?\d+(?:\.\d+)?)\s*[,;]\s*p\s*(<=|>=|<|>|=|≤|≥)\s*"
+    r"((?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?)",
     flags=re.IGNORECASE,
 )
+_GRIM_INLINE_RE = re.compile(
+    r"(?:\b(?:M|mean)\s*=\s*(\d+\.\d+)\s*[,;(]\s*[nN]\s*=\s*(\d+)\b|"
+    r"\b[nN]\s*=\s*(\d+)\s*[,;]\s*(?:M|mean)\s*=\s*(\d+\.\d+)\b)"
+)
+
+
+def _normalize_stat_prose(text: str) -> str:
+    """Normalizes LaTeX math wrappers, operators, scientific notation, and comments."""
+    no_comments = "\n".join(
+        re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", ln) for ln in text.splitlines()
+    )
+    norm = no_comments.replace("$", " ")
+    norm = re.sub(r"\\(?:text|mathrm|textit|textbf)\{([^{}]*)\}", r"\1", norm)
+    norm = re.sub(r"\\chi\s*\^\s*\{?\s*2\s*\}?", "chi2", norm)
+    norm = re.sub(r"\\(?:leq|le)\b", "≤", norm)
+    norm = re.sub(r"\\(?:geq|ge)\b", "≥", norm)
+    norm = re.sub(
+        r"(\d+(?:\.\d+)?)\s*(?:\\times|×)\s*10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?",
+        r"\1e\2",
+        norm,
+    )
+    return norm.replace("\u2212", "-")
+
+
+def _half_ulp_for_p_string(rep_str: str) -> float:
+    """Computes exact half-last-place rounding tolerance for decimal or scientific p-strings."""
+    s = rep_str.strip().lower()
+    if "e" in s:
+        mant, exp_s = s.split("e", 1)
+        m_dec = len(mant.split(".")[1]) if "." in mant else 0
+        return 0.5 * (10.0 ** (int(exp_s) - m_dec))
+    dec = len(s.split(".")[1]) if "." in s else 0
+    return 0.5 * (10.0 ** (-dec))
 
 
 def _eval_reported_p_match(
     op: str, rep_p: float, rep_str: str, true_p: float
 ) -> tuple[bool, bool]:
-    """Checks `(consistent_within_rounding, decision_flip_at_0_05)` for a reported p-value."""
-    dec = len(rep_str.split(".")[1]) if "." in rep_str and "e" not in rep_str.lower() else 4
-    tol = 0.5 * (10.0 ** (-dec)) + 1e-6
-    if "<" in op or "≤" in op:
-        consistent = true_p <= rep_p + tol
-        rep_sig = rep_p <= 0.05 + 1e-9
-    elif ">" in op or "≥" in op:
-        consistent = true_p >= rep_p - tol
+    """Checks `(consistent, decision_flip_at_0_05)` respecting strict `<` vs rounded `=`/`<=`."""
+    half_ulp = _half_ulp_for_p_string(rep_str)
+    eps = 1e-12 * max(1.0, abs(rep_p))
+    if op == "<":
+        consistent = true_p < rep_p + eps
+        rep_sig = rep_p <= 0.05 + 1e-12
+    elif op in {"<=", "≤"}:
+        consistent = true_p <= rep_p + half_ulp + eps
+        rep_sig = rep_p <= 0.05 + 1e-12
+    elif op == ">":
+        consistent = true_p > rep_p - eps
+        rep_sig = False
+    elif op in {">=", "≥"}:
+        consistent = true_p >= rep_p - half_ulp - eps
         rep_sig = False
     else:
-        consistent = abs(true_p - rep_p) <= tol
+        consistent = abs(true_p - rep_p) <= half_ulp + eps
         rep_sig = rep_p < 0.05
-    decision_error = (not consistent) and (rep_sig != (true_p < 0.05))
-    return consistent, decision_error
+    decision_error = rep_sig != (true_p < 0.05)
+    return consistent, (not consistent) and decision_error
 
 
-def audit_statistical_prose(text: str) -> dict[str, Any]:
-    """Scans manuscript text for `(t, z, F, chi2, df, p)` inconsistencies (`statcheck`)."""
-    clean = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in text.splitlines())
+def _scan_inline_grim_issues(clean: str) -> list[dict[str, Any]]:
+    """Scans normalized prose for impossible integer-mean `(M = ..., N = ...)` pairs."""
+    grim_issues: list[dict[str, Any]] = []
+    for gm in _GRIM_INLINE_RE.finditer(clean):
+        mean_s = gm.group(1) or gm.group(4)
+        n_val = int(gm.group(2) or gm.group(3))
+        grep = check_grim_mean(mean_s, n_val)
+        if grep["applicable"] and not grep["reachable"]:
+            grim_issues.append({
+                "code": "GRIM_GRANULARITY_IMPOSSIBLE",
+                "expr": gm.group(0),
+                "mean": mean_s,
+                "sample_n": n_val,
+                "nearest_integer_sums": grep["nearest_integer_sums"],
+            })
+    return grim_issues
+
+
+def audit_statistical_prose(
+    text: str, *, check_grim: bool = False
+) -> dict[str, Any]:
+    """Scans manuscript text for `(t, z, F, chi2, df, p)` mismatches and optional GRIM errors."""
+    clean = _normalize_stat_prose(text)
     checked: list[dict[str, Any]] = []
     issues: list[dict[str, Any]] = []
     for m in _STAT_TUPLE_RE.finditer(clean):
-        tf_kind, df1_s, df2_s, chi_df_s, z_kind, val_s, op, p_s = m.groups()
-        stat_val = float(val_s)
-        rep_p = float(p_s)
-        if tf_kind and tf_kind.lower() == "f" and df2_s:
+        tf_kind, df1_s, df2_s, chi_df_s, _, val_s, op, p_s = m.groups()
+        expr = re.sub(r"\s+", " ", m.group(0)).strip()
+        if tf_kind and tf_kind.lower() == "f" and not df2_s:
+            issues.append({"code": "STATCHECK_MALFORMED_DF", "expr": expr, "message": "F requires two dfs `F(df1, df2)`."})
+            continue
+        if tf_kind and tf_kind.lower() == "t" and df2_s:
+            issues.append({"code": "STATCHECK_MALFORMED_DF", "expr": expr, "message": "t expects one df `t(df)`."})
+            continue
+        stat_val, rep_p = float(val_s), float(p_s)
+        if tf_kind and tf_kind.lower() == "f":
             kind, df1, df2 = "f", float(df1_s), float(df2_s)
         elif tf_kind:
             kind, df1, df2 = "t", float(df1_s), 0.0
@@ -893,19 +1067,19 @@ def audit_statistical_prose(text: str) -> dict[str, Any]:
         true_p = recompute_two_sided_p(kind, stat_val, df1, df2)
         consistent, dec_err = _eval_reported_p_match(op, rep_p, p_s, true_p)
         rec = {
-            "expr": m.group(0),
+            "expr": expr,
             "kind": kind,
             "reported_p": rep_p,
-            "recomputed_p": round(true_p, 6),
+            "recomputed_p": round(true_p, 8),
             "consistent": consistent,
             "decision_error_0_05": dec_err,
         }
         checked.append(rec)
         if not consistent or dec_err:
-            issues.append({
-                "code": "STATCHECK_DECISION_ERROR" if dec_err else "STATCHECK_P_MISMATCH",
-                **rec,
-            })
+            issues.append({"code": "STATCHECK_DECISION_ERROR" if dec_err else "STATCHECK_P_MISMATCH", **rec})
+
+    if check_grim:
+        issues.extend(_scan_inline_grim_issues(clean))
     return {"clean": len(issues) == 0, "checked_count": len(checked), "issues": issues, "records": checked}
 
 
@@ -924,6 +1098,7 @@ _STARTER_TEMPLATE: Mapping[str, Any] = {
             "aggregation": "equal-subject macro mean vs trial-weighted pooled",
             "seeds_n": 5,
             "uncertainty": "paired subject bootstrap 95% CI",
+            "source_artifact": "results/nsd_v4_encoding_summary.json",
         }
     },
     "metrics": [
@@ -982,6 +1157,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stat = sub.add_parser("statcheck", help="Recompute inline (t, z, F, chi2) p-values in .tex/.md")
     p_stat.add_argument("manuscript_path", type=pathlib.Path, help="Input .tex/.md file or directory")
+    p_stat.add_argument("--check-grim", action="store_true", help="Also run GRIM integer-granularity check on inline (M, N) pairs")
+    p_stat.add_argument("--report", type=pathlib.Path, default=None, help="Optional JSON report path")
     p_stat.add_argument("--strict", action="store_true", help="Exit 1 if any p-value mismatch is detected")
     return parser
 
@@ -994,15 +1171,25 @@ def _write_json(path: pathlib.Path, data: Mapping[str, Any]) -> None:
         fh.write("\n")
 
 
-def _load_tex_target(tex_path: pathlib.Path | None) -> str | None:
-    """Loads single .tex file or concatenates all .tex files under a directory."""
+def _load_tex_target(
+    tex_path: pathlib.Path | None, *, include_md: bool = False
+) -> str | None:
+    """Loads a single .tex/.md file or concatenates manuscript files under a directory."""
     if tex_path is None:
         return None
+    if not tex_path.exists():
+        raise FileNotFoundError(f"Manuscript path does not exist: {tex_path}")
     if tex_path.is_file():
         return tex_path.read_text(encoding="utf-8", errors="ignore")
+    files = list(sorted(tex_path.rglob("*.tex")))
+    if include_md or not files:
+        files.extend(
+            p for p in sorted(tex_path.rglob("*.md")) if p.name.lower() != "readme.md"
+        )
+    if not files:
+        raise FileNotFoundError(f"No .tex or .md manuscript files found in: {tex_path}")
     return "\n".join(
-        p.read_text(encoding="utf-8", errors="ignore")
-        for p in sorted(tex_path.rglob("*.tex"))
+        p.read_text(encoding="utf-8", errors="ignore") for p in files
     )
 
 
@@ -1012,36 +1199,47 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "init-template":
         _write_json(args.output_json, _STARTER_TEMPLATE)
         return 0
-    if args.command == "compile":
-        with args.registry_json.open("r", encoding="utf-8") as fh:
-            payload = json.load(fh)
-        rep = compile_registry(payload, tex_text=_load_tex_target(args.tex))
-        if args.tex_macros is not None:
-            args.tex_macros.parent.mkdir(parents=True, exist_ok=True)
-            args.tex_macros.write_text(render_latex_macros(rep), encoding="utf-8")
+    try:
+        if args.command == "compile":
+            if not args.registry_json.is_file():
+                raise FileNotFoundError(f"Registry JSON not found: {args.registry_json}")
+            with args.registry_json.open("r", encoding="utf-8") as fh:
+                payload = json.load(fh)
+            rep = compile_registry(payload, tex_text=_load_tex_target(args.tex, include_md=True))
+            if args.tex_macros is not None:
+                args.tex_macros.parent.mkdir(parents=True, exist_ok=True)
+                args.tex_macros.write_text(render_latex_macros(rep), encoding="utf-8")
+            if args.report is not None:
+                _write_json(args.report, rep)
+            else:
+                sys.stdout.write(json.dumps(rep, indent=2, ensure_ascii=False) + "\n")
+            return 1 if (args.strict and not rep["clean"]) else 0
+
+        if args.command == "statcheck":
+            txt = _load_tex_target(args.manuscript_path, include_md=True) or ""
+            srep = audit_statistical_prose(txt, check_grim=args.check_grim)
+            if args.report is not None:
+                _write_json(args.report, srep)
+            else:
+                sys.stdout.write(json.dumps(srep, indent=2, ensure_ascii=False) + "\n")
+            return 1 if (args.strict and not srep["clean"]) else 0
+
+        if not args.old_json.is_file() or not args.new_json.is_file():
+            raise FileNotFoundError("Both `old_json` and `new_json` must exist.")
+        with args.old_json.open("r", encoding="utf-8") as fh_old:
+            old_p = json.load(fh_old)
+        with args.new_json.open("r", encoding="utf-8") as fh_new:
+            new_p = json.load(fh_new)
+        drep = diff_registries(old_p, new_p)
         if args.report is not None:
-            _write_json(args.report, rep)
+            _write_json(args.report, drep)
         else:
-            sys.stdout.write(json.dumps(rep, indent=2, ensure_ascii=False) + "\n")
-        return 1 if (args.strict and not rep["clean"]) else 0
-
-    if args.command == "statcheck":
-        txt = _load_tex_target(args.manuscript_path) or args.manuscript_path.read_text(encoding="utf-8")
-        srep = audit_statistical_prose(txt)
-        sys.stdout.write(json.dumps(srep, indent=2, ensure_ascii=False) + "\n")
-        return 1 if (args.strict and not srep["clean"]) else 0
-
-    with args.old_json.open("r", encoding="utf-8") as fh_old:
-        old_p = json.load(fh_old)
-    with args.new_json.open("r", encoding="utf-8") as fh_new:
-        new_p = json.load(fh_new)
-    drep = diff_registries(old_p, new_p)
-    if args.report is not None:
-        _write_json(args.report, drep)
-    else:
-        sys.stdout.write(json.dumps(drep, indent=2, ensure_ascii=False) + "\n")
-    is_tier3 = drep["recommended_revision_tier"] == "TIER_3_HOLISTIC_RECONSTRUCTION"
-    return 1 if (args.strict and is_tier3) else 0
+            sys.stdout.write(json.dumps(drep, indent=2, ensure_ascii=False) + "\n")
+        is_tier3 = drep["recommended_revision_tier"] == "TIER_3_HOLISTIC_RECONSTRUCTION"
+        return 1 if (args.strict and is_tier3) else 0
+    except (FileNotFoundError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
 
 
 if __name__ == "__main__":

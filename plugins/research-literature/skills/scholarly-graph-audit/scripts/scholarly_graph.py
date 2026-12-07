@@ -19,14 +19,18 @@ HTTP caching and automatic multi-provider fallback.
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+import datetime
+import gzip
 import hashlib
 import io
 import json
 import logging
 import math
 import os
-from pathlib import Path
+import pathlib
 import re
 import sqlite3
 import sys
@@ -42,14 +46,16 @@ import httpx
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger("scholarly_graph")
 
-# Load ~/.env silently (never log or print secret values)
-dotenv.load_dotenv(Path.home() / ".env")
-dotenv.load_dotenv(Path.cwd() / ".env")
-
-CACHE_DIR = Path.home() / ".cache" / "research-literature"
+CACHE_DIR = pathlib.Path.home() / ".cache" / "research-literature"
 CACHE_DB_PATH = CACHE_DIR / "http_cache.sqlite3"
 ARXIV_SRC_CACHE = CACHE_DIR / "arxiv_src"
 DEFAULT_TTL_SECS = 7 * 24 * 3600
+
+
+def _load_env_files() -> None:
+    """Loads ~/.env and ./.env silently without logging secret values."""
+    dotenv.load_dotenv(pathlib.Path.home() / ".env")
+    dotenv.load_dotenv(pathlib.Path.cwd() / ".env")
 
 S2_GRAPH_BASE = "https://api.semanticscholar.org/graph/v1"
 S2_REC_BASE = "https://api.semanticscholar.org/recommendations/v1"
@@ -86,12 +92,12 @@ CONTRAST_PATTERNS = [
     r"\bdrawback",
     r"\bsuffer[s]? from\b",
     r"\bunderperform",
-    r"\boutperform[s]? [a-z0-9\s,\[\]\\cite]*",
+    r"\boutperform(?:ed|s|ing)?\s+(?:their|prior|previous|existing|baseline|original|\\cite)",
     r"\bdegrad",
     r"\binstabilit",
     r"\bcannot\b",
     r"\boverfit",
-    r"\bquestion[s]?\b",
+    r"\bcall[s]?\s+into\s+question\b|\bquestion(?:ed|s|ing)\s+(?:whether|the\s+validity)\b",
     r"\brefut",
     r"\bdisagrees?\b",
     r"\bbreak[s]? down\b",
@@ -125,6 +131,7 @@ class CachedHttpClient:
     """Polite HTTP client with SQLite response caching and backoff."""
 
     def __init__(self, use_cache: bool = True, ttl_secs: int = DEFAULT_TTL_SECS) -> None:
+        _load_env_files()
         self.use_cache = use_cache
         self.ttl_secs = ttl_secs
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
@@ -154,6 +161,17 @@ class CachedHttpClient:
             headers={"User-Agent": ua},
         )
 
+    def close(self) -> None:
+        """Closes underlying HTTP client and SQLite cache connection."""
+        self.client.close()
+        self.conn.close()
+
+    def __enter__(self) -> CachedHttpClient:
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self.close()
+
     def _make_key(self, method: str, url: str, params: dict[str, Any] | None, json_body: Any) -> str:
         raw = json.dumps(
             {
@@ -172,6 +190,43 @@ class CachedHttpClient:
             time.sleep(min_interval - elapsed)
         self._last_req_ts[host] = time.time()
 
+    def _read_cached(self, cache_key: str) -> tuple[bool, dict[str, Any] | list[Any] | None]:
+        """Looks up a fresh JSON response from SQLite cache."""
+        if not self.use_cache:
+            return False, None
+        row = self.conn.execute(
+            "SELECT status_code, body, fetched_at FROM http_cache WHERE cache_key = ?",
+            (cache_key,),
+        ).fetchone()
+        if not row or (time.time() - row[2]) >= self.ttl_secs:
+            return False, None
+        if row[0] == 404:
+            return True, None
+        try:
+            return True, json.loads(row[1])
+        except ValueError:
+            return False, None
+
+    def _prepare_host_auth(
+        self, host: str, params: dict[str, Any] | None, headers: dict[str, str] | None, min_interval: float
+    ) -> tuple[dict[str, Any] | None, dict[str, str], float]:
+        """Applies optional S2 / OpenAlex API keys and polite pacing intervals."""
+        req_headers = dict(headers or {})
+        out_params = dict(params) if params is not None else None
+        if "semanticscholar.org" in host:
+            s2_key = os.environ.get("S2_API_KEY") or os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
+            if s2_key:
+                req_headers["x-api-key"] = s2_key
+                min_interval = max(min_interval, 1.05)
+            else:
+                min_interval = max(min_interval, 0.45)
+        elif "openalex.org" in host:
+            oa_key = os.environ.get("OPENALEX_API_KEY")
+            if oa_key:
+                out_params = dict(out_params or {})
+                out_params["api_key"] = oa_key
+        return out_params, req_headers, min_interval
+
     def request_json(
         self,
         method: str,
@@ -183,60 +238,39 @@ class CachedHttpClient:
         min_interval: float = 0.2,
         max_retries: int = 3,
     ) -> dict[str, Any] | list[Any] | None:
+        """Executes a paced HTTP JSON request with SQLite caching and safe JSON validation."""
         cache_key = self._make_key(method, url, params, json_body)
-        now = time.time()
-        if self.use_cache:
-            row = self.conn.execute(
-                "SELECT status_code, body, fetched_at FROM http_cache WHERE cache_key = ?",
-                (cache_key,),
-            ).fetchone()
-            if row and (now - row[2]) < self.ttl_secs:
-                if row[0] == 404:
-                    return None
-                return json.loads(row[1])
+        hit, cached_val = self._read_cached(cache_key)
+        if hit:
+            return cached_val
 
         host = urllib.parse.urlparse(url).netloc
         if "semanticscholar.org" in host and self.s2_throttled:
             return None
-
-        req_headers = dict(headers or {})
-        if "semanticscholar.org" in host:
-            s2_key = os.environ.get("S2_API_KEY") or os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
-            if s2_key:
-                req_headers["x-api-key"] = s2_key
-                min_interval = max(min_interval, 1.05)
-            else:
-                min_interval = max(min_interval, 0.45)
-        elif "openalex.org" in host:
-            oa_key = os.environ.get("OPENALEX_API_KEY")
-            if oa_key:
-                params = dict(params or {})
-                params["api_key"] = oa_key
+        params, req_headers, min_interval = self._prepare_host_auth(host, params, headers, min_interval)
 
         for attempt in range(max_retries):
             self._pace(host, min_interval)
             try:
-                resp = self.client.request(
-                    method,
-                    url,
-                    params=params,
-                    json=json_body,
-                    headers=req_headers,
-                )
+                resp = self.client.request(method, url, params=params, json=json_body, headers=req_headers)
             except httpx.HTTPError as exc:
                 logger.warning("HTTP transport error on %s (attempt %d): %s", host, attempt + 1, exc)
                 time.sleep(1.5 * (attempt + 1))
                 continue
 
             if resp.status_code == 200:
-                text = resp.text
+                try:
+                    parsed = resp.json()
+                except ValueError:
+                    logger.warning("Non-JSON HTTP 200 response from %s; skipping cache.", host)
+                    return None
                 if self.use_cache:
                     self.conn.execute(
                         "INSERT OR REPLACE INTO http_cache VALUES (?, ?, ?, ?)",
-                        (cache_key, 200, text, time.time()),
+                        (cache_key, 200, resp.text, time.time()),
                     )
                     self.conn.commit()
-                return resp.json()
+                return parsed
 
             if resp.status_code == 404:
                 if self.use_cache:
@@ -248,23 +282,23 @@ class CachedHttpClient:
                 return None
 
             if resp.status_code in (429, 500, 502, 503, 504):
-                retry_after = float(resp.headers.get("Retry-After", 2.0 * (attempt + 1)))
-                wait_s = min(retry_after, 6.0)
+                try:
+                    retry_after = float(resp.headers.get("Retry-After", 2.0 * (attempt + 1)))
+                except ValueError:
+                    retry_after = 2.0 * (attempt + 1)
                 if "semanticscholar.org" in host and resp.status_code == 429 and attempt >= 1:
-                    logger.warning(
-                        "Semantic Scholar anonymous pool returned 429; activating OpenAlex + Crossref fallback for remaining uncached queries."
-                    )
+                    logger.warning("Semantic Scholar returned 429; activating OpenAlex + Crossref fallback.")
                     self.s2_throttled = True
                     return None
-                time.sleep(wait_s)
+                time.sleep(min(retry_after, 6.0))
                 continue
 
             logger.debug("Non-200 status %d from %s: %s", resp.status_code, url, resp.text[:200])
             return None
-
         return None
 
     def request_bytes(self, url: str, min_interval: float = 1.0) -> bytes | None:
+        """Downloads raw binary content with per-host polite pacing."""
         host = urllib.parse.urlparse(url).netloc
         self._pace(host, min_interval)
         try:
@@ -282,11 +316,30 @@ class CachedHttpClient:
 
 ARXIV_RE = re.compile(r"^(?:arxiv:)?(\d{4}\.\d{4,5}|[a-z\-]+/\d{7})(?:v\d+)?$", re.IGNORECASE)
 DOI_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)?(10\.\d{4,9}/[-._;()/:A-Z0-9]+)$", re.IGNORECASE)
-OPENALEX_RE = re.compile(r"^(?:https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
+OPENALEX_RE = re.compile(r"^(?:oa:|https?://openalex\.org/)?(W\d+)$", re.IGNORECASE)
 OPENREVIEW_RE = re.compile(r"openreview\.net/(?:forum|pdf)\?id=([A-Za-z0-9_\-]+)", re.IGNORECASE)
+CITE_CMD_RE = re.compile(
+    r"\\(?:citeauthor|citealp|citet|citep|autocite|parencite|textcite|cite)\*?(?:\[[^\]]*\])*\{([^}]+)\}",
+    flags=re.DOTALL,
+)
+_URL_SPAN_RE = re.compile(r"\\(?:url|href)\{[^{}]*\}")
+
+
+def _strip_tex_line_comments(tex: str) -> str:
+    """Strips unescaped LaTeX `%` comments while preserving `%` inside `\\url`/`\\href`."""
+    lines: list[str] = []
+    for raw in tex.splitlines():
+        stash: list[str] = []
+        masked = _URL_SPAN_RE.sub(lambda m: (stash.append(m.group(0)), f"@@U{len(stash)-1}@@")[1], raw)
+        stripped = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", masked)
+        for idx, orig in enumerate(stash):
+            stripped = stripped.replace(f"@@U{idx}@@", orig)
+        lines.append(stripped)
+    return "\n".join(lines)
 
 
 def classify_identifier(raw: str) -> tuple[str, str]:
+    """Classifies a paper query string into `(kind, normalized_id)`."""
     s = raw.strip()
     m_or = OPENREVIEW_RE.search(s)
     if m_or:
@@ -296,8 +349,9 @@ def classify_identifier(raw: str) -> tuple[str, str]:
     m_arxiv = ARXIV_RE.match(s)
     if m_arxiv:
         return ("arxiv", m_arxiv.group(1))
-    if "arxiv.org/abs/" in s or "arxiv.org/pdf/" in s:
-        tail = s.split("/abs/")[-1].split("/pdf/")[-1].replace(".pdf", "")
+    if "arxiv.org/" in s.lower():
+        path = urllib.parse.urlparse(s).path.rstrip("/")
+        tail = re.sub(r"^/(?:abs|pdf|html|e-print)/", "", path).replace(".pdf", "")
         m2 = ARXIV_RE.match(tail)
         if m2:
             return ("arxiv", m2.group(1))
@@ -305,11 +359,13 @@ def classify_identifier(raw: str) -> tuple[str, str]:
     if m_doi:
         doi = m_doi.group(1)
         if doi.lower().startswith("10.48550/arxiv."):
-            return ("arxiv", doi.split("10.48550/arXiv.")[-1].split("10.48550/arxiv.")[-1])
+            return ("arxiv", re.sub(r"^10\.48550/arxiv\.", "", doi, flags=re.IGNORECASE))
         return ("doi", doi)
     m_oa = OPENALEX_RE.match(s)
     if m_oa:
         return ("openalex", m_oa.group(1).upper())
+    if s.lower().startswith("s2:") and re.fullmatch(r"[0-9a-f]{40}", s[3:].strip().lower()):
+        return ("s2", s[3:].strip().lower())
     if re.fullmatch(r"[0-9a-f]{40}", s.lower()):
         return ("s2", s.lower())
     if s.upper().startswith("PMID:"):
@@ -318,6 +374,7 @@ def classify_identifier(raw: str) -> tuple[str, str]:
 
 
 def is_preprint_venue(venue: str | None) -> bool:
+    """Returns True when `venue` is empty, unreviewed, withdrawn, or a preprint server."""
     if not venue:
         return True
     v = venue.strip().lower()
@@ -358,6 +415,7 @@ def normalize_title(title: str) -> str:
 
 
 def extract_author_surnames(authors_raw: str | list[str]) -> set[str]:
+    """Extracts normalized lowercase author surnames from BibTeX or list strings."""
     if isinstance(authors_raw, str):
         parts = [p.strip() for p in re.split(r"\band\b", clean_latex_text(authors_raw)) if p.strip()]
     else:
@@ -398,6 +456,7 @@ def canonical_key(paper: dict[str, Any]) -> str:
 
 
 def from_s2_paper(data: dict[str, Any]) -> dict[str, Any]:
+    """Converts a Semantic Scholar Graph API paper object into canonical schema."""
     ext = data.get("externalIds") or {}
     doi = ext.get("DOI")
     arxiv_id = ext.get("ArXiv")
@@ -441,6 +500,7 @@ def reconstruct_openalex_abstract(inv_idx: dict[str, list[int]] | None) -> str |
 
 
 def from_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
+    """Converts an OpenAlex Work object into canonical schema."""
     oa_id = (work.get("id") or "").split("/")[-1] or None
     raw_doi = work.get("doi") or ""
     doi = raw_doi.replace("https://doi.org/", "").strip() or None
@@ -458,7 +518,7 @@ def from_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         disp = (src.get("display_name") or "").strip()
         landing = loc.get("landing_page_url") or ""
         if "arxiv.org/abs/" in landing and not arxiv_id:
-            cand = landing.split("arxiv.org/abs/")[-1].split("v")[0].strip("/")
+            cand = re.sub(r"v\d+$", "", landing.split("arxiv.org/abs/")[-1].strip("/"), flags=re.IGNORECASE)
             if ARXIV_RE.match(cand):
                 arxiv_id = cand
         if disp and not is_preprint_venue(disp) and not best_venue:
@@ -511,6 +571,14 @@ def is_print_shell_doi(doi: str | None) -> bool:
     return bool(doi and doi.strip().lower().startswith("10.52202/"))
 
 
+_PREPRINT_DOI_PREFIXES = ("10.1101/", "10.48550/", "10.21203/", "10.26434/", "10.2139/ssrn")
+
+
+def is_preprint_doi(doi: str | None) -> bool:
+    """Returns True when `doi` belongs to a preprint server (bioRxiv/arXiv/ResearchSquare/ChemRxiv/SSRN)."""
+    return bool(doi and doi.strip().lower().startswith(_PREPRINT_DOI_PREFIXES))
+
+
 def detect_backfile_true_year(
     input_year: int | None, resolved_year: int | None, doi: str | None
 ) -> int | None:
@@ -521,12 +589,19 @@ def detect_backfile_true_year(
             doi_yr = int(m.group(1))
             if resolved_year and resolved_year >= doi_yr + 5:
                 return doi_yr
+        if resolved_year and (
+            f".{resolved_year}." in doi
+            or f"/{resolved_year}." in doi
+            or f"-{str(resolved_year)[2:]}-" in doi
+        ):
+            return None
     if input_year and resolved_year and input_year < 2002 and resolved_year >= input_year + 8:
         return input_year
     return None
 
 
 def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
+    """Merges complementary scholarly metadata while promoting published DOIs cleanly."""
     merged = dict(base)
     base_cit = merged.get("citation_count")
     extra_cit = extra.get("citation_count")
@@ -536,6 +611,7 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
         and (base_cit or 0) >= 10
         and (extra_cit or 0) < 0.4 * (base_cit or 0)
     )
+    upgrading_to_pub = bool(extra.get("is_published_venue") and not merged.get("is_published_venue"))
     for k in ("s2_id", "openalex_id", "doi", "arxiv_id", "pmid", "tldr", "abstract", "oa_pdf_url", "url"):
         if k in ("doi", "url") and skip_shell_doi:
             continue
@@ -543,13 +619,20 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
             merged[k] = extra[k]
     if skip_shell_doi:
         merged["skipped_print_shell_doi"] = extra.get("doi")
-    if not merged.get("authors") and extra.get("authors"):
+    if extra.get("authors") and (
+        not merged.get("authors") or len(extra["authors"]) > len(merged["authors"])
+    ):
         merged["authors"] = extra["authors"]
-    if extra.get("is_published_venue") and not merged.get("is_published_venue"):
+    if upgrading_to_pub:
         merged["venue"] = extra["venue"]
         merged["is_published_venue"] = True
         if extra.get("year"):
             merged["year"] = extra["year"]
+        if not skip_shell_doi and extra.get("doi") and not is_preprint_doi(extra.get("doi")):
+            if is_preprint_doi(merged.get("doi")) and merged.get("doi") != extra["doi"]:
+                merged["preprint_doi"] = merged["doi"]
+            merged["doi"] = extra["doi"]
+            merged["url"] = extra.get("url") or f"https://doi.org/{extra['doi']}"
     elif not merged.get("venue") and extra.get("venue"):
         merged["venue"] = extra["venue"]
     if not merged.get("year") and extra.get("year"):
@@ -574,6 +657,7 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
 # ---------------------------------------------------------------------------
 
 def fetch_arxiv_metadata(http: CachedHttpClient, arxiv_id: str) -> dict[str, Any] | None:
+    """Queries the official arXiv Atom API for `arxiv_id` metadata."""
     raw = http.request_bytes(f"{ARXIV_API_URL}?id_list={urllib.parse.quote(arxiv_id)}", min_interval=1.0)
     if not raw:
         return None
@@ -671,23 +755,18 @@ def check_crossref_integrity(http: CachedHttpClient, doi: str) -> dict[str, Any]
     }
 
 
-def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | None:
-    kind, val = classify_identifier(raw_input)
-    record: dict[str, Any] | None = None
-
-    # 1. Try Semantic Scholar lookup
-    s2_lookup_id: str | None = None
-    if kind == "arxiv":
-        s2_lookup_id = f"ARXIV:{val}"
-    elif kind == "doi":
-        s2_lookup_id = f"DOI:{val}"
-    elif kind == "s2":
-        s2_lookup_id = val
-    elif kind == "pmid":
-        s2_lookup_id = f"PMID:{val}"
-    elif kind == "openreview":
-        s2_lookup_id = f"URL:https://openreview.net/forum?id={val}"
-
+def _resolve_s2_initial(
+    http: CachedHttpClient, kind: str, val: str
+) -> dict[str, Any] | None:
+    """Attempts primary resolution via Semantic Scholar ID or strict title search."""
+    id_prefixes = {
+        "arxiv": f"ARXIV:{val}",
+        "doi": f"DOI:{val}",
+        "s2": val,
+        "pmid": f"PMID:{val}",
+        "openreview": f"URL:https://openreview.net/forum?id={val}",
+    }
+    s2_lookup_id = id_prefixes.get(kind)
     if s2_lookup_id:
         s2_data = http.request_json(
             "GET",
@@ -695,8 +774,9 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
             params={"fields": S2_PAPER_FIELDS},
         )
         if isinstance(s2_data, dict) and s2_data.get("paperId"):
-            record = from_s2_paper(s2_data)
-    elif kind == "query":
+            return from_s2_paper(s2_data)
+        return None
+    if kind == "query":
         s2_search = http.request_json(
             "GET",
             f"{S2_GRAPH_BASE}/paper/search",
@@ -710,10 +790,15 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
                     math.log1p(item.get("citationCount") or 0) * 0.05,
                 ),
             )
-            if title_similarity(val, best.get("title") or "") >= 0.45 or len(val.split()) <= 5:
-                record = from_s2_paper(best)
+            if title_similarity(val, best.get("title") or "") >= 0.65:
+                return from_s2_paper(best)
+    return None
 
-    # 2. Enrich / Resolve via OpenAlex
+
+def _resolve_openalex_enrichment(
+    http: CachedHttpClient, kind: str, val: str, record: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Resolves or enriches `record` via OpenAlex works and published-version search."""
     oa_work: dict[str, Any] | None = None
     if kind == "openalex":
         oa_work = http.request_json("GET", f"{OPENALEX_BASE}/works/{val}")  # type: ignore[assignment]
@@ -729,16 +814,6 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
             "GET",
             f"{OPENALEX_BASE}/works/https://doi.org/10.48550/arXiv.{ax}",
         )  # type: ignore[assignment]
-        if not oa_work and record and record.get("title"):
-            oa_search = http.request_json(
-                "GET",
-                f"{OPENALEX_BASE}/works",
-                params={"search": record["title"], "per-page": 5},
-            )
-            if isinstance(oa_search, dict) and oa_search.get("results"):
-                cand = oa_search["results"][0]
-                if title_similarity(record["title"], cand.get("title") or "") >= 0.8:
-                    oa_work = cand
 
     if not oa_work and (kind == "query" or record is not None):
         q_title = record["title"] if record and record.get("title") else val
@@ -755,13 +830,12 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
                     1 if not is_preprint_venue(((w.get("primary_location") or {}).get("source") or {}).get("display_name")) else 0,
                 ),
             )
-            if title_similarity(q_title, best_oa.get("title") or "") >= 0.55 or (kind == "query" and record is None):
+            if title_similarity(q_title, best_oa.get("title") or "") >= 0.65:
                 oa_work = best_oa
 
     if isinstance(oa_work, dict) and oa_work.get("id"):
         oa_rec = from_openalex_work(oa_work)
         record = merge_paper_records(record, oa_rec) if record else oa_rec
-        # Check if OpenAlex also knows a separate published version of the same title!
         if record and not record.get("is_published_venue") and record.get("title"):
             oa_dup = http.request_json(
                 "GET",
@@ -771,65 +845,72 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
             if isinstance(oa_dup, dict):
                 for item in oa_dup.get("results") or []:
                     cand_rec = from_openalex_work(item)
-                    if (
-                        cand_rec.get("is_published_venue")
-                        and title_similarity(record["title"], cand_rec["title"]) >= 0.85
-                    ):
+                    if cand_rec.get("is_published_venue") and title_similarity(record["title"], cand_rec["title"]) >= 0.85:
                         record = merge_paper_records(record, cand_rec)
                         break
+    return record
 
-    # 3. Fallback to arXiv API if needed
+
+def _resolve_openreview_upgrade(
+    http: CachedHttpClient, kind: str, val: str, record: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Resolves OpenReview forum IDs or checks conference acceptance upgrades."""
+    if not (kind == "openreview" or (record and not record.get("is_published_venue") and record.get("title"))):
+        return record
+    or_term = val if kind == "openreview" else (record["title"] if record else val)
+    or_res = http.request_json(
+        "GET",
+        "https://api2.openreview.net/notes/search",
+        params={"term": or_term, "limit": 5},
+        min_interval=0.35,
+        max_retries=1,
+    )
+    if not isinstance(or_res, dict) or not or_res.get("notes"):
+        return record
+    for note in or_res["notes"]:
+        if kind == "openreview" and note.get("forum") != val and note.get("id") != val:
+            continue
+        cnt = note.get("content") or {}
+        ntitle = ((cnt.get("title") or {}).get("value") if isinstance(cnt.get("title"), dict) else cnt.get("title")) or ""
+        if kind != "openreview" and record and title_similarity(record["title"], str(ntitle)) < 0.88:
+            continue
+        nvenue = ((cnt.get("venue") or {}).get("value") if isinstance(cnt.get("venue"), dict) else cnt.get("venue")) or ""
+        nauthors = ((cnt.get("authors") or {}).get("value") if isinstance(cnt.get("authors"), dict) else cnt.get("authors")) or []
+        nbib = ((cnt.get("_bibtex") or {}).get("value") if isinstance(cnt.get("_bibtex"), dict) else "") or ""
+        ym = re.search(r"(20\d{2})", f"{nvenue} {nbib}")
+        fid = note.get("forum") or note.get("id")
+        or_rec = {
+            "title": str(ntitle).strip(),
+            "authors": [str(a) for a in nauthors] if isinstance(nauthors, list) else [],
+            "year": int(ym.group(1)) if ym else None,
+            "venue": str(nvenue).strip(),
+            "is_published_venue": bool(nvenue and not is_preprint_venue(str(nvenue))),
+            "doi": None,
+            "arxiv_id": None,
+            "s2_id": None,
+            "openalex_id": None,
+            "pmid": None,
+            "citation_count": None,
+            "influential_citation_count": 0,
+            "is_retracted": any(w in str(nvenue).lower() for w in ("withdrawn", "desk reject")),
+            "tldr": None,
+            "abstract": ((cnt.get("abstract") or {}).get("value") if isinstance(cnt.get("abstract"), dict) else None),
+            "oa_pdf_url": f"https://openreview.net/pdf?id={fid}" if fid else None,
+            "url": f"https://openreview.net/forum?id={fid}" if fid else None,
+        }
+        return merge_paper_records(record, or_rec) if record else or_rec
+    return record
+
+
+def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | None:
+    """Resolves a DOI, arXiv ID, OpenAlex/S2/OpenReview ID, or verified title query."""
+    kind, val = classify_identifier(raw_input)
+    record = _resolve_s2_initial(http, kind, val)
+    record = _resolve_openalex_enrichment(http, kind, val, record)
     if kind == "arxiv" and record is None:
         record = fetch_arxiv_metadata(http, val)
+    record = _resolve_openreview_upgrade(http, kind, val, record)
 
-    # 3b. OpenReview public search resolution & ML conference acceptance upgrade (ICLR/NeurIPS/ICML/TMLR/COLM)
-    if kind == "openreview" or (record and not record.get("is_published_venue") and record.get("title")):
-        or_term = val if kind == "openreview" else (record["title"] if record else val)
-        or_res = http.request_json(
-            "GET",
-            "https://api2.openreview.net/notes/search",
-            params={"term": or_term, "limit": 5},
-            min_interval=0.35,
-            max_retries=1,
-        )
-        if isinstance(or_res, dict) and or_res.get("notes"):
-            for note in or_res["notes"]:
-                if kind == "openreview" and note.get("forum") != val and note.get("id") != val:
-                    continue
-                cnt = note.get("content") or {}
-                ntitle = ((cnt.get("title") or {}).get("value") if isinstance(cnt.get("title"), dict) else cnt.get("title")) or ""
-                if kind != "openreview" and record and title_similarity(record["title"], str(ntitle)) < 0.88:
-                    continue
-                nvenue = ((cnt.get("venue") or {}).get("value") if isinstance(cnt.get("venue"), dict) else cnt.get("venue")) or ""
-                nauthors = ((cnt.get("authors") or {}).get("value") if isinstance(cnt.get("authors"), dict) else cnt.get("authors")) or []
-                nbib = ((cnt.get("_bibtex") or {}).get("value") if isinstance(cnt.get("_bibtex"), dict) else "") or ""
-                ym = re.search(r"(20\d{2})", str(nvenue) + " " + str(nbib))
-                nyear = int(ym.group(1)) if ym else None
-                fid = note.get("forum") or note.get("id")
-                is_withdrawn = any(w in str(nvenue).lower() for w in ("withdrawn", "desk reject"))
-                or_rec = {
-                    "title": str(ntitle).strip(),
-                    "authors": [str(a) for a in nauthors] if isinstance(nauthors, list) else [],
-                    "year": nyear,
-                    "venue": str(nvenue).strip(),
-                    "is_published_venue": bool(nvenue and not is_preprint_venue(str(nvenue))),
-                    "doi": None,
-                    "arxiv_id": None,
-                    "s2_id": None,
-                    "openalex_id": None,
-                    "pmid": None,
-                    "citation_count": 0,
-                    "influential_citation_count": 0,
-                    "is_retracted": is_withdrawn,
-                    "tldr": None,
-                    "abstract": ((cnt.get("abstract") or {}).get("value") if isinstance(cnt.get("abstract"), dict) else None),
-                    "oa_pdf_url": f"https://openreview.net/pdf?id={fid}" if fid else None,
-                    "url": f"https://openreview.net/forum?id={fid}" if fid else None,
-                }
-                record = merge_paper_records(record, or_rec) if record else or_rec
-                break
-
-    # 4. If we resolved via OpenAlex first and still lack S2 metadata (TLDR / s2_id), fetch S2 once
     if record and not record.get("s2_id") and not http.s2_throttled:
         probe = (
             f"DOI:{record['doi']}"
@@ -855,6 +936,7 @@ def resolve_paper(http: CachedHttpClient, raw_input: str) -> dict[str, Any] | No
 # ---------------------------------------------------------------------------
 
 def batch_fetch_openalex(http: CachedHttpClient, oa_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """Fetches OpenAlex Work records in batches of up to 45 IDs."""
     out: dict[str, dict[str, Any]] = {}
     clean = [i.split("/")[-1] for i in oa_ids if i]
     for idx in range(0, len(clean), 45):
@@ -872,46 +954,53 @@ def batch_fetch_openalex(http: CachedHttpClient, oa_ids: list[str]) -> dict[str,
     return out
 
 
-def build_lineage_graph(
+def _rank_and_select_ancestors(
+    anc_pool: Mapping[str, dict[str, Any]],
+    ref_sources: Mapping[str, list[str]],
+    ref_inf: Counter[str],
+    nodes_by_key: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    max_per_group: int,
+) -> list[dict[str, Any]]:
+    """Scores and selects the top `max_per_group` foundational ancestor works."""
+    scored: list[tuple[float, str, dict[str, Any]]] = []
+    for ck, rec in anc_pool.items():
+        scnt = len(ref_sources[ck])
+        score = (scnt ** 2.2) * (1.0 + 0.45 * ref_inf[ck]) / math.log(12.0 + (rec.get("citation_count") or 0))
+        rec["seed_overlap"] = scnt
+        rec["lineage_score"] = round(score, 4)
+        scored.append((score, ck, rec))
+    scored.sort(key=lambda x: (x[2]["seed_overlap"] >= 2, x[0]), reverse=True)
+    ancestors: list[dict[str, Any]] = []
+    for _, ck, rec in scored[:max_per_group]:
+        rec["canonical_id"], rec["role"] = ck, "ancestor"
+        nodes_by_key[ck] = rec
+        ancestors.append(rec)
+        for src_sk in ref_sources[ck]:
+            edges.append({"source": src_sk, "target": ck, "type": "cites", "influential": ref_inf[ck] > 0})
+    return ancestors
+
+
+def _collect_lineage_ancestors(
     http: CachedHttpClient,
-    seed_inputs: list[str],
-    negative_inputs: list[str],
-    max_per_group: int = 15,
-) -> dict[str, Any]:
-    seeds: list[dict[str, Any]] = []
-    seen_keys: set[str] = set()
-    for raw in seed_inputs:
-        rec = resolve_paper(http, raw)
-        if rec and rec["canonical_id"] not in seen_keys:
-            rec["role"] = "seed"
-            seeds.append(rec)
-            seen_keys.add(rec["canonical_id"])
-
-    if not seeds:
-        raise RuntimeError("Could not resolve any seed papers. Check the provided IDs or titles.")
-
-    negatives: list[dict[str, Any]] = []
-    for raw in negative_inputs:
-        rec = resolve_paper(http, raw)
-        if rec:
-            negatives.append(rec)
-
-    nodes_by_key: dict[str, dict[str, Any]] = {s["canonical_id"]: s for s in seeds}
-    edges: list[dict[str, Any]] = []
-
-    # 1. Co-citation Ancestors (Foundational Roots cited by seeds)
+    seeds: Sequence[dict[str, Any]],
+    seen_keys: set[str],
+    nodes_by_key: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    max_per_group: int,
+) -> list[dict[str, Any]]:
+    """Collects and ranks co-cited foundational ancestors referenced by `seeds`."""
     oa_ref_counts: Counter[str] = Counter()
     oa_ref_sources: defaultdict[str, list[str]] = defaultdict(list)
-    s2_ancestor_Pool: dict[str, dict[str, Any]] = {}
-    s2_ref_sources: defaultdict[str, list[str]] = defaultdict(list)
-    s2_ref_influential: Counter[str] = Counter()
+    anc_pool: dict[str, dict[str, Any]] = {}
+    ref_sources: defaultdict[str, list[str]] = defaultdict(list)
+    ref_inf: Counter[str] = Counter()
 
     for seed in seeds:
         sk = seed["canonical_id"]
         for ref_oa in seed.get("referenced_works") or []:
             oa_ref_counts[ref_oa] += 1
             oa_ref_sources[ref_oa].append(sk)
-
         if seed.get("s2_id") and not http.s2_throttled:
             ref_resp = http.request_json(
                 "GET",
@@ -931,71 +1020,78 @@ def build_lineage_graph(
                     if ck in seen_keys:
                         edges.append({"source": sk, "target": ck, "type": "cites", "influential": bool(item.get("isInfluential"))})
                         continue
-                    s2_ancestor_Pool[ck] = merge_paper_records(s2_ancestor_Pool[ck], rec) if ck in s2_ancestor_Pool else rec
-                    if sk not in s2_ref_sources[ck]:
-                        s2_ref_sources[ck].append(sk)
+                    anc_pool[ck] = merge_paper_records(anc_pool[ck], rec) if ck in anc_pool else rec
+                    if sk not in ref_sources[ck]:
+                        ref_sources[ck].append(sk)
                     if item.get("isInfluential"):
-                        s2_ref_influential[ck] += 1
+                        ref_inf[ck] += 1
 
-    # Fetch top OpenAlex co-cited candidates if needed
     top_oa_refs = [oa_id for oa_id, _ in oa_ref_counts.most_common(60)]
-    oa_fetched = batch_fetch_openalex(http, top_oa_refs) if top_oa_refs else {}
-    for oa_id, rec in oa_fetched.items():
+    for oa_id, rec in (batch_fetch_openalex(http, top_oa_refs) if top_oa_refs else {}).items():
         ck = canonical_key(rec)
         if ck in seen_keys:
             for src_sk in oa_ref_sources[oa_id]:
                 edges.append({"source": src_sk, "target": ck, "type": "cites", "influential": False})
             continue
-        s2_ancestor_Pool[ck] = merge_paper_records(s2_ancestor_Pool[ck], rec) if ck in s2_ancestor_Pool else rec
+        anc_pool[ck] = merge_paper_records(anc_pool[ck], rec) if ck in anc_pool else rec
         for src_sk in oa_ref_sources[oa_id]:
-            if src_sk not in s2_ref_sources[ck]:
-                s2_ref_sources[ck].append(src_sk)
+            if src_sk not in ref_sources[ck]:
+                ref_sources[ck].append(src_sk)
 
-    scored_ancestors: list[tuple[float, str, dict[str, Any]]] = []
-    for ck, rec in s2_ancestor_Pool.items():
-        seed_cnt = len(s2_ref_sources[ck])
-        inf_cnt = s2_ref_influential[ck]
-        glob_cit = rec.get("citation_count") or 0
-        # Specificity-weighted co-citation score
-        score = (seed_cnt ** 2.2) * (1.0 + 0.45 * inf_cnt) / math.log(12.0 + glob_cit)
-        rec["seed_overlap"] = seed_cnt
-        rec["lineage_score"] = round(score, 4)
-        scored_ancestors.append((score, ck, rec))
+    return _rank_and_select_ancestors(anc_pool, ref_sources, ref_inf, nodes_by_key, edges, max_per_group)
 
-    scored_ancestors.sort(key=lambda x: (x[2]["seed_overlap"] >= 2, x[0]), reverse=True)
-    ancestors: list[dict[str, Any]] = []
-    for _, ck, rec in scored_ancestors[:max_per_group]:
-        rec["canonical_id"] = ck
-        rec["role"] = "ancestor"
+
+def _rank_and_select_frontier(
+    frontier_pool: Mapping[str, dict[str, Any]],
+    frontier_targets: Mapping[str, list[str]],
+    frontier_inf: Counter[str],
+    nodes_by_key: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    max_per_group: int,
+) -> list[dict[str, Any]]:
+    """Scores and selects the top `max_per_group` active frontier citing works."""
+    current_year = datetime.date.today().year
+    scored: list[tuple[float, str, dict[str, Any]]] = []
+    for ck, rec in frontier_pool.items():
+        if ck in nodes_by_key:
+            continue
+        scnt = len(frontier_targets[ck])
+        recency = 1.0 / (1.0 + max(0, current_year - (rec.get("year") or 2020)) * 0.25)
+        cit = rec.get("citation_count") or 0
+        score = (scnt ** 2.0) * (1.0 + 0.5 * frontier_inf[ck]) * (0.6 * math.log1p(cit + 1) + 1.8 * recency)
+        rec["seed_overlap"], rec["lineage_score"] = scnt, round(score, 4)
+        scored.append((score, ck, rec))
+    scored.sort(key=lambda x: (x[2]["seed_overlap"] >= 2, x[0]), reverse=True)
+    frontier: list[dict[str, Any]] = []
+    for _, ck, rec in scored[:max_per_group]:
+        rec["canonical_id"], rec["role"] = ck, "frontier"
         nodes_by_key[ck] = rec
-        ancestors.append(rec)
-        for src_sk in s2_ref_sources[ck]:
-            edges.append(
-                {
-                    "source": src_sk,
-                    "target": ck,
-                    "type": "cites",
-                    "influential": s2_ref_influential[ck] > 0,
-                }
-            )
+        frontier.append(rec)
+        for tgt_sk in frontier_targets[ck]:
+            edges.append({"source": ck, "target": tgt_sk, "type": "cites", "influential": frontier_inf[ck] > 0})
+    return frontier
 
-    # 2. Active Frontier (Papers citing multiple seeds / influential descendants)
+
+def _collect_lineage_frontier(
+    http: CachedHttpClient,
+    seeds: Sequence[dict[str, Any]],
+    seen_keys: set[str],
+    nodes_by_key: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    max_per_group: int,
+) -> list[dict[str, Any]]:
+    """Collects and ranks active frontier works citing one or more `seeds`."""
     frontier_pool: dict[str, dict[str, Any]] = {}
     frontier_targets: defaultdict[str, list[str]] = defaultdict(list)
-    frontier_influential: Counter[str] = Counter()
+    frontier_inf: Counter[str] = Counter()
 
     oa_seed_ids = [s["openalex_id"] for s in seeds if s.get("openalex_id")]
     if oa_seed_ids:
-        # Recent + Highly-cited works citing any seed
         for sort_expr in ("cited_by_count:desc", "publication_date:desc"):
             cit_res = http.request_json(
                 "GET",
                 f"{OPENALEX_BASE}/works",
-                params={
-                    "filter": f"cites:{'|'.join(oa_seed_ids)}",
-                    "sort": sort_expr,
-                    "per-page": 60,
-                },
+                params={"filter": f"cites:{'|'.join(oa_seed_ids)}", "sort": sort_expr, "per-page": 60},
             )
             if isinstance(cit_res, dict):
                 for w in cit_res.get("results") or []:
@@ -1004,12 +1100,12 @@ def build_lineage_graph(
                     if ck in nodes_by_key:
                         continue
                     refs_set = set(rec.get("referenced_works") or [])
-                    matched_seeds = [s["canonical_id"] for s in seeds if s.get("openalex_id") in refs_set]
-                    if not matched_seeds and len(seeds) == 1:
-                        matched_seeds = [seeds[0]["canonical_id"]]
-                    if matched_seeds:
+                    matched = [s["canonical_id"] for s in seeds if s.get("openalex_id") in refs_set]
+                    if not matched and len(seeds) == 1:
+                        matched = [seeds[0]["canonical_id"]]
+                    if matched:
                         frontier_pool[ck] = merge_paper_records(frontier_pool[ck], rec) if ck in frontier_pool else rec
-                        for msk in matched_seeds:
+                        for msk in matched:
                             if msk not in frontier_targets[ck]:
                                 frontier_targets[ck].append(msk)
 
@@ -1037,41 +1133,23 @@ def build_lineage_graph(
                     if sk not in frontier_targets[ck]:
                         frontier_targets[ck].append(sk)
                     if item.get("isInfluential"):
-                        frontier_influential[ck] += 1
+                        frontier_inf[ck] += 1
 
-    current_year = 2026
-    scored_frontier: list[tuple[float, str, dict[str, Any]]] = []
-    for ck, rec in frontier_pool.items():
-        if ck in nodes_by_key:
-            continue
-        scnt = len(frontier_targets[ck])
-        yr = rec.get("year") or 2020
-        recency = 1.0 / (1.0 + max(0, current_year - yr) * 0.25)
-        cit = rec.get("citation_count") or 0
-        score = (scnt ** 2.0) * (1.0 + 0.5 * frontier_influential[ck]) * (0.6 * math.log1p(cit + 1) + 1.8 * recency)
-        rec["seed_overlap"] = scnt
-        rec["lineage_score"] = round(score, 4)
-        scored_frontier.append((score, ck, rec))
+    return _rank_and_select_frontier(frontier_pool, frontier_targets, frontier_inf, nodes_by_key, edges, max_per_group)
 
-    scored_frontier.sort(key=lambda x: (x[2]["seed_overlap"] >= 2, x[0]), reverse=True)
-    frontier: list[dict[str, Any]] = []
-    for _, ck, rec in scored_frontier[:max_per_group]:
-        rec["canonical_id"] = ck
-        rec["role"] = "frontier"
-        nodes_by_key[ck] = rec
-        frontier.append(rec)
-        for tgt_sk in frontier_targets[ck]:
-            edges.append(
-                {
-                    "source": ck,
-                    "target": tgt_sk,
-                    "type": "cites",
-                    "influential": frontier_influential[ck] > 0,
-                }
-            )
 
-    # 3. Semantic Siblings (SPECTER2 Positive/Negative Seed Recommendations + OpenAlex Related)
+def _collect_semantic_siblings(
+    http: CachedHttpClient,
+    seeds: Sequence[dict[str, Any]],
+    negatives: Sequence[dict[str, Any]],
+    nodes_by_key: dict[str, dict[str, Any]],
+    edges: list[dict[str, Any]],
+    max_per_group: int,
+) -> list[dict[str, Any]]:
+    """Collects SPECTER2 recommendations and OpenAlex related works with exact source attribution."""
     siblings: list[dict[str, Any]] = []
+    if max_per_group <= 0:
+        return siblings
     pos_s2 = [s["s2_id"] for s in seeds if s.get("s2_id")]
     neg_s2 = [n["s2_id"] for n in negatives if n.get("s2_id")]
     if pos_s2 and not http.s2_throttled:
@@ -1086,6 +1164,8 @@ def build_lineage_graph(
         )
         if isinstance(rec_resp, dict):
             for idx, item in enumerate(rec_resp.get("recommendedPapers") or []):
+                if len(siblings) >= max_per_group:
+                    break
                 rec = from_s2_paper(item)
                 ck = canonical_key(rec)
                 if ck in nodes_by_key:
@@ -1096,41 +1176,66 @@ def build_lineage_graph(
                 rec["lineage_score"] = round(1.0 / (1.0 + idx * 0.15), 4)
                 nodes_by_key[ck] = rec
                 siblings.append(rec)
-                edges.append(
-                    {
-                        "source": seeds[0]["canonical_id"],
-                        "target": ck,
-                        "type": "specter2_similar",
-                        "influential": False,
-                    }
-                )
-                if len(siblings) >= max_per_group:
-                    break
+                for s in seeds:
+                    if s.get("s2_id"):
+                        edges.append({"source": s["canonical_id"], "target": ck, "type": "specter2_similar", "influential": False})
 
-    if len(siblings) < max(4, max_per_group // 2):
+    target_min = min(max_per_group, max(4, max_per_group // 2))
+    if len(siblings) < target_min:
         rel_counts: Counter[str] = Counter()
+        rel_sources: defaultdict[str, list[str]] = defaultdict(list)
         for s in seeds:
+            sk = s["canonical_id"]
             for rw in s.get("related_works") or []:
                 rel_counts[rw] += 1
+                if sk not in rel_sources[rw]:
+                    rel_sources[rw].append(sk)
         rel_fetched = batch_fetch_openalex(http, [r for r, _ in rel_counts.most_common(20)])
         for oa_id, rec in rel_fetched.items():
+            if len(siblings) >= max_per_group:
+                break
             ck = canonical_key(rec)
             if ck in nodes_by_key:
                 continue
             rec["canonical_id"] = ck
             rec["role"] = "semantic_sibling"
-            rec["seed_overlap"] = rel_counts[oa_id]
-            rec["lineage_score"] = round(0.5 * rel_counts[oa_id], 4)
+            rec["seed_overlap"] = len(rel_sources[oa_id])
+            rec["lineage_score"] = round(0.5 * len(rel_sources[oa_id]), 4)
             nodes_by_key[ck] = rec
             siblings.append(rec)
-            edges.append({"source": seeds[0]["canonical_id"], "target": ck, "type": "specter2_similar", "influential": False})
-            if len(siblings) >= max_per_group:
-                break
+            for src_sk in rel_sources[oa_id]:
+                edges.append({"source": src_sk, "target": ck, "type": "openalex_related", "influential": False})
+    return siblings
 
-    # 4. Recurring Key Authors across the Graph
+
+def build_lineage_graph(
+    http: CachedHttpClient,
+    seed_inputs: list[str],
+    negative_inputs: list[str],
+    max_per_group: int = 15,
+) -> dict[str, Any]:
+    """Builds a ResearchRabbit/Litmaps-style lineage graph from positive/negative seeds."""
+    seeds: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for raw in seed_inputs:
+        rec = resolve_paper(http, raw)
+        if rec and rec["canonical_id"] not in seen_keys:
+            rec["role"] = "seed"
+            seeds.append(rec)
+            seen_keys.add(rec["canonical_id"])
+    if not seeds:
+        raise RuntimeError("Could not resolve any seed papers. Check the provided IDs or titles.")
+
+    negatives = [r for raw in negative_inputs for r in [resolve_paper(http, raw)] if r]
+    nodes_by_key: dict[str, dict[str, Any]] = {s["canonical_id"]: s for s in seeds}
+    edges: list[dict[str, Any]] = []
+
+    ancestors = _collect_lineage_ancestors(http, seeds, seen_keys, nodes_by_key, edges, max_per_group)
+    frontier = _collect_lineage_frontier(http, seeds, seen_keys, nodes_by_key, edges, max_per_group)
+    siblings = _collect_semantic_siblings(http, seeds, negatives, nodes_by_key, edges, max_per_group)
+
     author_papers: defaultdict[str, list[str]] = defaultdict(list)
     for ck, node in nodes_by_key.items():
-        # Strip transient referenced_works lists to keep output compact
         node.pop("referenced_works", None)
         node.pop("related_works", None)
         for a in (node.get("authors") or [])[:8]:
@@ -1141,8 +1246,6 @@ def build_lineage_graph(
         for name, titles in sorted(author_papers.items(), key=lambda kv: len(kv[1]), reverse=True)
         if len(titles) >= 2
     ][:15]
-
-    # Deduplicate edges
     dedup_edges = list({(e["source"], e["target"], e["type"]): e for e in edges}.values())
 
     return {
@@ -1171,6 +1274,7 @@ def build_lineage_graph(
 # ---------------------------------------------------------------------------
 
 def classify_context_cues(sentence: str) -> list[str]:
+    """Classifies lexical stance cues (`contrasting`, `adoption`, `supporting`, `mentioning`)."""
     low = sentence.lower()
     cues: list[str] = []
     if any(re.search(p, low) for p in CONTRAST_PATTERNS):
@@ -1184,7 +1288,145 @@ def classify_context_cues(sentence: str) -> list[str]:
     return cues
 
 
+def _sample_arxiv_tex_citers_fallback(
+    http: CachedHttpClient,
+    target: Mapping[str, Any],
+    openalex_top_citers: Sequence[dict[str, Any]],
+    cue_counts: Counter[str],
+) -> list[dict[str, Any]]:
+    """Extracts verbatim `\\cite{}` sentences from up to 4 arXiv citers without faking S2 flags."""
+    out: list[dict[str, Any]] = []
+    first_surname = target["authors"][0].split()[-1].lower() if target.get("authors") else ""
+    title_probe = " ".join(normalize_title(str(target.get("title") or "")).split()[:3])
+    sampled_tex = 0
+    for citer in openalex_top_citers:
+        c_ax = citer.get("arxiv_id")
+        if not c_ax or sampled_tex >= 4:
+            continue
+        sampled_tex += 1
+        try:
+            tex_res = extract_tex_citations(http, c_ax, None, first_surname or title_probe)
+            matched_sents = tex_res.get("contexts") or []
+            if not matched_sents and title_probe and first_surname:
+                tex_res = extract_tex_citations(http, c_ax, None, title_probe)
+                matched_sents = tex_res.get("contexts") or []
+            if matched_sents:
+                entry_cues_fb: set[str] = set()
+                ann_ctx_fb = []
+                for ms in matched_sents[:6]:
+                    for c in ms["lexical_cues"]:
+                        cue_counts[c] += 1
+                        entry_cues_fb.add(c)
+                    ann_ctx_fb.append({"text": f"[{ms['section']}] {ms['sentence']}", "lexical_cues": ms["lexical_cues"]})
+                out.append({
+                    "citing_title": citer["citing_title"],
+                    "citing_authors": citer["citing_authors"],
+                    "year": citer["year"],
+                    "venue": citer["venue"],
+                    "doi": citer["doi"],
+                    "arxiv_id": c_ax,
+                    "citation_count": citer["citation_count"],
+                    "is_influential": False,
+                    "s2_intents": [],
+                    "context_source": "arxiv_tex_fallback",
+                    "lexical_cues": sorted(entry_cues_fb),
+                    "contexts": ann_ctx_fb,
+                })
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("LaTeX citer fallback skipped for %s: %s", c_ax, exc)
+    return out
+
+
+def _collect_s2_citing_contexts(
+    http: CachedHttpClient,
+    s2_id: str,
+    max_citing: int,
+    intent_counts: Counter[str],
+    cue_counts: Counter[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetches verbatim citing contexts and influential citers from Semantic Scholar."""
+    contextualized: list[dict[str, Any]] = []
+    influential: list[dict[str, Any]] = []
+    resp = http.request_json(
+        "GET",
+        f"{S2_GRAPH_BASE}/paper/{s2_id}/citations",
+        params={
+            "fields": "contexts,intents,isInfluential,citingPaper.paperId,citingPaper.externalIds,citingPaper.title,citingPaper.year,citingPaper.venue,citingPaper.citationCount,citingPaper.authors,citingPaper.openAccessPdf",
+            "limit": min(max_citing, 200),
+        },
+    )
+    if not isinstance(resp, dict):
+        return contextualized, influential
+    for row in resp.get("data") or []:
+        cp = row.get("citingPaper") or {}
+        if not cp.get("title"):
+            continue
+        rec = from_s2_paper(cp)
+        contexts = [c.strip() for c in (row.get("contexts") or []) if c and c.strip()]
+        intents = [i.lower() for i in (row.get("intents") or []) if i]
+        is_inf = bool(row.get("isInfluential"))
+        intent_counts.update(intents)
+        entry_cues: set[str] = set()
+        ann = []
+        for ctx in contexts:
+            cues = classify_context_cues(ctx)
+            cue_counts.update(cues)
+            entry_cues.update(cues)
+            ann.append({"text": ctx, "lexical_cues": cues})
+        item_summary = {
+            "citing_title": rec["title"],
+            "citing_authors": rec["authors"][:5],
+            "year": rec["year"],
+            "venue": rec["venue"],
+            "doi": rec["doi"],
+            "arxiv_id": rec["arxiv_id"],
+            "citation_count": rec["citation_count"],
+            "is_influential": is_inf,
+            "s2_intents": intents,
+            "context_source": "semantic_scholar",
+            "lexical_cues": sorted(entry_cues),
+            "contexts": ann,
+        }
+        if contexts:
+            contextualized.append(item_summary)
+        if is_inf:
+            influential.append(item_summary)
+    return contextualized, influential
+
+
+def _fetch_openalex_citers_fallback(
+    http: CachedHttpClient,
+    target: Mapping[str, Any],
+    max_citing: int,
+    cue_counts: Counter[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetches top OpenAlex citers and samples arXiv TeX contexts when S2 is unavailable."""
+    openalex_top_citers: list[dict[str, Any]] = []
+    if not target.get("openalex_id"):
+        return openalex_top_citers, []
+    oa_cit = http.request_json(
+        "GET",
+        f"{OPENALEX_BASE}/works",
+        params={"filter": f"cites:{target['openalex_id']}", "sort": "cited_by_count:desc", "per-page": min(max_citing, 25)},
+    )
+    if isinstance(oa_cit, dict):
+        for w in oa_cit.get("results") or []:
+            r = from_openalex_work(w)
+            openalex_top_citers.append({
+                "citing_title": r["title"],
+                "citing_authors": r["authors"][:5],
+                "year": r["year"],
+                "venue": r["venue"],
+                "doi": r["doi"],
+                "arxiv_id": r["arxiv_id"],
+                "citation_count": r["citation_count"],
+            })
+    sampled = _sample_arxiv_tex_citers_fallback(http, dict(target), openalex_top_citers, cue_counts)
+    return openalex_top_citers, sampled
+
+
 def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing: int = 80) -> dict[str, Any]:
+    """Audits in-text citing contexts, stance cues, and Crossref/OpenAlex retraction notices."""
     target = resolve_paper(http, target_input)
     if not target:
         raise RuntimeError(f"Could not resolve target paper: {target_input}")
@@ -1194,7 +1436,7 @@ def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing:
         if target.get("doi")
         else {"found": False, "updates": [], "is_retracted": False, "has_correction": False}
     )
-
+    retraction_checked = bool(crossref_status.get("found") or target.get("openalex_id"))
     is_retracted = bool(target.get("is_retracted") or crossref_status.get("is_retracted"))
     has_correction = bool(crossref_status.get("has_correction"))
 
@@ -1202,154 +1444,28 @@ def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing:
     cue_counts: Counter[str] = Counter()
     contextualized_citations: list[dict[str, Any]] = []
     influential_citers: list[dict[str, Any]] = []
-
     if target.get("s2_id") and not http.s2_throttled:
-        resp = http.request_json(
-            "GET",
-            f"{S2_GRAPH_BASE}/paper/{target['s2_id']}/citations",
-            params={
-                "fields": "contexts,intents,isInfluential,citingPaper.paperId,citingPaper.externalIds,citingPaper.title,citingPaper.year,citingPaper.venue,citingPaper.citationCount,citingPaper.authors,citingPaper.openAccessPdf",
-                "limit": min(max_citing, 200),
-            },
+        contextualized_citations, influential_citers = _collect_s2_citing_contexts(
+            http, target["s2_id"], max_citing, intent_counts, cue_counts
         )
-        if isinstance(resp, dict):
-            for row in resp.get("data") or []:
-                cp = row.get("citingPaper") or {}
-                if not cp.get("title"):
-                    continue
-                rec = from_s2_paper(cp)
-                contexts = [c.strip() for c in (row.get("contexts") or []) if c and c.strip()]
-                intents = [i.lower() for i in (row.get("intents") or []) if i]
-                is_inf = bool(row.get("isInfluential"))
-                for it in intents:
-                    intent_counts[it] += 1
 
-                entry_cues: set[str] = set()
-                annotated_contexts = []
-                for ctx in contexts:
-                    cues = classify_context_cues(ctx)
-                    for c in cues:
-                        cue_counts[c] += 1
-                        entry_cues.add(c)
-                    annotated_contexts.append({"text": ctx, "lexical_cues": cues})
-
-                item_summary = {
-                    "citing_title": rec["title"],
-                    "citing_authors": rec["authors"][:5],
-                    "year": rec["year"],
-                    "venue": rec["venue"],
-                    "doi": rec["doi"],
-                    "arxiv_id": rec["arxiv_id"],
-                    "citation_count": rec["citation_count"],
-                    "is_influential": is_inf,
-                    "s2_intents": intents,
-                    "lexical_cues": sorted(entry_cues),
-                    "contexts": annotated_contexts,
-                }
-                if contexts:
-                    contextualized_citations.append(item_summary)
-                if is_inf:
-                    influential_citers.append(item_summary)
-
-    # Fallback/Supplement: if S2 had 0 citing records and OpenAlex has citing works, list top OpenAlex citers
-    # AND automatically sample top arXiv citers' LaTeX sources for verbatim \cite{} sentences!
     openalex_top_citers: list[dict[str, Any]] = []
     if not contextualized_citations and target.get("openalex_id"):
-        oa_cit = http.request_json(
-            "GET",
-            f"{OPENALEX_BASE}/works",
-            params={
-                "filter": f"cites:{target['openalex_id']}",
-                "sort": "cited_by_count:desc",
-                "per-page": min(max_citing, 25),
-            },
-        )
-        if isinstance(oa_cit, dict):
-            for w in oa_cit.get("results") or []:
-                r = from_openalex_work(w)
-                openalex_top_citers.append(
-                    {
-                        "citing_title": r["title"],
-                        "citing_authors": r["authors"][:5],
-                        "year": r["year"],
-                        "venue": r["venue"],
-                        "doi": r["doi"],
-                        "arxiv_id": r["arxiv_id"],
-                        "citation_count": r["citation_count"],
-                    }
-                )
+        openalex_top_citers, sampled = _fetch_openalex_citers_fallback(http, target, max_citing, cue_counts)
+        contextualized_citations.extend(sampled)
 
-        # Extract verbatim LaTeX \cite{} sentences from up to 4 top arXiv citers when S2 contexts are unavailable
-        first_surname = (
-            target["authors"][0].split()[-1].lower()
-            if target.get("authors")
-            else ""
-        )
-        title_probe = " ".join(normalize_title(target.get("title") or "").split()[:3])
-        sampled_tex = 0
-        for citer in openalex_top_citers:
-            c_ax = citer.get("arxiv_id")
-            if not c_ax or sampled_tex >= 4:
-                continue
-            sampled_tex += 1
-            try:
-                tex_res = extract_tex_citations(http, c_ax, None, first_surname or title_probe)
-                matched_sents = tex_res.get("contexts") or []
-                if not matched_sents and title_probe and first_surname:
-                    tex_res = extract_tex_citations(http, c_ax, None, title_probe)
-                    matched_sents = tex_res.get("contexts") or []
-                if matched_sents:
-                    entry_cues_fb: set[str] = set()
-                    ann_ctx_fb = []
-                    for ms in matched_sents[:6]:
-                        for c in ms["lexical_cues"]:
-                            cue_counts[c] += 1
-                            entry_cues_fb.add(c)
-                        ann_ctx_fb.append(
-                            {
-                                "text": f"[{ms['section']}] {ms['sentence']}",
-                                "lexical_cues": ms["lexical_cues"],
-                            }
-                        )
-                    contextualized_citations.append(
-                        {
-                            "citing_title": citer["citing_title"],
-                            "citing_authors": citer["citing_authors"],
-                            "year": citer["year"],
-                            "venue": citer["venue"],
-                            "doi": citer["doi"],
-                            "arxiv_id": c_ax,
-                            "citation_count": citer["citation_count"],
-                            "is_influential": True,
-                            "s2_intents": ["arxiv_tex_source_extracted"],
-                            "lexical_cues": sorted(entry_cues_fb),
-                            "contexts": ann_ctx_fb,
-                        }
-                    )
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("LaTeX citer fallback skipped for %s: %s", c_ax, exc)
-
-    contrasting = [
-        c for c in contextualized_citations if "contrasting_or_limitation_cue" in c["lexical_cues"]
-    ]
-    adopting = [
-        c
-        for c in contextualized_citations
-        if "method_adoption_or_extension_cue" in c["lexical_cues"] or "methodology" in c["s2_intents"]
-    ]
-    supporting = [
-        c
-        for c in contextualized_citations
-        if "supporting_or_consistent_cue" in c["lexical_cues"] or "result" in c["s2_intents"]
-    ]
+    contrasting = [c for c in contextualized_citations if "contrasting_or_limitation_cue" in c["lexical_cues"]]
+    adopting = [c for c in contextualized_citations if "method_adoption_or_extension_cue" in c["lexical_cues"] or "methodology" in c["s2_intents"]]
+    supporting = [c for c in contextualized_citations if "supporting_or_consistent_cue" in c["lexical_cues"] or "result" in c["s2_intents"]]
 
     target.pop("referenced_works", None)
     target.pop("related_works", None)
-
     return {
         "target_paper": target,
         "integrity_status": {
             "is_retracted": is_retracted,
+            "retraction_checked": retraction_checked,
+            "crossref_resolved": bool(crossref_status.get("found")),
             "has_correction_or_concern": has_correction,
             "published_venue_found": target.get("is_published_venue"),
             "crossref_updates": crossref_status.get("updates", []),
@@ -1373,33 +1489,33 @@ def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing:
 # Subcommand 4: Direct arXiv LaTeX `\cite{}` Context Extractor
 # ---------------------------------------------------------------------------
 
-def safe_extract_tar_bytes(raw_bytes: bytes, dest_dir: Path) -> list[Path]:
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    extracted: list[Path] = []
+def safe_extract_tar_bytes(raw_bytes: bytes, dest_dir: pathlib.Path) -> list[pathlib.Path]:
+    """Safely extracts `.tex`/`.bib`/`.bbl` members strictly inside `dest_dir`."""
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    extracted: list[pathlib.Path] = []
     try:
         with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:*") as tf:
             for member in tf.getmembers():
                 if not member.isfile():
                     continue
-                rel = Path(member.name)
+                rel = pathlib.Path(member.name)
                 if rel.is_absolute() or ".." in rel.parts:
                     continue
                 if rel.suffix.lower() in {".tex", ".bib", ".bbl"}:
-                    out_path = (dest_dir / rel).resolve()
-                    if not str(out_path).startswith(str(dest_dir.resolve())):
+                    out_path = (dest_root / rel).resolve()
+                    if not out_path.is_relative_to(dest_root):
                         continue
                     out_path.parent.mkdir(parents=True, exist_ok=True)
                     fobj = tf.extractfile(member)
-                    if fobj:
-                        out_path.write_bytes(fobj.read())
+                    if fobj is not None:
+                        with fobj:
+                            out_path.write_bytes(fobj.read())
                         extracted.append(out_path)
     except tarfile.TarError:
-        # Single gzipped .tex file fallback
-        import gzip
-
         try:
             content = gzip.decompress(raw_bytes)
-            single = dest_dir / "main.tex"
+            single = dest_root / "main.tex"
             single.write_bytes(content)
             extracted.append(single)
         except OSError:
@@ -1407,25 +1523,20 @@ def safe_extract_tar_bytes(raw_bytes: bytes, dest_dir: Path) -> list[Path]:
     return extracted
 
 
-def parse_bib_and_bbl(src_dir: Path) -> dict[str, str]:
+def parse_bib_and_bbl(src_dir: pathlib.Path) -> dict[str, str]:
+    """Builds `{cite_key: summary}` from `.bib` (via state-machine parser) and `.bbl` files."""
     bib_map: dict[str, str] = {}
     for bib_file in src_dir.rglob("*.bib"):
         txt = bib_file.read_text(encoding="utf-8", errors="ignore")
-        for m in re.finditer(r"@\w+\s*\{\s*([^,\s]+)\s*,([^@]*)", txt, flags=re.DOTALL):
-            key, body = m.group(1).strip(), m.group(2)
-            tm = re.search(r"title\s*=\s*[\{\"](.+?)[\}\"](?:\s*,|\s*\n)", body, flags=re.IGNORECASE | re.DOTALL)
-            am = re.search(r"author\s*=\s*[\{\"](.+?)[\}\"](?:\s*,|\s*\n)", body, flags=re.IGNORECASE | re.DOTALL)
-            ym = re.search(r"year\s*=\s*[\{\"]?(\d{4})[\}\"]?", body, flags=re.IGNORECASE)
+        for ent in parse_bibtex_file(txt):
+            f = ent["fields"]
+            auth_short = (f.get("author", "")[:60] + "...") if len(f.get("author", "")) > 60 else f.get("author", "")
             desc = " | ".join(
-                re.sub(r"\s+", " ", p).strip("{}")
-                for p in [
-                    tm.group(1) if tm else "",
-                    (am.group(1)[:60] + "...") if am and len(am.group(1)) > 60 else (am.group(1) if am else ""),
-                    ym.group(1) if ym else "",
-                ]
+                clean_latex_text(p)
+                for p in (f.get("title", ""), auth_short, f.get("year", ""))
                 if p
             )
-            bib_map[key] = desc or key
+            bib_map[ent["key"]] = desc or ent["key"]
 
     for bbl_file in src_dir.rglob("*.bbl"):
         txt = bbl_file.read_text(encoding="utf-8", errors="ignore")
@@ -1433,8 +1544,7 @@ def parse_bib_and_bbl(src_dir: Path) -> dict[str, str]:
             key = m.group(1).strip()
             if key not in bib_map:
                 clean = re.sub(r"\\[a-zA-Z]+\{([^}]*)\}", r"\1", m.group(2))
-                clean = re.sub(r"\s+", " ", clean).strip()[:180]
-                bib_map[key] = clean
+                bib_map[key] = re.sub(r"\s+", " ", clean).strip()[:180]
     return bib_map
 
 
@@ -1444,10 +1554,14 @@ def extract_tex_citations(
     tex_dir_arg: str | None,
     filter_query: str | None = None,
 ) -> dict[str, Any]:
+    """Extracts verbatim `\\cite*{}` sentences and resolved keys from arXiv or local LaTeX."""
     if tex_dir_arg:
-        src_dir = Path(tex_dir_arg).expanduser().resolve()
+        src_dir = pathlib.Path(tex_dir_arg).expanduser().resolve()
+        if not src_dir.exists():
+            raise FileNotFoundError(f"TeX directory not found: {src_dir}")
     elif arxiv_id:
-        _, clean_ax = classify_identifier(arxiv_id)
+        m_ver = re.search(r"((?:\d{4}\.\d{4,5}|[a-z\-]+/\d{7})(?:v\d+)?)", arxiv_id.strip(), flags=re.IGNORECASE)
+        clean_ax = m_ver.group(1) if m_ver else classify_identifier(arxiv_id)[1]
         src_dir = ARXIV_SRC_CACHE / clean_ax.replace("/", "_")
         if not any(src_dir.rglob("*.tex")):
             raw = http.request_bytes(f"https://arxiv.org/e-print/{clean_ax}", min_interval=1.5)
@@ -1458,60 +1572,37 @@ def extract_tex_citations(
         raise ValueError("Provide either --arxiv or --tex-dir")
 
     bib_map = parse_bib_and_bbl(src_dir)
-    cite_re = re.compile(
-        r"\\(?:citeauthor|citealp|citet|citep|autocite|parencite|textcite|cite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
-    )
     sec_re = re.compile(r"\\(?:section|subsection|subsubsection)\*?\{([^}]+)\}")
-
     contexts: list[dict[str, Any]] = []
     q_low = filter_query.lower() if filter_query else None
 
     for tex_path in sorted(src_dir.rglob("*.tex")):
-        raw_lines = tex_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-        # Strip LaTeX comments while preserving escaped \%
-        stripped_lines: list[str] = []
-        current_sec = "Preamble / Main"
-        line_sections: list[str] = []
-        for ln in raw_lines:
-            clean_ln = re.sub(r"(?<!\\)%.*$", "", ln)
-            sm = sec_re.search(clean_ln)
-            if sm:
-                current_sec = sm.group(1).strip()
-            stripped_lines.append(clean_ln)
-            line_sections.append(current_sec)
-
-        joined = "\n".join(stripped_lines)
-        paragraphs = re.split(r"\n\s*\n", joined)
+        joined = _strip_tex_line_comments(tex_path.read_text(encoding="utf-8", errors="ignore"))
         curr_sec_tracker = "Introduction / Main"
-        for para in paragraphs:
+        for para in re.split(r"\n\s*\n", joined):
             sm = sec_re.search(para)
             if sm:
                 curr_sec_tracker = sm.group(1).strip()
-            if "\\cite" not in para and "cite{" not in para:
+            if not CITE_CMD_RE.search(para):
                 continue
-            # Split roughly into sentences while keeping LaTeX intact
             sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\\])", re.sub(r"\s+", " ", para).strip())
             for sent in sentences:
-                matches = list(cite_re.finditer(sent))
+                matches = list(CITE_CMD_RE.finditer(sent))
                 if not matches:
                     continue
-                keys: list[str] = []
-                for m in matches:
-                    keys.extend(k.strip() for k in m.group(1).split(",") if k.strip())
+                keys = [k.strip() for m in matches for k in m.group(1).split(",") if k.strip()]
                 resolved_refs = {k: bib_map.get(k, k) for k in keys}
                 haystack = (sent + " " + " ".join(resolved_refs.values())).lower()
                 if q_low and q_low not in haystack:
                     continue
-                contexts.append(
-                    {
-                        "file": str(tex_path.relative_to(src_dir)),
-                        "section": curr_sec_tracker,
-                        "cite_keys": keys,
-                        "resolved_references": resolved_refs,
-                        "lexical_cues": classify_context_cues(sent),
-                        "sentence": sent[:800],
-                    }
-                )
+                contexts.append({
+                    "file": str(tex_path.relative_to(src_dir)),
+                    "section": curr_sec_tracker,
+                    "cite_keys": keys,
+                    "resolved_references": resolved_refs,
+                    "lexical_cues": classify_context_cues(sent),
+                    "sentence": sent[:800],
+                })
 
     return {
         "source_dir": str(src_dir),
@@ -1579,6 +1670,7 @@ def _parse_bibtex_fields(body: str) -> dict[str, str]:
 
 
 def parse_bibtex_file(bib_text: str) -> list[dict[str, Any]]:
+    """Parses a `.bib` file into structured `{entry_type, key, fields, raw}` records."""
     entries: list[dict[str, Any]] = []
     idx = 0
     n = len(bib_text)
@@ -1614,68 +1706,86 @@ def parse_bibtex_file(bib_text: str) -> list[dict[str, Any]]:
     return entries
 
 
-def format_canonical_bibtex(key: str, rec: dict[str, Any]) -> str:
-    authors = " and ".join(rec.get("authors") or ["Unknown"])
-    title = rec.get("title") or "Untitled"
+_CONF_VENUE_RE = re.compile(
+    r"\b(?:conference|proceedings|symposium|workshop|neurips|nips|iclr|icml|cvpr|iccv|eccv|"
+    r"acl|emnlp|naacl|eacl|coling|aaai|ijcai|kdd|sigir|chi|uist|cscw|usenix|osdi|sosp|nsdi|"
+    r"eurosys|sigcomm|sigmod|vldb|icde|www|recsys|aistats|uai|colt|corl|rss|icra|iros|miccai|ismb)\b|"
+    r"neural information processing systems|learning representations|"
+    r"empirical methods in natural language processing|"
+    r"association for computational linguistics|computer vision and pattern recognition",
+    flags=re.IGNORECASE,
+)
+_JOURNAL_GUARD_RE = re.compile(
+    r"\b(?:journal|transactions|letters|annals|archives?|magazine|reviews?)\b",
+    flags=re.IGNORECASE,
+)
+_PRESERVED_BIB_TYPES = frozenset({"book", "incollection", "phdthesis", "mastersthesis", "techreport"})
+_EXPORTABLE_BIB_STATUSES = frozenset({
+    "VERIFIED_PUBLISHED",
+    "VERIFIED_PREPRINT",
+    "UPGRADE_AVAILABLE_TO_PUBLISHED",
+    "TRUNCATED_AUTHOR_LIST",
+})
+
+
+def _escape_bibtex_value(val: str) -> str:
+    """Escapes bare `&` and `%` in BibTeX field strings without double-escaping."""
+    s = re.sub(r"(?<!\\)&", r"\&", val)
+    return re.sub(r"(?<!\\)%", r"\%", s)
+
+
+def _is_conference_venue(venue: str) -> bool:
+    """Classifies conference proceedings vs. journals using strict word boundaries."""
+    vlow = venue.lower()
+    if _JOURNAL_GUARD_RE.search(vlow) and "proceedings" not in vlow and "conference" not in vlow:
+        return False
+    return bool(_CONF_VENUE_RE.search(vlow))
+
+
+def format_canonical_bibtex(
+    key: str,
+    rec: dict[str, Any],
+    orig_entry: Mapping[str, Any] | None = None,
+) -> str:
+    """Formats a canonical, LaTeX-safe BibTeX entry preserving book/thesis types and pagination."""
+    orig_type = str((orig_entry or {}).get("entry_type") or "").lower()
+    orig_fields: Mapping[str, str] = (orig_entry or {}).get("fields") or {}  # type: ignore[assignment]
+    authors = _escape_bibtex_value(" and ".join(rec.get("authors") or ["Unknown"]))
+    raw_title = rec.get("title") or "Untitled"
+    orig_title = orig_fields.get("title", "")
+    if orig_title and "{" in orig_title and title_similarity(orig_title, raw_title) >= 0.90:
+        title = _escape_bibtex_value(orig_title)
+    else:
+        title = _escape_bibtex_value(raw_title)
     year = str(rec.get("year") or "")
     venue = rec.get("venue") or ""
     if venue and venue == venue.lower():
         venue = venue.title().replace(" Of ", " of ").replace(" In ", " in ").replace(" On ", " on ").replace(" And ", " and ").replace(" For ", " for ")
+    venue_esc = _escape_bibtex_value(venue)
     doi = rec.get("doi")
     arxiv_id = rec.get("arxiv_id")
     is_pub = bool(rec.get("is_published_venue"))
 
-    venue_low = venue.lower()
-    is_conf = any(
-        c in venue_low
-        for c in (
-            "conference",
-            "proceedings",
-            "symposium",
-            "workshop",
-            "neural information processing systems",
-            "learning representations",
-            "empirical methods in natural language processing",
-            "association for computational linguistics",
-            "computer vision and pattern recognition",
-            "neurips",
-            "nips",
-            "iclr",
-            "icml",
-            "cvpr",
-            "iccv",
-            "eccv",
-            "acl",
-            "emnlp",
-            "naacl",
-            "aaai",
-            "ijcai",
-            "kdd",
-            "sigir",
-            "chi",
-            "usenix",
-            "osdi",
-            "sosp",
-        )
-    )
-
-    if is_pub and is_conf:
+    if orig_type in _PRESERVED_BIB_TYPES:
+        etype = orig_type
+        venue_field = f"  booktitle = {{{venue_esc}}}," if (etype == "incollection" and venue_esc) else ""
+    elif is_pub and _is_conference_venue(venue):
         etype = "inproceedings"
-        venue_field = f"  booktitle = {{{venue}}},"
+        venue_field = f"  booktitle = {{{venue_esc}}},"
     elif is_pub:
         etype = "article"
-        venue_field = f"  journal = {{{venue}}},"
+        venue_field = f"  journal = {{{venue_esc}}},"
     else:
         etype = "misc"
         venue_field = f"  howpublished = {{arXiv preprint arXiv:{arxiv_id}}}," if arxiv_id else ""
 
-    lines = [
-        f"@{etype}{{{key},",
-        f"  title = {{{title}}},",
-        f"  author = {{{authors}}},",
-    ]
+    lines = [f"@{etype}{{{key},", f"  title = {{{title}}},", f"  author = {{{authors}}},"]
     if venue_field:
         lines.append(venue_field)
+    orig_preprint = is_preprint_venue(orig_fields.get("journal") or orig_fields.get("booktitle"))
+    for extra_field in ("publisher", "school", "institution", "volume", "number", "pages"):
+        if orig_fields.get(extra_field) and (etype in _PRESERVED_BIB_TYPES or (is_pub and not orig_preprint)):
+            lines.append(f"  {extra_field} = {{{_escape_bibtex_value(orig_fields[extra_field])}}},")
     if year:
         lines.append(f"  year = {{{year}}},")
     if doi:
@@ -1690,20 +1800,169 @@ def format_canonical_bibtex(key: str, rec: dict[str, Any]) -> str:
 
 
 def scan_tex_cited_keys(tex_target: str) -> set[str]:
-    p = Path(tex_target).expanduser().resolve()
+    """Extracts all single-line and multi-line `\\cite*` keys from a `.tex` file or directory."""
+    p = pathlib.Path(tex_target).expanduser().resolve()
+    if not p.exists():
+        raise FileNotFoundError(f"TeX path does not exist: {p}")
     tex_files = [p] if p.is_file() else sorted(p.rglob("*.tex"))
-    cite_re = re.compile(
-        r"\\(?:citeauthor|citealp|citet|citep|autocite|parencite|textcite|cite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
-    )
     cited: set[str] = set()
     for tf in tex_files:
-        for ln in tf.read_text(encoding="utf-8", errors="ignore").splitlines():
-            clean_ln = re.sub(r"(?<!\\)%.*$", "", ln)
-            for m in cite_re.finditer(clean_ln):
-                for k in m.group(1).split(","):
-                    if k.strip():
-                        cited.add(k.strip())
+        clean_tex = _strip_tex_line_comments(tf.read_text(encoding="utf-8", errors="ignore"))
+        for m in CITE_CMD_RE.finditer(clean_tex):
+            for k in m.group(1).split(","):
+                if k.strip():
+                    cited.add(k.strip())
     return cited
+
+
+def _resolve_bib_item_with_guards(
+    http: CachedHttpClient, f: Mapping[str, str]
+) -> tuple[dict[str, Any] | None, str, str | None]:
+    """Resolves one `.bib` or `--ids` item while catching misdirected DOIs and title drift."""
+    url_field = f.get("url") or ""
+    or_probe = url_field if "openreview.net" in url_field.lower() else None
+    probe = (
+        f.get("doi")
+        or f.get("eprint")
+        or f.get("arxivid")
+        or or_probe
+        or f.get("note_query")
+        or clean_latex_text(f.get("title") or "")
+        or ""
+    )
+    if not probe:
+        return None, "", None
+    explicit_doi = (f.get("doi") or "").strip()
+    doi_misdirected_title: str | None = None
+    resolved = resolve_paper(http, probe)
+    clean_in_title = clean_latex_text(f["title"]) if f.get("title") else ""
+    if resolved and clean_in_title:
+        sim = title_similarity(clean_in_title, resolved.get("title") or "")
+        if explicit_doi and probe == explicit_doi and sim < 0.48:
+            doi_misdirected_title = str(resolved.get("title") or "unrelated work")
+        if sim < 0.65:
+            by_title = resolve_paper(http, clean_in_title)
+            if by_title and title_similarity(clean_in_title, by_title.get("title") or "") >= 0.75:
+                resolved = by_title
+            elif doi_misdirected_title is None:
+                resolved = None
+    elif not resolved and clean_in_title:
+        by_title = resolve_paper(http, clean_in_title)
+        if by_title and title_similarity(clean_in_title, by_title.get("title") or "") >= 0.75:
+            resolved = by_title
+    return resolved, probe, doi_misdirected_title
+
+
+def _classify_bib_entry_status(
+    entry: Mapping[str, Any],
+    resolved: dict[str, Any],
+    is_ret: bool,
+    doi_misdirected_title: str | None,
+    author_mismatch: bool,
+    truncated_authors: dict[str, int] | None,
+) -> tuple[str, dict[str, int] | None]:
+    """Determines verification status and backfile year preservation for a resolved entry."""
+    f = entry["fields"]
+    etype = str(entry.get("entry_type") or "misc").lower()
+    orig_venue = f.get("booktitle") or f.get("journal") or ""
+    orig_was_preprint = etype not in _PRESERVED_BIB_TYPES and (
+        is_preprint_venue(orig_venue) or etype == "misc"
+    )
+    in_years = re.findall(r"\d{4}", f.get("year") or "")
+    in_yr_int = int(in_years[0]) if in_years else None
+    res_yr_int = int(resolved["year"]) if resolved.get("year") else None
+    true_backfile_yr = detect_backfile_true_year(in_yr_int, res_yr_int, resolved.get("doi"))
+    backfile_conflict: dict[str, int] | None = None
+    if true_backfile_yr is not None and res_yr_int is not None:
+        backfile_conflict = {"deposited_year": res_yr_int, "preserved_year": true_backfile_yr}
+        resolved["year"] = true_backfile_yr
+
+    if is_ret:
+        status = "RETRACTED_OR_WITHDRAWN"
+    elif doi_misdirected_title is not None:
+        status = "DOI_TARGET_MISMATCH"
+    elif author_mismatch:
+        status = "METADATA_AUTHOR_MISMATCH"
+    elif orig_was_preprint and resolved.get("is_published_venue") and f.get("title") and "note_query" not in f:
+        status = "UPGRADE_AVAILABLE_TO_PUBLISHED"
+    elif in_yr_int and resolved.get("year") and abs(in_yr_int - int(resolved["year"])) > 1 and not orig_was_preprint:
+        status = "METADATA_YEAR_MISMATCH"
+    elif truncated_authors is not None:
+        status = "TRUNCATED_AUTHOR_LIST"
+    elif resolved.get("is_published_venue") or etype in _PRESERVED_BIB_TYPES:
+        status = "VERIFIED_PUBLISHED"
+    else:
+        status = "VERIFIED_PREPRINT"
+    return status, backfile_conflict
+
+
+def _audit_single_bib_entry(
+    http: CachedHttpClient, entry: dict[str, Any]
+) -> tuple[str, dict[str, Any], str | None, str | None]:
+    """Resolves and audits one BibTeX entry, returning `(status, record, canonical_bib_if_exported, canonical_id)`."""
+    key, f = entry["key"], entry["fields"]
+    resolved, probe, doi_misdirected_title = _resolve_bib_item_with_guards(http, f)
+    if not probe:
+        return "UNVERIFIED_HALLUCINATION_RISK", {"key": key, "status": "UNVERIFIED_HALLUCINATION_RISK", "reason": "Empty DOI/eprint/title"}, None, None
+    if not resolved:
+        return (
+            "UNVERIFIED_HALLUCINATION_RISK",
+            {
+                "key": key,
+                "status": "UNVERIFIED_HALLUCINATION_RISK",
+                "input_title": f.get("title"),
+                "input_probe": probe,
+                "reason": "No matching scholarly work found across Semantic Scholar, OpenAlex, Crossref, OpenReview, or arXiv.",
+            },
+            None,
+            None,
+        )
+
+    resolved = dict(resolved)
+    raw_author_str = f.get("author", "")
+    in_surnames = extract_author_surnames(raw_author_str) if raw_author_str else set()
+    res_surnames = extract_author_surnames(resolved.get("authors") or [])
+    author_mismatch = bool(in_surnames and res_surnames and not (in_surnames & res_surnames))
+    bib_author_parts = [p.strip() for p in re.split(r"\band\b", raw_author_str, flags=re.IGNORECASE) if p.strip()]
+    has_et_al = "others" in raw_author_str.lower() or "et al" in raw_author_str.lower()
+    canon_n = len(resolved.get("authors") or [])
+    truncated_authors = (
+        {"bib_count": len(bib_author_parts), "canonical_count": canon_n}
+        if (raw_author_str and not has_et_al and canon_n >= 5 and 0 < len(bib_author_parts) < canon_n)
+        else None
+    )
+
+    cr = check_crossref_integrity(http, resolved["doi"]) if resolved.get("doi") else {}
+    is_ret = bool(resolved.get("is_retracted") or cr.get("is_retracted"))
+    retraction_checked = bool(cr.get("found") or resolved.get("openalex_id"))
+    status, backfile_conflict = _classify_bib_entry_status(
+        entry, resolved, is_ret, doi_misdirected_title, author_mismatch, truncated_authors
+    )
+
+    out_key = key
+    if "note_query" in f and resolved.get("authors") and resolved.get("year"):
+        surname = re.sub(r"[^a-zA-Z]", "", resolved["authors"][0].split()[-1]).lower()
+        first_word = (normalize_title(resolved.get("title") or "paper").split() or ["paper"])[0]
+        out_key = f"{surname}{resolved['year']}{first_word}"
+
+    export_ok = status in _EXPORTABLE_BIB_STATUSES
+    canonical_bib = format_canonical_bibtex(out_key, resolved, orig_entry=entry) if export_ok else None
+    resolved_clean = {k: v for k, v in resolved.items() if k not in ("referenced_works", "related_works", "abstract")}
+    rec = {
+        "key": out_key,
+        "input_key": key,
+        "status": status,
+        "exported_to_verified_bib": export_ok,
+        "retraction_checked": retraction_checked,
+        "doi_misdirected_to_title": doi_misdirected_title,
+        "truncated_author_list": truncated_authors,
+        "has_correction": bool(cr.get("has_correction")),
+        "backfile_year_conflict": backfile_conflict,
+        "crossref_updates": cr.get("updates", []),
+        "resolved": resolved_clean,
+        "canonical_bibtex": canonical_bib,
+    }
+    return status, rec, canonical_bib, (resolved["canonical_id"] if export_ok else None)
 
 
 def verify_bibliography(
@@ -1712,160 +1971,65 @@ def verify_bibliography(
     raw_ids: list[str],
     tex_target: str | None = None,
 ) -> dict[str, Any]:
+    """Verifies `.bib` entries and `--ids` with strict anti-hallucination and `.bib` export gating."""
     items_to_check: list[dict[str, Any]] = []
     if bib_path:
-        text = Path(bib_path).expanduser().read_text(encoding="utf-8", errors="ignore")
-        items_to_check.extend(parse_bibtex_file(text))
+        bpath = pathlib.Path(bib_path).expanduser()
+        if not bpath.is_file():
+            raise FileNotFoundError(f"BibTeX file not found: {bpath}")
+        items_to_check.extend(parse_bibtex_file(bpath.read_text(encoding="utf-8", errors="ignore")))
 
     for rid in raw_ids:
         safe_k = re.sub(r"[^a-zA-Z0-9_]+", "_", rid).strip("_")[:32] or "ref"
-        items_to_check.append({"entry_type": "misc", "key": safe_k, "fields": {"note_query": rid}, "raw": ""})
+        q_kind, _ = classify_identifier(rid)
+        fields: dict[str, str] = {"note_query": rid}
+        if q_kind == "query":
+            fields["title"] = rid
+        items_to_check.append({"entry_type": "misc", "key": safe_k, "fields": fields, "raw": ""})
 
     results: list[dict[str, Any]] = []
     verified_bib_blocks: list[str] = []
+    exported_keys: set[str] = set()
     counts: Counter[str] = Counter()
     canonical_to_keys: defaultdict[str, list[str]] = defaultdict(list)
 
     for entry in items_to_check:
-        key = entry["key"]
-        f = entry["fields"]
-        url_field = f.get("url") or ""
-        or_probe = url_field if "openreview.net" in url_field.lower() else None
-        probe = (
-            f.get("doi")
-            or f.get("eprint")
-            or f.get("arxivid")
-            or or_probe
-            or f.get("note_query")
-            or clean_latex_text(f.get("title") or "")
-            or ""
-        )
-        if not probe:
-            counts["UNVERIFIED_HALLUCINATION_RISK"] += 1
-            results.append({"key": key, "status": "UNVERIFIED_HALLUCINATION_RISK", "reason": "Empty DOI/eprint/title"})
-            continue
-
-        explicit_doi = (f.get("doi") or "").strip()
-        doi_misdirected_title: str | None = None
-        resolved = resolve_paper(http, probe)
-        clean_in_title = clean_latex_text(f["title"]) if f.get("title") else ""
-        if resolved and clean_in_title:
-            sim = title_similarity(clean_in_title, resolved.get("title") or "")
-            if explicit_doi and probe == explicit_doi and sim < 0.48:
-                doi_misdirected_title = str(resolved.get("title") or "unrelated work")
-            if sim < 0.60:
-                by_title = resolve_paper(http, clean_in_title)
-                if by_title and title_similarity(clean_in_title, by_title.get("title") or "") >= 0.75:
-                    resolved = by_title
-                elif sim < 0.45 and not doi_misdirected_title:
-                    resolved = None
-        elif not resolved and clean_in_title:
-            by_title = resolve_paper(http, clean_in_title)
-            if by_title and title_similarity(clean_in_title, by_title.get("title") or "") >= 0.75:
-                resolved = by_title
-
-        if not resolved:
-            counts["UNVERIFIED_HALLUCINATION_RISK"] += 1
-            results.append(
-                {
-                    "key": key,
-                    "status": "UNVERIFIED_HALLUCINATION_RISK",
-                    "input_title": f.get("title"),
-                    "input_probe": probe,
-                    "reason": "No matching scholarly work found across Semantic Scholar, OpenAlex, Crossref, OpenReview, or arXiv.",
-                }
-            )
-            continue
-
-        # Author-surname overlap & 5+ author silent truncation check
-        raw_author_str = f.get("author", "")
-        in_surnames = extract_author_surnames(raw_author_str) if raw_author_str else set()
-        res_surnames = extract_author_surnames(resolved.get("authors") or [])
-        author_mismatch = bool(in_surnames and res_surnames and not (in_surnames & res_surnames))
-        bib_author_parts = [p.strip() for p in re.split(r"\band\b", raw_author_str, flags=re.IGNORECASE) if p.strip()]
-        has_et_al = "others" in raw_author_str.lower() or "et al" in raw_author_str.lower()
-        canon_author_n = len(resolved.get("authors") or [])
-        truncated_authors = (
-            {"bib_count": len(bib_author_parts), "canonical_count": canon_author_n}
-            if (raw_author_str and not has_et_al and canon_author_n >= 5 and 0 < len(bib_author_parts) < canon_author_n)
-            else None
-        )
-
-        cr = check_crossref_integrity(http, resolved["doi"]) if resolved.get("doi") else {}
-        is_ret = bool(resolved.get("is_retracted") or cr.get("is_retracted"))
-        has_corr = bool(cr.get("has_correction"))
-
-        orig_venue = f.get("booktitle") or f.get("journal") or ""
-        orig_was_preprint = is_preprint_venue(orig_venue) or entry["entry_type"] == "misc"
-        in_years = re.findall(r"\d{4}", f.get("year") or "")
-        in_yr_int = int(in_years[0]) if in_years else None
-        res_yr_int = int(resolved["year"]) if resolved.get("year") else None
-        true_backfile_yr = detect_backfile_true_year(in_yr_int, res_yr_int, resolved.get("doi"))
-        backfile_conflict: dict[str, int] | None = None
-        if true_backfile_yr is not None and res_yr_int is not None:
-            backfile_conflict = {"deposited_year": res_yr_int, "preserved_year": true_backfile_yr}
-            resolved = dict(resolved)
-            resolved["year"] = true_backfile_yr
-
-        if is_ret:
-            status = "RETRACTED_OR_WITHDRAWN"
-        elif doi_misdirected_title is not None:
-            status = "DOI_TARGET_MISMATCH"
-        elif author_mismatch:
-            status = "METADATA_AUTHOR_MISMATCH"
-        elif orig_was_preprint and resolved.get("is_published_venue") and f.get("title"):
-            status = "UPGRADE_AVAILABLE_TO_PUBLISHED"
-        elif in_yr_int and resolved.get("year") and abs(in_yr_int - int(resolved["year"])) > 1 and not orig_was_preprint:
-            status = "METADATA_YEAR_MISMATCH"
-        elif truncated_authors is not None:
-            status = "TRUNCATED_AUTHOR_LIST"
-        elif resolved.get("is_published_venue"):
-            status = "VERIFIED_PUBLISHED"
-        else:
-            status = "VERIFIED_PREPRINT"
-
+        status, rec, canonical_bib, canon_id = _audit_single_bib_entry(http, entry)
         counts[status] += 1
-        out_key = key
-        if "note_query" in f and resolved.get("authors") and resolved.get("year"):
-            surname = re.sub(r"[^a-zA-Z]", "", resolved["authors"][0].split()[-1]).lower()
-            first_word = (normalize_title(resolved.get("title") or "paper").split() or ["paper"])[0]
-            out_key = f"{surname}{resolved['year']}{first_word}"
-
-        canonical_to_keys[resolved["canonical_id"]].append(out_key)
-        canonical_bib = format_canonical_bibtex(out_key, resolved)
-        if not is_ret:
+        results.append(rec)
+        if canonical_bib is not None and canon_id is not None:
             verified_bib_blocks.append(canonical_bib)
-
-        resolved_clean = {k: v for k, v in resolved.items() if k not in ("referenced_works", "related_works", "abstract")}
-        results.append(
-            {
-                "key": out_key,
-                "status": status,
-                "doi_misdirected_to_title": doi_misdirected_title,
-                "truncated_author_list": truncated_authors,
-                "has_correction": has_corr,
-                "backfile_year_conflict": backfile_conflict,
-                "crossref_updates": cr.get("updates", []),
-                "resolved": resolved_clean,
-                "canonical_bibtex": canonical_bib,
-            }
-        )
+            exported_keys.add(rec["key"])
+            canonical_to_keys[canon_id].append(rec["key"])
 
     duplicate_work_keys = {cid: ks for cid, ks in canonical_to_keys.items() if len(ks) > 1}
     manuscript_check: dict[str, Any] | None = None
     if tex_target:
         cited_in_tex = scan_tex_cited_keys(tex_target)
-        bib_keys = {e["key"] for e in items_to_check}
+        input_keys = {e["key"] for e in items_to_check} | exported_keys
         manuscript_check = {
             "cited_in_tex_count": len(cited_in_tex),
-            "undefined_cite_keys_in_tex": sorted(cited_in_tex - bib_keys),
-            "unused_bib_keys": sorted(bib_keys - cited_in_tex),
+            "undefined_cite_keys_in_tex": sorted(cited_in_tex - input_keys),
+            "unverified_or_excluded_cite_keys_in_tex": sorted(cited_in_tex - exported_keys),
+            "unused_bib_keys": sorted(exported_keys - cited_in_tex),
             "duplicate_work_keys": duplicate_work_keys,
         }
 
+    blocking_statuses = {
+        "UNVERIFIED_HALLUCINATION_RISK",
+        "RETRACTED_OR_WITHDRAWN",
+        "DOI_TARGET_MISMATCH",
+        "METADATA_AUTHOR_MISMATCH",
+        "METADATA_YEAR_MISMATCH",
+    }
+    has_blocking = any(counts.get(st, 0) > 0 for st in blocking_statuses) or bool(
+        manuscript_check and manuscript_check["unverified_or_excluded_cite_keys_in_tex"]
+    )
     return {
+        "clean": not has_blocking,
         "summary_counts": dict(counts),
         "total_checked": len(items_to_check),
+        "exported_verified_count": len(exported_keys),
         "duplicate_work_keys": duplicate_work_keys,
         "manuscript_cross_check": manuscript_check,
         "entries": results,
@@ -1878,9 +2042,10 @@ def verify_bibliography(
 # ---------------------------------------------------------------------------
 
 def write_or_print(payload: dict[str, Any], output_path: str | None) -> None:
+    """Writes formatted JSON to `output_path` or prints to stdout."""
     formatted = json.dumps(payload, indent=2, ensure_ascii=False)
     if output_path:
-        out = Path(output_path).expanduser()
+        out = pathlib.Path(output_path).expanduser()
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(formatted + "\n", encoding="utf-8")
         logger.info("Wrote JSON output to %s", out)
@@ -1888,97 +2053,99 @@ def write_or_print(payload: dict[str, Any], output_path: str | None) -> None:
         sys.stdout.write(formatted + "\n")
 
 
-def main() -> None:
+def _build_cli_parser() -> argparse.ArgumentParser:
+    """Builds top-level CLI parser with 5 subcommands."""
     parser = argparse.ArgumentParser(
         description="Open-stack scholarly graph, citation stance/retraction audit, and .bib verifier."
     )
     parser.add_argument("--no-cache", action="store_true", help="Bypass local SQLite HTTP cache")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    # 1. resolve
     p_res = sub.add_parser("resolve", help="Resolve DOI, arXiv ID, OpenAlex ID, S2 ID, or title query")
     p_res.add_argument("queries", nargs="+", help="One or more paper identifiers or titles")
     p_res.add_argument("--output", "-o", help="Output JSON file path")
 
-    # 2. lineage
-    p_lin = sub.add_parser(
-        "lineage",
-        help="Build ResearchRabbit/Litmaps-style lineage graph (co-cited roots, frontier, SPECTER2 siblings)",
-    )
+    p_lin = sub.add_parser("lineage", help="Build ResearchRabbit/Litmaps-style lineage graph")
     p_lin.add_argument("--seeds", nargs="+", required=True, help="Seed paper IDs or titles")
     p_lin.add_argument("--negatives", nargs="*", default=[], help="Optional negative seed IDs for SPECTER2 filtering")
     p_lin.add_argument("--max-per-group", type=int, default=15, help="Max nodes per group (default: 15)")
     p_lin.add_argument("--output", "-o", required=True, help="Output graph JSON path")
 
-    # 3. citation-audit
-    p_aud = sub.add_parser(
-        "citation-audit",
-        help="Scite-style audit of in-text citing contexts, intents, influential citers, and retraction status",
-    )
+    p_aud = sub.add_parser("citation-audit", help="Scite-style audit of citing contexts, intents, and retractions")
     p_aud.add_argument("paper", help="Target paper DOI, arXiv ID, S2 ID, or title")
     p_aud.add_argument("--max-citing", type=int, default=80, help="Max citing works to inspect (default: 80)")
     p_aud.add_argument("--output", "-o", help="Output audit JSON path")
 
-    # 4. tex-context
-    p_tex = sub.add_parser(
-        "tex-context",
-        help="Extract verbatim \\cite{} sentences and resolved bibliography keys directly from arXiv LaTeX source",
-    )
+    p_tex = sub.add_parser("tex-context", help="Extract verbatim \\cite{} sentences from arXiv/local LaTeX")
     p_tex.add_argument("--arxiv", help="arXiv ID (downloads and caches .tar.gz source)")
     p_tex.add_argument("--tex-dir", help="Local unpacked LaTeX directory")
     p_tex.add_argument("--query", "-q", help="Optional keyword/author/citekey filter")
     p_tex.add_argument("--output", "-o", help="Output JSON path")
 
-    # 5. bib-verify
-    p_bib = sub.add_parser(
-        "bib-verify",
-        help="Verify .bib file or IDs against Crossref/OpenAlex/S2/OpenReview/arXiv, check .tex citations, upgrade preprints",
-    )
+    p_bib = sub.add_parser("bib-verify", help="Verify .bib file or IDs and export verified canonical BibTeX")
     p_bib.add_argument("--bib", help="Path to input .bib file")
     p_bib.add_argument("--ids", nargs="*", default=[], help="Additional DOIs / arXiv IDs / OpenReview URLs / titles to verify")
-    p_bib.add_argument("--tex-dir", help="Optional manuscript .tex file or directory to detect undefined [?] or unused citations")
+    p_bib.add_argument("--tex-dir", help="Optional manuscript .tex file or directory to detect undefined or unverified citations")
     p_bib.add_argument("--output-bib", help="Write verified & upgraded canonical .bib file to this path")
     p_bib.add_argument("--report", "-o", help="Write verification JSON report to this path")
+    p_bib.add_argument("--strict", action="store_true", help="Exit 1 if any unverified, mismatched, or retracted citation is found")
+    return parser
 
-    args = parser.parse_args()
-    http = CachedHttpClient(use_cache=not args.no_cache)
 
-    if args.cmd == "resolve":
-        resolved = []
-        for q in args.queries:
-            r = resolve_paper(http, q)
-            if r:
-                r.pop("referenced_works", None)
-                r.pop("related_works", None)
-            resolved.append({"input": q, "resolved": r})
-        write_or_print({"results": resolved}, args.output)
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    parser = _build_cli_parser()
+    args = parser.parse_args(argv)
+    if args.cmd == "bib-verify" and not args.bib and not args.ids:
+        parser.error("Provide --bib <file.bib> and/or --ids <id1 ...>")
 
-    elif args.cmd == "lineage":
-        # Support comma-separated OR space-separated --seeds
-        flat_seeds = [s.strip() for item in args.seeds for s in (item.split(",") if "," in item and not item.startswith("http") and " " not in item else [item]) if s.strip()]
-        flat_negs = [s.strip() for item in args.negatives for s in item.split(",") if s.strip()]
-        graph = build_lineage_graph(http, flat_seeds, flat_negs, max_per_group=args.max_per_group)
-        write_or_print(graph, args.output)
+    try:
+        with CachedHttpClient(use_cache=not args.no_cache) as http:
+            if args.cmd == "resolve":
+                resolved = []
+                for q in args.queries:
+                    r = resolve_paper(http, q)
+                    if r:
+                        r.pop("referenced_works", None)
+                        r.pop("related_works", None)
+                    resolved.append({"input": q, "resolved": r})
+                write_or_print({"results": resolved}, args.output)
+                return 0
 
-    elif args.cmd == "citation-audit":
-        report = audit_paper_citations(http, args.paper, max_citing=args.max_citing)
-        write_or_print(report, args.output)
+            if args.cmd == "lineage":
+                flat_seeds = [
+                    s.strip()
+                    for item in args.seeds
+                    for s in (item.split(",") if "," in item and not item.startswith("http") and " " not in item else [item])
+                    if s.strip()
+                ]
+                flat_negs = [s.strip() for item in args.negatives for s in item.split(",") if s.strip()]
+                graph = build_lineage_graph(http, flat_seeds, flat_negs, max_per_group=args.max_per_group)
+                write_or_print(graph, args.output)
+                return 0
 
-    elif args.cmd == "tex-context":
-        res = extract_tex_citations(http, args.arxiv, args.tex_dir, args.query)
-        write_or_print(res, args.output)
+            if args.cmd == "citation-audit":
+                report = audit_paper_citations(http, args.paper, max_citing=args.max_citing)
+                write_or_print(report, args.output)
+                return 0
 
-    elif args.cmd == "bib-verify":
-        if not args.bib and not args.ids:
-            parser.error("Provide --bib <file.bib> and/or --ids <id1 ...>")
-        rep = verify_bibliography(http, args.bib, args.ids, tex_target=args.tex_dir)
-        if args.output_bib:
-            out_b = Path(args.output_bib).expanduser()
-            out_b.parent.mkdir(parents=True, exist_ok=True)
-            out_b.write_text(rep["verified_bibtex_bundle"], encoding="utf-8")
-            logger.info("Wrote verified BibTeX to %s", out_b)
-        write_or_print(rep, args.report)
+            if args.cmd == "tex-context":
+                res = extract_tex_citations(http, args.arxiv, args.tex_dir, args.query)
+                write_or_print(res, args.output)
+                return 0
+
+            rep = verify_bibliography(http, args.bib, args.ids, tex_target=args.tex_dir)
+            if args.output_bib:
+                out_b = pathlib.Path(args.output_bib).expanduser()
+                out_b.parent.mkdir(parents=True, exist_ok=True)
+                out_b.write_text(rep["verified_bibtex_bundle"], encoding="utf-8")
+                logger.info("Wrote verified BibTeX to %s", out_b)
+            write_or_print(rep, args.report)
+            return 1 if (args.strict and not rep["clean"]) else 0
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

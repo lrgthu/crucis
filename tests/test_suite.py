@@ -12,6 +12,8 @@ Covers:
 # requires-python = ">=3.10"
 # dependencies = [
 #   "httpx>=0.27.0",
+#   "matplotlib>=3.8.0",
+#   "pypdf>=4.0.0",
 #   "python-dotenv>=1.0.0",
 # ]
 # ///
@@ -38,6 +40,8 @@ SCAFFOLD_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-co
 PY_AUDIT_SCRIPT = REPO_ROOT / "plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py"
 IDEA_LINT_SCRIPT = REPO_ROOT / "plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
 REVIEW_TRIAGE_SCRIPT = REPO_ROOT / "plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
+UNPACK_SCRIPT = REPO_ROOT / "plugins/research-literature/skills/literature-evidence-workflow/scripts/unpack_paper_corpus.py"
+RCPARAMS_MODULE = REPO_ROOT / "plugins/scientific-writing/skills/scientific-figures/resources/publication_rcparams.py"
 
 
 def load_module(name: str, path: Path):
@@ -59,6 +63,8 @@ srp = load_module("scaffold_research_project", SCAFFOLD_SCRIPT)
 asp = load_module("audit_scientific_python", PY_AUDIT_SCRIPT)
 lri = load_module("lint_research_ideas", IDEA_LINT_SCRIPT)
 arh = load_module("audit_review_and_hedging", REVIEW_TRIAGE_SCRIPT)
+upc = load_module("unpack_paper_corpus", UNPACK_SCRIPT)
+prc = load_module("publication_rcparams", RCPARAMS_MODULE)
 
 
 class TestPluginAndSkillManifests(unittest.TestCase):
@@ -1576,6 +1582,413 @@ class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
         self.assertFalse(rep_bad["clean"])
         self.assertEqual(rep_bad["issues"][0]["code"], "STATCHECK_DECISION_ERROR")
         self.assertGreater(rep_bad["issues"][0]["recomputed_p"], 0.14)
+
+
+class TestAuditRegressionSuiteV27(unittest.TestCase):
+    def test_all_13_repo_python_files_pass_strict_scientific_audit(self) -> None:
+        rep = asp.audit_target(REPO_ROOT / "plugins")
+        self.assertEqual(rep["files_scanned"], 13)
+        self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
+        self.assertEqual(rep["counts"]["errors"], 0)
+        self.assertEqual(rep["counts"]["warnings"], 0)
+
+    def test_yaml_description_under_1024_and_marketplace_descriptions_match(self) -> None:
+        for skill_md in sorted((REPO_ROOT / "plugins").rglob("SKILL.md")):
+            txt = skill_md.read_text(encoding="utf-8")
+            fm = re.match(r"^---\n(.*?)\n---\n", txt, flags=re.DOTALL)
+            self.assertIsNotNone(fm, f"Missing YAML frontmatter in {skill_md}")
+            dm = re.search(r"description:\s*>[-+]?\n((?:  .*\n)+)", fm.group(1))
+            if dm:
+                desc = " ".join(line.strip() for line in dm.group(1).splitlines())
+            else:
+                sm = re.search(r"description:\s*(.+)", fm.group(1))
+                desc = sm.group(1).strip() if sm else ""
+            self.assertGreater(len(desc), 40, f"Empty description in {skill_md}")
+            self.assertLessEqual(len(desc), 1024, f"Description >1024 chars in {skill_md}: {len(desc)}")
+
+        mp = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        for entry in mp["plugins"]:
+            pjson = json.loads((REPO_ROOT / "plugins" / entry["name"] / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(entry["description"], pjson["description"], f"Description drift on {entry['name']}")
+            self.assertEqual(entry["version"], "2.7.0")
+
+    def test_bib_verify_rejects_short_hallucinated_titles_gates_export_and_upgrades_doi(self) -> None:
+        class FakeHttp:
+            s2_throttled = False
+
+            def request_json(self, method: str, url: str, params=None, json_body=None, extra_headers=None):
+                if "paper/search" in url or "api.openalex.org/works" in url:
+                    if "paper/search" in url:
+                        return {"data": [{"paperId": "s2_wrong", "title": "Quantum Computing Hardware Survey", "year": 2024, "authors": [{"name": "Alice Smith"}]}]}
+                    return {"results": [{"id": "https://openalex.org/W999", "display_name": "Quantum Computing Hardware Survey", "publication_year": 2024, "authorships": [{"author": {"display_name": "Alice Smith"}}]}]}
+                return None
+
+        fake_http = FakeHttp()
+        self.assertIsNone(sg.resolve_paper(fake_http, "Quantum Marshmallows"))
+        rep_halluc = sg.verify_bibliography(fake_http, None, ["Quantum Marshmallows"])
+        self.assertFalse(rep_halluc["clean"])
+        self.assertEqual(rep_halluc["entries"][0]["status"], "UNVERIFIED_HALLUCINATION_RISK")
+        self.assertEqual(rep_halluc["verified_bibtex_bundle"], "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bib_p = Path(tmp) / "refs.bib"
+            tex_p = Path(tmp) / "main.tex"
+            bib_p.write_text("@article{fake2025,\n  title={Quantum Marshmallows},\n  author={Doe, Jane},\n  year={2025}\n}\n", encoding="utf-8")
+            tex_p.write_text(r"\documentclass{article}\begin{document}See \cite{fake2025}.\end{document}", encoding="utf-8")
+            rep_tex = sg.verify_bibliography(fake_http, str(bib_p), [], tex_target=str(tex_p))
+            self.assertFalse(rep_tex["clean"])
+            self.assertEqual(rep_tex["manuscript_cross_check"]["unverified_or_excluded_cite_keys_in_tex"], ["fake2025"])
+
+        # Published DOI promotion over arXiv 10.48550 DOI + JMLR word-boundary @article preservation
+        pre = {"title": "Direct Preference Optimization", "doi": "10.48550/arXiv.2305.18290", "url": "https://arxiv.org/abs/2305.18290", "venue": "arXiv", "is_published_venue": False, "authors": ["Rafael Rafailov"], "year": 2023}
+        pub = {"title": "Direct Preference Optimization", "doi": "10.5555/neurips.2023.999", "url": "https://doi.org/10.5555/neurips.2023.999", "venue": "Journal of Machine Learning Research", "is_published_venue": True, "authors": ["Rafael Rafailov"], "year": 2024}
+        merged = sg.merge_paper_records(pre, pub)
+        self.assertEqual(merged["doi"], "10.5555/neurips.2023.999")
+        bib_jmlr = sg.format_canonical_bibtex("rafailov2024dpo", merged)
+        self.assertTrue(bib_jmlr.startswith("@article{"), msg=bib_jmlr)
+
+    def test_unpack_corpus_blocks_input_traversal_selects_main_tex_and_preserves_arxiv_url(self) -> None:
+        self.assertEqual(upc.extract_arxiv_id("https://arxiv.org/pdf/2305.18290v2.pdf"), "2305.18290v2")
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            secret = troot / "secret.tex"
+            secret.write_text("TOP_SECRET_LEAK", encoding="utf-8")
+            pdir = troot / "paper"
+            pdir.mkdir()
+            (pdir / "appendix_a.tex").write_text(r"\documentclass{article}\begin{document}" + ("main result " * 80) + r"\end{document}", encoding="utf-8")
+            main_f = pdir / "main.tex"
+            main_f.write_text(r"\documentclass{article}\begin{document}Intro \input{../secret}\end{document}", encoding="utf-8")
+            flat = upc.flatten_tex_tree(main_f, pdir)
+            self.assertNotIn("TOP_SECRET_LEAK", flat)
+
+            import io
+            import tarfile
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                for name in ("appendix_a.tex", "main.tex"):
+                    data = (pdir / name).read_bytes()
+                    ti = tarfile.TarInfo(name=name)
+                    ti.size = len(data)
+                    tf.addfile(ti, io.BytesIO(data))
+            dest = troot / "unpacked"
+            extracted = upc._extract_safe_tex_archive(buf.getvalue(), dest / "raw_tex")
+            self.assertEqual(upc._select_primary_root_tex(extracted).name, "main.tex")
+
+    def test_evidence_matrix_latex_escapes_and_citation_map_script_xss_guard(self) -> None:
+        esc_bracket = cem.latex_escape(r"[abstract-only] costs $100 at C:\data with \textbf{x}", protect_leading_bracket=True)
+        self.assertTrue(esc_bracket.startswith("{}[abstract-only]"), msg=esc_bracket)
+        self.assertIn(r"\$100", esc_bracket)
+        self.assertIn(r"C:\textbackslash{}data", esc_bracket)
+        self.assertIn(r"\textbf{x}", esc_bracket)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            in_j = Path(tmp) / "empty.json"
+            out_d = Path(tmp) / "mat"
+            in_j.write_text(json.dumps({"rows": [{"included": False, "citation_label": "Drop", "exclusion_reason": "Off-topic"}]}), encoding="utf-8")
+            rc = cem.main([str(in_j), "--out-dir", str(out_d)])
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_d / "comparison_table.tex").is_file())
+
+        xss_graph = {
+            "nodes": [{"canonical_id": "s1", "role": "seed", "title": "Evil </script><script>alert(1)</script>", "year": 1948, "authors": [f"A{i}" for i in range(10)], "citation_count": None}],
+            "edges": [],
+        }
+        html_doc = rcm.render_html(xss_graph, title="Map </title><script>alert(2)</script>", mode="standalone")
+        self.assertNotIn("</script><script>alert(1)", html_doc)
+        self.assertNotIn("</title><script>alert(2)", html_doc)
+        self.assertIn("1948", html_doc)
+        self.assertIn("A9", html_doc)
+
+    def test_statcheck_strict_inequality_large_df_chi2_latex_norm_and_inline_grim(self) -> None:
+        # Strict inequality: z = 1.93 has p = 0.0536 (> 0.05), so 'p < .05' MUST fail!
+        rep_strict = cmm.audit_statistical_prose("Marginal claim (z = 1.93, p < .05).")
+        self.assertFalse(rep_strict["clean"])
+        self.assertEqual(rep_strict["issues"][0]["code"], "STATCHECK_DECISION_ERROR")
+
+        # Scientific notation & LaTeX math mode
+        rep_sci = cmm.audit_statistical_prose(r"Strong effect ($t(24) = 2.50, p \le .05$; z = 5.73, p = 1.0e-8).")
+        self.assertTrue(rep_sci["clean"], msg=json.dumps(rep_sci, indent=2))
+
+        # Malformed F(10) single-df
+        rep_mal = cmm.audit_statistical_prose("Broken F-test (F(10) = 4.50, p = 0.04).")
+        self.assertFalse(rep_mal["clean"])
+        self.assertEqual(rep_mal["issues"][0]["code"], "STATCHECK_MALFORMED_DF")
+
+        # Large-df chi2(100000) = 100000 -> p ~ 0.499405 (no OverflowError / 0.0 underflow)
+        p_big = cmm.recompute_two_sided_p("chi2", 100000.0, 100000.0)
+        self.assertAlmostEqual(p_big, 0.4994, places=3)
+
+        # Inline GRIM check
+        rep_grim = cmm.audit_statistical_prose("Likert score improved (M = 3.45, N = 12).", check_grim=True)
+        self.assertFalse(rep_grim["clean"])
+        self.assertEqual(rep_grim["issues"][0]["code"], "GRIM_GRANULARITY_IMPOSSIBLE")
+
+    def test_metrics_compiler_colon_ban_detokenize_unnormalized_loco_and_diff_deletions(self) -> None:
+        with self.assertRaises(ValueError):
+            cmm.compile_registry({"protocols": {"P1": {}}, "metrics": [{"id": "bad:colon", "protocol_id": "P1", "value": 1.0}]})
+
+        reg = {
+            "paper_genre": "prescriptive_method",
+            "provenance": {"git_sha": "111aaaa"},
+            "protocols": {"P1": {"cohort_id": "c1"}},
+            "metrics": [
+                {
+                    "id": "m_main",
+                    "protocol_id": "P1",
+                    "value": 0.40,
+                    "ci95_lo": 0.35,
+                    "ci95_hi": 0.45,
+                    "primary_benchmark": True,
+                    "uniform_random_floor": 0.10,
+                    "holm_p_vs_floor": 0.001,
+                    "feature_iqr": 0.0,
+                    "feature_n_unique": 42,
+                    "unit_deltas": [0.50, -0.20, 0.30],
+                    "unit_weights": [1e14, 1.0, 1.0],
+                }
+            ],
+            "claims": [
+                {"id": "c_upper", "metric_id": "m_main", "predicate": "ci95_hi_lt_threshold", "threshold": 0.50, "statement": "Bounded."}
+            ],
+        }
+        compiled = cmm.compile_registry(reg)
+        self.assertTrue(compiled["clean"], msg=json.dumps(compiled, indent=2))
+        self.assertTrue(any(w["code"] == "SPARSE_ZERO_IQR_FEATURE_NOTE" and not w["blocking"] for w in compiled["warnings"]))
+        loco = compiled["metrics"]["m_main"]["decomposition"]
+        self.assertLess(loco["loco_min_pooled"], 0.10)  # Dropping unit 0 (weight 1e14) shifts pooled mean from 0.50 to 0.05!
+        macros_tex = cmm.render_latex_macros(compiled)
+        self.assertIn(r"\detokenize{??#1??}", macros_tex)
+
+        reg_deleted_claim = json.loads(json.dumps(reg))
+        reg_deleted_claim["provenance"]["git_sha"] = "222bbbb"
+        reg_deleted_claim["claims"] = []
+        diff_rep = cmm.diff_registries(reg, reg_deleted_claim)
+        self.assertEqual(diff_rep["removed_claims"], ["c_upper"])
+        self.assertEqual(diff_rep["recommended_revision_tier"], "TIER_3_HOLISTIC_RECONSTRUCTION")
+
+    def test_visual_linter_macro_expansion_sign_sensitivity_lower_arrows_and_blind_pack(self) -> None:
+        macros = "\\expandafter\\def\\csname srsmetric@m_acc\\endcsname{84.2}\n\\newcommand{\\Metric}[1]{\\csname srsmetric@#1\\endcsname}\n"
+        tex_macro_ok = r"""
+        \begin{abstract}
+        Prior routers stall under skew, and static caches overflow memory. However, dynamic paging drops tokens.
+        Therefore, we introduce elastic mirroring, reaching \Metric{m_acc}\% accuracy.
+        \end{abstract}
+        \section{Results}
+        Elastic mirroring reached 84.2\% accuracy (Table~\ref{tab:res}).
+        \begin{table}[t]\caption{Main results.}\label{tab:res}
+        \begin{tabular}{lr}\toprule
+        Model & Eval Score \\
+        Family & Error $\downarrow$ \\
+        \midrule
+        PriorRouter & 0.550 \\
+        \textbf{ElasticMirror} & 0.420 \\
+        UndiscussedHeuristic & 0.310 \\
+        \bottomrule\end{tabular}\end{table}
+        """
+        rep = lmv.lint_tex_source(tex_macro_ok, lmv.LintOptions(macros_tex=macros))
+        self.assertEqual(rep["abstract_unmatched_numbers"], [])
+        self.assertEqual(len(rep["unexplained_superior_rows"]), 1)
+        self.assertEqual(rep["unexplained_superior_rows"][0]["winning_row"], "UndiscussedHeuristic")
+
+        # Sign mismatch (-0.25 vs +0.25) MUST be caught!
+        tex_sign_flip = r"\begin{abstract}Context works, but fails. Therefore our gain is +0.25.\end{abstract}\section{Results}Gain was -0.25."
+        rep_sign = lmv.lint_tex_source(tex_sign_flip)
+        self.assertEqual(len(rep_sign["abstract_unmatched_numbers"]), 1)
+
+        # Nested-brace revision markup stripping
+        rev = lmv.audit_revision_package(
+            "We improved \\textbf{rank} stability.",
+            None,
+            "We \\deleted{hurt \\emph{old}}improved \\added{\\textbf{rank}} stability.",
+        )
+        self.assertTrue(rev["clean"], msg=json.dumps(rev, indent=2))
+
+        # CLI exit codes & blind-PDF pack guards
+        self.assertEqual(lmv.main(["/nonexistent/path/main.tex"]), 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "paper"
+            pdir.mkdir()
+            (pdir / "main.tex").write_text(tex_macro_ok, encoding="utf-8")
+            (pdir / "macros.tex").write_text(macros, encoding="utf-8")
+            self.assertEqual(lmv.main([str(pdir / "main.tex"), "--macros-tex", str(pdir / "macros.tex"), "--strict"]), 1)
+            # Missing compiled PDF -> stage_blind_pdf_pack must mark clean=False
+            pack_dir = Path(tmp) / "blind_pack"
+            pack_no_pdf = lmv.stage_blind_pdf_pack(pdir, pack_dir, [pdir / "main.tex"])
+            self.assertFalse(pack_no_pdf["clean"])
+            # Now add main.pdf + response.pdf (rebuttal leak candidate) and verify ONLY main.pdf is copied!
+            (pdir / "main.pdf").write_bytes(b"%PDF-1.4 mock main")
+            (pdir / "response.pdf").write_bytes(b"%PDF-1.4 secret rebuttal")
+            pack_ok = lmv.stage_blind_pdf_pack(pdir, pack_dir, [pdir / "main.tex"])
+            self.assertTrue(pack_ok["clean"], msg=json.dumps(pack_ok, indent=2))
+            self.assertEqual(pack_ok["staged_pdfs"], ["main.pdf"])
+            self.assertFalse((pack_dir / "response.pdf").exists())
+
+    def test_figure_atlas_hf_host_guard_palette_modes_pdf_zlib_and_svg_pt_width(self) -> None:
+        self.assertTrue(faa._is_trusted_hf_https_url("https://huggingface.co/datasets/foo"))
+        self.assertTrue(faa._is_trusted_hf_https_url("https://cdn-lfs.hf.co/bar"))
+        self.assertFalse(faa._is_trusted_hf_https_url("https://evil.example/huggingface.co/steal"))
+        self.assertFalse(faa._is_trusted_hf_https_url("http://huggingface.co/insecure"))
+
+        # Matplotlib geometry QA must not false-positive on clean plots with points near spines
+        import matplotlib.pyplot as plt
+        prc.apply_publication_style()
+        fig, ax = plt.subplots(figsize=prc.figsize_for("single"))
+        ax.plot([0.0, 0.5, 1.0], [0.0, 0.4, 0.9], marker="o")
+        ax.set_xlabel("Normalized Step")
+        ax.set_ylabel("Validation Score")
+        geom = prc.audit_matplotlib_figure(fig)
+        plt.close(fig)
+        self.assertTrue(geom["clean"], msg=json.dumps(geom, indent=2))
+
+        # OKABE_ITO_CYCLE passes qualitative mode on both faa and prc while sequential mode enforces strict ΔL* >= 10
+        qual_faa = faa.audit_palette_hex(list(prc.OKABE_ITO_CYCLE), mode="qualitative")
+        qual_prc = prc.audit_palette_accessibility(list(prc.OKABE_ITO_CYCLE), mode="qualitative")
+        self.assertTrue(qual_faa["clean"], msg=json.dumps(qual_faa, indent=2))
+        self.assertTrue(qual_prc["clean"], msg=json.dumps(qual_prc, indent=2))
+        seq = faa.audit_palette_hex(["#1B1B1B", "#4A4A4A", "#767676"], mode="sequential")
+        self.assertTrue(seq["clean"], msg=json.dumps(seq, indent=2))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            import zlib
+            stream_body = zlib.compress(b"BT /F1 8.0 Tf (Axis Label) Tj ET")
+            pdf_bytes = (
+                b"%PDF-1.4\n1 0 obj << /Type /Page /MediaBox [0 0 252 180] >> endobj\n"
+                b"2 0 obj << /Length " + str(len(stream_body)).encode("ascii") + b" /Filter /FlateDecode >>\nstream\n"
+                + stream_body + b"\nendstream\nendobj\n%%EOF"
+            )
+            pdf_f = Path(tmp) / "compressed.pdf"
+            pdf_f.write_bytes(pdf_bytes)
+            pdf_audit = faa.audit_pdf_vector_typography(pdf_f)
+            self.assertTrue(pdf_audit["clean"], msg=json.dumps(pdf_audit, indent=2))
+            self.assertEqual(pdf_audit["min_effective_font_pt"], 8.0)
+
+            svg_f = Path(tmp) / "scaled.svg"
+            # Explicit physical width 250.3pt with 500.6 user-unit viewBox -> 0.5x scale -> 16px * 0.5 * 0.75 = 6.0pt (clean!)
+            svg_f.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="250.3pt" height="100pt" viewBox="0 0 500.6 200">'
+                '<text x="20" y="40" font-size="16">Scaled Vector Label</text></svg>',
+                encoding="utf-8",
+            )
+            svg_audit = faa.audit_svg_schematic(svg_f)
+            self.assertTrue(svg_audit["clean"], msg=json.dumps(svg_audit, indent=2))
+
+    def test_python_auditor_ndarray_annotations_frozen_dataclass_and_scaffold_provenance(self) -> None:
+        code = '''"""Clean modern scientific module."""
+from __future__ import annotations
+from collections.abc import Sequence
+import dataclasses
+from pathlib import Path
+import numpy as np
+
+
+@dataclasses.dataclass(frozen=True)
+class SolverConfig:
+    """Immutable solver config."""
+
+    step_size: float = 0.01
+
+
+def summarize_batches(
+    batches: Sequence[np.ndarray],
+    cfg: SolverConfig = SolverConfig(),
+) -> Path:
+    """Summarizes batch list without false-positive array truthiness warning."""
+    if not batches:
+        return Path("empty.json")
+    if not 0.0 < cfg.step_size <= 1.0:
+        raise ValueError(f"Bad step {cfg.step_size=!r}")
+    return Path("ok.json")
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            mod_p = Path(tmp) / "modern_clean.py"
+            mod_p.write_text(code, encoding="utf-8")
+            rep = asp.audit_target(mod_p)
+            self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
+
+            bad_arr_p = Path(tmp) / "bad_ndarray_truthiness.py"
+            bad_arr_p.write_text(
+                '"""Array check."""\nimport numpy as np\n\n'
+                'def scale(arr: np.typing.NDArray[np.float64]) -> float:\n'
+                '    """Sums all input array entries."""\n'
+                '    if not arr:\n'
+                '        return 0.0\n'
+                '    return float(arr.sum())\n',
+                encoding="utf-8",
+            )
+            rep_bad = asp.audit_target(bad_arr_p)
+            self.assertTrue(any(f["rule"] == "ambiguous_array_truthiness" for f in rep_bad["findings"]))
+
+        with self.assertRaises(ValueError):
+            srp.derive_package_name("class")
+
+    def test_review_triage_cli_strict_md_percents_negated_self_falsification_and_install_sh(self) -> None:
+        # Negation guard on self-falsification phrase
+        self.assertFalse(arh._has_affirmative_self_falsification("Our model is never worse than random across splits."))
+        self.assertTrue(arh._has_affirmative_self_falsification("On clamped slates, the model is worse than random (p_H = 1.00)."))
+        self.assertIn("REJECTED_AT_AUDIT", arh.VALID_BUCKETS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # Markdown '%' signs must NOT strip trailing text on the line!
+            before_md = tdir / "before.md"
+            after_md = tdir / "after.md"
+            before_md.write_text("# Results\n\nAccuracy reached 90% across 2 cohorts and 94% on held-out.\n", encoding="utf-8")
+            after_md.write_text("# Results\n\nAccuracy reached 90% across 2 cohorts and 94% on held-out.\n", encoding="utf-8")
+            md_diff = arh.run_diff_audit(
+                before_md.read_text(encoding="utf-8"),
+                after_md.read_text(encoding="utf-8"),
+                lock_invariants=True,
+                is_tex=False,
+            )
+            self.assertTrue(md_diff["clean"], msg=json.dumps(md_diff, indent=2))
+
+            # verify-review --strict via subprocess returns exit code 1 on hallucinated citation
+            tex_f = tdir / "main.tex"
+            bib_f = tdir / "refs.bib"
+            rev_f = tdir / "review.md"
+            tex_f.write_text(r"\section{Intro}We evaluate prefix sketching \cite{smith2023sketch}.", encoding="utf-8")
+            bib_f.write_text("@article{smith2023sketch, author={Smith, John}, title={Prefix Sketching}, year={2023}}\n", encoding="utf-8")
+            rev_f.write_text('The authors ignore ImaginaryAuthor et al. (2025) and state "completely fabricated quote here".\n', encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(REVIEW_TRIAGE_SCRIPT), "verify-review", str(rev_f), "--tex", str(tex_f), "--bib", str(bib_f), "--strict"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 1, msg=proc.stderr + proc.stdout)
+
+            # Test install.sh --target all --pin-global and --check inside an isolated fake HOME
+            fake_home = tdir / "fake_home"
+            fake_home.mkdir()
+            env = {**dict(subprocess.os.environ), "HOME": str(fake_home)}
+            # Before install, --check must exit non-zero
+            chk_before = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--check"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(chk_before.returncode, 0)
+
+            inst = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--target", "all", "--pin-global"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(inst.returncode, 0, msg=inst.stderr + inst.stdout)
+            self.assertTrue((fake_home / ".gemini/skills/scientific-writing/SKILL.md").is_file())
+
+            chk_after = subprocess.run(
+                ["bash", str(REPO_ROOT / "scripts/install.sh"), "--check"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(chk_after.returncode, 0, msg=chk_after.stderr + chk_after.stdout)
 
 
 if __name__ == "__main__":

@@ -38,8 +38,8 @@ Before **any** comment is allowed into solution/response planning, interrogate i
   - Microscopic notation nitpicks elevated to "Major Technical Concerns."
 - **Area-Chair Diagnostic**: Apply the **First-Order Flip Test**:
   > *"Is there a realistic (>10% prior probability) chance that controlling for this variable would **reverse or nullify** our primary conclusion?"*
-  - If **Yes** $\rightarrow$ `Bucket 1` (worth testing/checking!).
-  - If **No** (at most shifts numbers by $O(\epsilon)$ without changing rankings or mechanism) $\rightarrow$ **Discard as Overthinking Noise.**
+  - If **Yes** $\rightarrow$ `DO_NOW_SUBSTANCE` (worth testing/checking!).
+  - If **No** (at most shifts numbers by $O(\epsilon)$ without changing rankings or mechanism) $\rightarrow$ `REJECTED_AT_AUDIT` (**Discard as Overthinking Noise**).
 
 ### P3. Uncalibrated Effort-to-Information Asymmetry (`LOW_ROI_SCOPE_CREEP`)
 - **Mechanism**: An LRM pays `0` GPU-hours to write *"It would strengthen the paper to also evaluate on video generation, RL control, and 70B pretraining from scratch."* It has zero internal cost model weighting **marginal bits of scientific insight** against **weeks of engineering/compute and manuscript dilution**.

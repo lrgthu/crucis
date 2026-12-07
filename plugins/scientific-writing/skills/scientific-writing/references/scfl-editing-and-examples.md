@@ -83,6 +83,7 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 ## 3. Clean-Room Worked Transformations (Reader-Expectation, `ABT`, & `SCFL` Mechanics)
 
 ### A. Uncovering Hidden Scientific Logical Gaps via Reader Expectations (`Old → New` Alignment)
+- **Verified Author Fact Sheet**: *Outlier channels (`> 6 SD`) represent `<0.2%` of parameters; remaining `99.8%` weights follow a near-Gaussian distribution suited to uniform INT4 grids.*
 - **Original Opaque Passage**:
   > *Post-training weight quantization of 70B-parameter transformers to 4-bit integers has been evaluated without calibration fine-tuning. Channels exceeding six standard deviations in activation magnitude were isolated into a sparse FP16 residual branch to bound rounding error and to prevent attention-logit saturation. Across long-context reasoning benchmarks, perplexity degraded by less than $0.08$.*
 - **Diagnosis**:
@@ -103,6 +104,7 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 ---
 
 ### C. Refactoring a Zig-Zagging `DHY` Abstract into a Singular `ABT` Arc (Olson Ch. 7 & Ch. 9)
+- **Verified Author Fact Sheet**: *Waiting for stragglers halves (`0.5x`) throughput; elastic mirroring inside idle KV-cache pages recovers `99.4%` lossless routing accuracy and raises throughput `1.8-fold`.*
 - **Before (`DHY` Overly-Narrative Abstract — Zero-Context Start + 3 Consecutive Contradiction Turns)**:
   > *We evaluated gradient-checkpointed mixture-of-experts (MoE) routing across 64-GPU clusters. Despite theoretical capacity scaling with expert count, all-to-all token dispatch stalls pipeline stages under skewed batch loads. However, dropping overflow tokens degrades rare-domain reasoning accuracy by up to 14%. Yet static expert replication inflates HBM footprint beyond single-node capacity, and we show that latency-aware elastic replication eliminates stalls.*
 - **After (Clean `ABT` Architecture — Shared `AND` Setup → Single `BUT` Trade-Off → `THEREFORE` Action & Quantitative Payoff)**:
@@ -118,7 +120,7 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 
 ---
 
-### E. Micro-Defect Quick Reference Table
+### E. Micro-Defect Quick Reference Table *(All "After" numbers drawn from verified experiment tables — never invent metrics during prose editing!)*
 
 | Defect Type | Before (Weak / Violates Expectations) | After (Aligned Structure & Action) |
 | :--- | :--- | :--- |

@@ -9,7 +9,7 @@
 
 面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端科研智能体技能套件（Skill Suite）**。
 
-当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`11` 个基于 `uv` 的零配置 Python CLI）：
+当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`11` 个基于 `uv` 的零配置 Python CLI、`1` 个出版级 Matplotlib 辅助模块与 `1` 个并行证据抽取工作流模板）：
 
 ```text
 原始好奇心 / 种子论文 / 实验反常现象
@@ -89,13 +89,15 @@ cd scientific-research-skills
 # 安装到 Google Antigravity (~/.gemini/config/plugins/) 并全局钉死（Pin）科研默认路由规则
 ./scripts/install.sh --target antigravity --pin-global
 
-# 安装到 Claude Code (~/.claude/skills/)、Codex (~/.codex/skills/) 或 Cursor (~/.cursor/skills/)
+# 安装到 Claude Code (~/.claude/skills/)、Codex (~/.codex/skills/)、Gemini CLI (~/.gemini/skills/) 或 Cursor (~/.cursor/skills/)
 ./scripts/install.sh --target claude --pin-global
 ./scripts/install.sh --target codex
+./scripts/install.sh --target gemini
 ./scripts/install.sh --target cursor
 
-# 或一次性同步到全部环境并开启全局科研默认调度
+# 或一次性同步到全部环境、开启全局科研默认调度并自检安装状态
 ./scripts/install.sh --target all --pin-global
+./scripts/install.sh --check
 ```
 
 **Claude Code 插件市场**用户也可直接添加：
@@ -148,21 +150,26 @@ IDEATION_CLI="plugins/scientific-ideation/skills/scientific-ideation/scripts/lin
 uv run "$IDEATION_CLI" --init-template ./ideation/candidate_ideas.json
 uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json --markdown-out ./ideation/ideation_murder_board.md --strict
 
-# 7. 独立外审意见 Area-Chair 分诊与改稿前后“防免责声明体”中英双语 Diff 审计
+# 7. 独立外审意见原文/引文核查、Area-Chair 分诊与改稿前后“防免责声明体”中英双语 Diff 审计
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
+uv run "$TRIAGE_CLI" verify-review ./reviews/llm_review.md --tex ./manuscript --bib references.bib --strict
 uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
-uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --strict
+uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --lock-invariants --strict
 
-# 8. 单源结果编译 LaTeX \Metric{...} 宏与断言翻转/异质性诊断 + 图表资产自动路由与全文静态审计
+# 8. 单源结果编译 LaTeX \Metric{...} 宏、统计检验 statcheck/GRIM、图表资产路由/渲染审计与全文静态门禁
 METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
-uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict
+uv run "$METRICS_CLI" statcheck ./manuscript --check-grim --strict
 uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json
 uv run "$FIG_CLI" route --task "画一张猕猴 V4 Utah array 与人类 7T fMRI 脑编码对比的 Figure 1 范式主图"
 uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
-uv run "$LINT_CLI" ./manuscript/main.tex
+uv run "$FIG_CLI" audit-palette --mode qualitative
+uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
+uv run "$LINT_CLI" ./manuscript --strict
 ```
 
 *（可选提速配置：如需在超大规模批处理下获得更高专属配额，可在 `~/.env` 中按需配置免费的 `S2_API_KEY`、`OPENALEX_API_KEY` 与 `CROSSREF_MAILTO`，脚本会自动静默读取。）*

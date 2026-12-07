@@ -58,7 +58,7 @@ uv run "$ATLAS_CLI" bioicons --pull Macaque,Pyramidal_Neuron --out-dir ./figures
 ### Step 2: Draft the Domain-Specific `[BUT → THEREFORE]` ASCII Blueprint + Hero-Panel Hierarchy
 - **ML `Figure 1` Blueprint**:
   - **Left Panel `(a)` `[BUT — Concrete Prior Bottleneck]`**: Show a specific failure state on a concrete toy input (e.g., frozen wrong token, quadratic cache explosion, collapsed expert routing—marked with muted gray + subtle red/orange fault cue).
-  - **Right Hero Panel `(b)` `[THEREFORE — Proposed Operator]`**: Allocate **55–65% visual area (*Hero Panel*)** to your core mathematical/system transformation (`① → ② → ③` with explicit tensor shapes/dimensions, never vague code class names!).
+  - **Right Hero Panel `(b)` `[THEREFORE — Proposed Operator]`**: Allocate **45–60% visual area (*Hero Panel*)** to your core mathematical/system transformation (`① → ② → ③` with explicit tensor shapes/dimensions, never vague code class names!).
   - **Optional Bottom/Right Strip `(c)` `[Payoff]`**: Compact quantitative Pareto badge (`4.2× lower memory at 99.4% recall`).
 - **Neuroscience / NeuroAI `Figure 1` Blueprint**:
   - **Panel `(a)` `[Stimulus & Recording Modality]`**: Naturalistic stimulus timeline (`TR` or `ms` scale bar) + vector subject/rig icon (`Bioicons` `Macaque` / `Mouse` / human fMRI-EEG) + exact cohort size ($N$) and canonical held-out split (`shared1000`, `wheretheressmoke`, `30-repeat test`).
@@ -79,10 +79,11 @@ uv run "$ATLAS_CLI" bioicons --pull Macaque,Pyramidal_Neuron --out-dir ./figures
 ```python
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["matplotlib>=3.8", "numpy>=1.26"]
+# dependencies = ["matplotlib>=3.8", "numpy>=1.26", "scipy>=1.11"]
 # ///
 import matplotlib.pyplot as plt
 import numpy as np
+import scipy.stats
 
 
 def plot_roi_encoding_with_noise_ceiling(
@@ -134,26 +135,28 @@ def plot_roi_encoding_with_noise_ceiling(
             s=12, color="#0072B2", alpha=0.85, edgecolors="none", zorder=3,
         )
 
-    # Group means + 95% SEM/CI diamonds
+    # Group means + small-sample Student-t 95% CI diamonds
+    t_crit = float(scipy.stats.t.ppf(0.975, df=max(n_subj - 1, 1))) if n_subj > 1 else 0.0
     for offset, mat, col, label in (
         (-dx, subj_scores_baseline, "#4D4D4D", "Baseline"),
         (+dx, subj_scores_model, "#004C7A", "Proposed"),
     ):
         mean = mat.mean(axis=0)
-        sem = mat.std(axis=0, ddof=1) / np.sqrt(n_subj)
+        sem = mat.std(axis=0, ddof=1) / np.sqrt(n_subj) if n_subj > 1 else np.zeros_like(mean)
         ax.errorbar(
-            x + offset, mean, yerr=1.96 * sem, fmt="o", color=col,
+            x + offset, mean, yerr=t_crit * sem, fmt="o", color=col,
             markersize=4.5, lw=1.4, capsize=0, zorder=5, label=label,
         )
 
+    ax.axhline(0.0, color="#888888", linestyle="--", lw=0.7, zorder=1)
     ax.text(
         n_rois - 0.68, noise_ceiling_hi[-1] + 0.01, "Noise ceiling",
         fontsize=6.5, color="#666666", ha="right", va="bottom",
     )
+    ax.legend(frameon=False, fontsize=7.0, loc="upper left")
     ax.set_xticks(x)
     ax.set_xticklabels(rois)
     ax.set_ylabel(ylabel)
-    ax.set_ylim(bottom=0.0)
     for sp in ("top", "right"):
         ax.spines[sp].set_visible(False)
     return fig, ax

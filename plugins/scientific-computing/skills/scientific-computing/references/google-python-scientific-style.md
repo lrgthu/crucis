@@ -10,7 +10,7 @@ Operationalizes the **Google Python Style Guide** (`https://google.github.io/sty
 - **Import packages and modules, NOT individual functions or classes**:
   - **Yes**: `import numpy as np`, `import torch`, `from myproj.solvers import rk4` → call `rk4.integrate(...)` (makes provenance of every function call unmistakable!).
   - **No**: `from myproj.solvers.rk4 import integrate` (obscures origin), `from foo import *` (banned), `from . import rk4` (no relative imports), `import os, sys` (one import per line).
-  - **Explicit Exemptions**: `typing`, `collections.abc`, and `typing_extensions` may import multiple symbols directly (`from collections.abc import Mapping, Sequence`). Standard scientific aliases (`import numpy as np`, `import pandas as pd`, `import matplotlib.pyplot as plt`, `import torch.nn.functional as F`, `import jax.numpy as jnp`) are idiomatic and encouraged.
+  - **Explicit Exemptions**: `typing`, `collections.abc`, `typing_extensions`, and `pathlib` (`from pathlib import Path`) may import symbols directly. Standard scientific aliases (`import numpy as np`, `import pandas as pd`, `import matplotlib.pyplot as plt`, `import torch.nn.functional as F`, `import jax.numpy as jnp`) are idiomatic and encouraged.
 - **Import Grouping Order** (top of file, lexicographically sorted within each group, separated by a blank line):
   1. `from __future__ import annotations`
   2. Standard library (`import dataclasses`, `from pathlib import Path`)
@@ -42,7 +42,7 @@ Operationalizes the **Google Python Style Guide** (`https://google.github.io/sty
 
 ### 1.5 Decorators & Avoiding "Power Features" (§2.17, §2.19)
 - **Avoid `@staticmethod`**: Write a plain module-level function instead. Reserve `@classmethod` strictly for named alternative constructors (`Config.from_yaml(path)`). Never perform file/network/GPU I/O inside a decorator at import time.
-- **Ban Magic Metaprogramming**: Avoid custom metaclasses, bytecode manipulation, dynamic `sys.path` hacks, `__del__` finalizers, or string `eval`/`exec`. Use standard `@dataclass(frozen=True)` and `enum.Enum` instead.
+- **Ban Magic Metaprogramming**: Avoid custom metaclasses, bytecode manipulation, arbitrary `sys.path` hacks inside library modules (install `src/<pkg>` cleanly via `uv run` / editable `pyproject.toml`), `__del__` finalizers, or string `eval`/`exec`. Use standard `@dataclass(frozen=True)` and `enum.Enum` instead.
 
 ---
 
@@ -50,7 +50,7 @@ Operationalizes the **Google Python Style Guide** (`https://google.github.io/sty
 
 ### 2.1 Layout, Line Length, & Entrypoints (§3.1–3.7, §3.14, §3.17–3.18)
 - **4-Space Indentation, Zero Semicolons, Zero Backslash Continuations**: Wrap long expressions using **implicit line joining inside `(...)`, `[...]`, `{...}`**—never trailing `\` backslashes. Use trailing commas when closing brackets sit on a new line so `ruff format` / `black` formats one item per line cleanly.
-- **Line & Function Length**: Target `80` chars (`88` max when using `ruff format` / `black`, keeping docstring summary lines $\le 80$ chars; URLs and long imports exempt). Keep functions **focused and short ($\le 40\text{–}60$ lines, $\le 6$ arguments)**; group cohesive hyperparameters into a `@dataclass(frozen=True)`.
+- **Line & Function Length**: Target `80` chars (`88` max when using `ruff format` / `black`, keeping docstring summary lines $\le 80$ chars; URLs and long imports exempt). Keep functions **focused and short ($\le 40\text{–}65$ executable lines, $\le 6\text{–}7$ arguments, matching `audit_scientific_python.py`)**; group cohesive hyperparameters into a `@dataclass(frozen=True)`.
 - **Mandatory `main()` Guard (§3.17)**: Every executable `.py` file must put execution inside `def main() -> None:` gated by `if __name__ == "__main__": main()` so `pytest` and documentation tools can import any file with zero side effects.
 
 ### 2.2 Stateful Resources & Lazy Logging (§3.10.1, §3.11)

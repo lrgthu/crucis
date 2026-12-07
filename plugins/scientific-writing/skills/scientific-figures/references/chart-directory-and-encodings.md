@@ -97,7 +97,7 @@ Every color choice must serve **one** of three functional jobs:
 - **Multivariate Quantitative Associations (Ch. 12)**:
   - **Scatter Plot** (`y` plotted *against* `x`, color/shape for group).
   - **Scatter Plot Matrix (SPLOM)** > **Bubble Chart**: Bubble size has low perceptual resolution; pairwise 2D position panels reveal 3–4 variable correlations far more clearly.
-  - **Correlogram** (`≥5` variables): Diverging colormap centered at `r = 0` (`TwoSlopeNorm(-1, 0, 1)`) + **circle area scaled by `|r|`** so weak/zero correlations shrink away and strong correlations pop out.
+  - **Correlogram** (`≥5` variables): Diverging colormap centered at `r = 0` (`TwoSlopeNorm(vmin=-1.0, vcenter=0.0, vmax=1.0)`) + **circle area scaled by `|r|`** so weak/zero correlations shrink away and strong correlations pop out.
   - **Dimension Reduction (PCA)**: Pair the **score projection plot** (`PC2` vs. `PC1`, colored/shaped by class) with a **loadings/rotation arrow biplot** so axes remain physically interpretable.
   - **Paired Measurements** (`before/after`, `WT/mutant`, `twin A/B`):
     - Large `N`: **Scatter plot overlaid on an `x = y` diagonal line** (omit competing rectangular grids!).

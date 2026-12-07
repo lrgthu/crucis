@@ -114,7 +114,6 @@ RESOURCE_OPEN_CALLS = frozenset({
     "bz2.open",
     "lzma.open",
     "h5py.File",
-    "sqlite3.connect",
     "tarfile.open",
     "zipfile.ZipFile",
 })
@@ -158,7 +157,66 @@ NON_SEMANTIC_PATH_RE = re.compile(
 )
 
 JPEG_PLOT_RE = re.compile(r"\.(?:jpg|jpeg)$", re.IGNORECASE)
-ARRAY_TYPE_RE = re.compile(r"\b(?:ndarray|Tensor|Array)\b")
+_ARRAY_BASE_TYPES = frozenset({
+    "ndarray",
+    "NDArray",
+    "Tensor",
+    "Array",
+    "FloatTensor",
+    "LongTensor",
+    "BoolTensor",
+    "DataArray",
+})
+_TRANSPARENT_WRAPPERS = frozenset({"Optional", "Union", "Annotated"})
+
+
+def _is_array_annotation(ann: ast.AST | None) -> bool:
+    """Returns True when an annotation represents an array/tensor (not a Sequence/list of arrays)."""
+    if ann is None:
+        return False
+    if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+        return _is_array_annotation(ann.left) or _is_array_annotation(ann.right)
+    if isinstance(ann, ast.Subscript):
+        base = (dotted_name(ann.value) or "").split(".")[-1]
+        if base in _TRANSPARENT_WRAPPERS:
+            elts = ann.slice.elts if isinstance(ann.slice, ast.Tuple) else [ann.slice]
+            return any(_is_array_annotation(e) for e in elts[:1] if base == "Annotated") or (
+                base != "Annotated" and any(_is_array_annotation(e) for e in elts)
+            )
+        return base in _ARRAY_BASE_TYPES
+    base = (dotted_name(ann) or "").split(".")[-1]
+    return base in _ARRAY_BASE_TYPES
+
+
+def _collect_frozen_dataclasses(tree: ast.Module) -> set[str]:
+    """Returns class names decorated with `@dataclass(frozen=True)` in `tree`."""
+    frozen: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.ClassDef):
+            continue
+        for dec in node.decorator_list:
+            if not isinstance(dec, ast.Call):
+                continue
+            dname = (dotted_name(dec.func) or "").split(".")[-1]
+            if dname != "dataclass":
+                continue
+            if any(
+                kw.arg == "frozen" and isinstance(kw.value, ast.Constant) and kw.value.value is True
+                for kw in dec.keywords
+            ):
+                frozen.add(node.name)
+    return frozen
+
+
+def _numeric_const_value(node: ast.AST) -> int | float | None:
+    """Extracts a numeric literal (including unary +/-) while excluding booleans."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+        inner = _numeric_const_value(node.operand)
+        if inner is not None:
+            return -inner if isinstance(node.op, ast.USub) else inner
+    return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -343,10 +401,13 @@ def check_top_level_exec(tree: ast.Module, rel_file: str) -> list[Finding]:
 
 
 def _check_mutable_defaults(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, rel_file: str
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    rel_file: str,
+    frozen_classes: set[str],
 ) -> list[Finding]:
     """Audits mutable or runtime-call default arguments (Google §2.12)."""
     out: list[Finding] = []
+    allowed = IMMUTABLE_CALL_DEFAULTS | frozen_classes
     defaults = list(fn.args.defaults) + [
         d for d in fn.args.kw_defaults if d is not None
     ]
@@ -357,7 +418,7 @@ def _check_mutable_defaults(
         )
         cname = dotted_name(dnode.func) if isinstance(dnode, ast.Call) else None
         is_mut_call = isinstance(dnode, ast.Call) and (
-            (cname.split(".")[-1] if cname else "") not in IMMUTABLE_CALL_DEFAULTS
+            (cname.split(".")[-1] if cname else "") not in allowed
         )
         if is_mut_lit or is_mut_call:
             out.append(
@@ -377,9 +438,10 @@ def _check_function_defaults_and_signature(
     user_args: list[ast.arg],
     rel_file: str,
     is_test: bool,
+    frozen_classes: set[str],
 ) -> list[Finding]:
     """Audits mutable defaults, argument count, chunk length, and docstrings."""
-    out = _check_mutable_defaults(fn, rel_file)
+    out = _check_mutable_defaults(fn, rel_file, frozen_classes)
     if len(user_args) > 7 and not is_test:
         out.append(
             Finding(
@@ -436,10 +498,7 @@ def _check_function_body_invariants(
     out: list[Finding] = []
     param_names = {a.arg for a in user_args}
     array_params = {
-        a.arg
-        for a in user_args
-        if a.annotation is not None
-        and ARRAY_TYPE_RE.search(ast.unparse(a.annotation))
+        a.arg for a in user_args if _is_array_annotation(a.annotation)
     }
 
     if not is_test and not fn.name.startswith("_"):
@@ -505,6 +564,7 @@ def check_functions_and_docstrings(
             )
         )
 
+    frozen_classes = _collect_frozen_dataclasses(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             if (
@@ -529,7 +589,9 @@ def check_functions_and_docstrings(
             )
             uargs = [a for a in all_args if a.arg not in {"self", "cls"}]
             out.extend(
-                _check_function_defaults_and_signature(node, uargs, rel_file, is_test)
+                _check_function_defaults_and_signature(
+                    node, uargs, rel_file, is_test, frozen_classes
+                )
             )
             out.extend(
                 _check_function_body_invariants(node, uargs, rel_file, is_test)
@@ -542,15 +604,17 @@ def _extract_var_in_simple_bound(comp: ast.Compare) -> tuple[str, str] | None:
     if len(comp.ops) != 1 or len(comp.comparators) != 1:
         return None
     op = comp.ops[0]
-    left, right = comp.left, comp.comparators[0]
-    if isinstance(left, ast.Name) and isinstance(op, (ast.Lt, ast.LtE)):
-        return (left.id, "low")
-    if isinstance(left, ast.Name) and isinstance(op, (ast.Gt, ast.GtE)):
-        return (left.id, "high")
-    if isinstance(right, ast.Name) and isinstance(op, (ast.Gt, ast.GtE)):
-        return (right.id, "low")
-    if isinstance(right, ast.Name) and isinstance(op, (ast.Lt, ast.LtE)):
-        return (right.id, "high")
+    lname, rname = dotted_name(comp.left), dotted_name(comp.comparators[0])
+    if lname and _numeric_const_value(comp.comparators[0]) is not None:
+        if isinstance(op, (ast.Lt, ast.LtE)):
+            return (lname, "low")
+        if isinstance(op, (ast.Gt, ast.GtE)):
+            return (lname, "high")
+    if rname and _numeric_const_value(comp.left) is not None:
+        if isinstance(op, (ast.Gt, ast.GtE)):
+            return (rname, "low")
+        if isinstance(op, (ast.Lt, ast.LtE)):
+            return (rname, "high")
     return None
 
 
@@ -718,13 +782,9 @@ def _audit_scientific_fit_and_plot_kwargs(
                 )
             )
     if cname.endswith((".text", ".annotate")) and "rotation" in kw_map and "rotation_mode" not in kw_map:
-        rot_node = kw_map["rotation"]
+        rot_val = _numeric_const_value(kw_map["rotation"])
         ha_node = kw_map.get("ha") or kw_map.get("horizontalalignment")
-        non_ortho = (
-            isinstance(rot_node, ast.Constant)
-            and isinstance(rot_node.value, (int, float))
-            and abs(float(rot_node.value)) not in {0.0, 90.0}
-        )
+        non_ortho = rot_val is not None and (abs(float(rot_val)) % 90.0) != 0.0
         non_center = (
             isinstance(ha_node, ast.Constant)
             and isinstance(ha_node.value, str)
@@ -753,24 +813,23 @@ def check_exceptions_numerics_and_resources(
     for node in ast.walk(tree):
         out.extend(_audit_except_and_bounds(node, rel_file))
         if isinstance(node, ast.Compare):
+            left_expr = node.left
             for op, comp in zip(node.ops, node.comparators):
                 if isinstance(op, (ast.Eq, ast.NotEq)):
-                    for side in (node.left, comp):
-                        if (
-                            isinstance(side, ast.Constant)
-                            and isinstance(side.value, float)
-                            and side.value != 0.0
-                        ):
+                    for side in (left_expr, comp):
+                        fval = _numeric_const_value(side)
+                        if isinstance(fval, float) and fval != 0.0:
                             out.append(
                                 Finding(
                                     rel_file,
                                     node.lineno,
                                     "WARNING",
                                     "exact_float_equality",
-                                    f"Exact equality check against float `{side.value}` is brittle under IEEE-754 rounding; use `math.isclose` or `np.allclose` with explicit `rtol`/`atol` (Wilson 2014 §5).",
+                                    f"Exact equality check against float `{fval}` is brittle under IEEE-754 rounding; use `math.isclose` or `np.allclose` with explicit `rtol`/`atol` (Wilson 2014 §5).",
                                 )
                             )
                             break
+                left_expr = comp
         elif isinstance(node, ast.Call):
             out.extend(_audit_call_expression(node, managed, rel_file))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):

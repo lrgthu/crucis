@@ -22,7 +22,7 @@ Before writing any multi-GPU training pipeline, distill a **minimal falsificatio
 5. **Quantitative Kill Condition (Pre-Registered Falsification Threshold)**:
    - State an unambiguous stop rule: *"If `Method` improves `<metric>` by `< delta` over `Compute-Matched Baseline` (or if diagnostic correlation `r < 0.3`), **falsify $H_1$ and trigger the Cloud Pivot** rather than hacking hyperparameters."*
 6. **Wall-Clock & Hardware Target**:
-   - Explicit runtime budget (e.g., `20 min on M5 Pro CPU/MPS` or `1.5 hr on 1x RTX 5060 Ti / A100 40GB`).
+   - Explicit runtime budget (e.g., `20 min on laptop CPU/MPS` or `1.5 hr on 1x workstation/cloud GPU`).
 
 ---
 
@@ -61,46 +61,12 @@ Every candidate idea card **must** pre-register its **Cloud Pivot ($C$)**:
 
 ---
 
-## 4. JSON Schema for `scripts/lint_research_ideas.py`
+## 4. Schema Contract for `scripts/lint_research_ideas.py`
 
-Generate a template via `uv run scripts/lint_research_ideas.py --init-template ideas.json`:
-
-```json
-{
-  "topic": "Long-context KV-cache compression without multi-hop retrieval collapse",
-  "constraints": {
-    "compute_budget": "Local M5 Pro prototyping + 1x 16GB/40GB GPU for full runs",
-    "max_crucial_test_hours": 4.0,
-    "target_venue": "ICLR / NeurIPS"
-  },
-  "candidates": [
-    {
-      "id": "idea_spectral_sketch",
-      "title": "Subspace-Preserving Key Sketching for Multi-Hop Retrieval",
-      "archetype": "algorithmic_mechanism",
-      "c_abt": "Heavy-hitter KV eviction preserves local perplexity using cumulative attention scores [AND], but multi-hop reasoning queries keys that remain completely dormant until the final hop [BUT]; therefore we retain a low-rank orthogonal residual sketch of evicted keys to preserve dormant query-key inner products at fixed memory [THEREFORE].",
-      "attack_vector": "Empirical observation that attention keys exhibit rapid singular-value decay per head while heavy-hitter eviction zeroes out the orthogonal subspace.",
-      "competing_hypotheses": [
-        "H1 (Dormant Subspace Loss): Multi-hop recall drops because hard token eviction destroys low-attention key directions queried only at later hops.",
-        "H2 (Softmax Temperature Dilution): Recall drops primarily from context-length logit dilution even when dormant key directions are preserved."
-      ],
-      "proposed_operator": "Maintain top-k exact recent/heavy-hitter tokens plus a streaming Frequent-Directions rank-r sketch K_sketch in R^{r x d_k} of evicted keys with log-count logit correction.",
-      "compute_matched_baseline": "Heavy-hitter eviction (H2O / SnapKV) + quantized INT4 KV cache at identical total byte budget per token.",
-      "verified_prior_art": ["arXiv:2306.14048", "arXiv:2404.14469"],
-      "crucial_experiment": {
-        "setup": "2-hop synthetic passkey + RULER multi-hop slice (200 examples, 32k context) on an open 7B/8B model.",
-        "metric": "2-hop exact-match recall at 20% KV byte budget vs. wall-clock prefill/decode ms.",
-        "kill_condition": "Falsify H1 if exact SVD rank-32 oracle residual sketch recovers <5 percentage points recall over byte-matched INT4 uniform quantization.",
-        "estimated_hours": 2.0
-      },
-      "cloud_pivot_plan": "If oracle rank-32 SVD sketch fails to recover recall (refuting H1 in favor of H2), pivot to characterizing head-wise softmax entropy dilution vs. RoPE frequency drift.",
-      "scores": {
-        "knowledge_gain": 8.5,
-        "feasibility": 8.0,
-        "attack_clarity": 8.5,
-        "scoop_safety": 7.5
-      }
-    }
-  ]
-}
+Scaffold a complete valid starter file directly via:
+```bash
+uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" --init-template ./ideation/ideas_spec.json
 ```
+Key top-level and per-candidate fields verified by `--strict`:
+- `topic` (`str`) & `constraints`: `compute_budget` (`str`), `max_crucial_test_hours` (`float`, default `4.0`), optional `weekly_focus_hours` (`float`), `target_venue` (`str`).
+- `candidates[]`: unique `id`, `title`, `archetype` (`prescriptive_method` | `algorithmic_mechanism` | `diagnostic_refutation` | `benchmark_audit` | `exact_simplification` | `scaling_or_boundary_law` | `systems_or_regime_shift`), `c_abt` (explicit `[AND]`/`[BUT]`/`[THEREFORE]` logic), `attack_vector`, `competing_hypotheses` ($\ge 2$ mutually exclusive strings), `proposed_operator`, `compute_matched_baseline`, `verified_prior_art` (`arXiv:...`, `10....`, `oa:W...`, `s2:...`, or `openreview:...`), `crucial_experiment` (`setup`, `metric`, `kill_condition`, `estimated_hours <= max_crucial_test_hours`), `cloud_pivot_plan`, and pairwise-calibrated `scores` (`knowledge_gain`, `feasibility`, `attack_clarity`, `scoop_safety` in `[1, 10]`).

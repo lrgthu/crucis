@@ -25,6 +25,7 @@ import sys
 from typing import Any
 
 VALID_ARCHETYPES = frozenset({
+    "prescriptive_method",
     "algorithmic_mechanism",
     "diagnostic_refutation",
     "benchmark_audit",
@@ -34,8 +35,12 @@ VALID_ARCHETYPES = frozenset({
 })
 
 PRIOR_ART_ID_RE = re.compile(
-    r"(?:arxiv:\s*\d{4}\.\d{4,5}|10\.\d{4,9}/\S+|doi:\s*10\.\d{4,9}/\S+|"
-    r"openreview\.net/forum\?id=[A-Za-z0-9_-]+|^W\d{6,}$)",
+    r"(?:arxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?|"
+    r"arxiv\.org/(?:abs|pdf|html)/(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})|"
+    r"10\.\d{4,9}/\S+|doi:\s*10\.\d{4,9}/\S+|"
+    r"openreview\.net/forum\?id=[A-Za-z0-9_-]+|"
+    r"(?:^|oa:|openalex\.org/)W\d{6,}|"
+    r"s2:[0-9a-f]{20,40}|pmid:\s*\d+|pmc\d+)",
     re.IGNORECASE,
 )
 
@@ -246,7 +251,12 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
         })
 
     hyps = cand.get("competing_hypotheses")
-    if not isinstance(hyps, list) or len([h for h in hyps if str(h).strip()]) < 2:
+    valid_hyps = (
+        [h.strip() for h in hyps if isinstance(h, str) and h.strip()]
+        if isinstance(hyps, list)
+        else []
+    )
+    if len(valid_hyps) < 2:
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
@@ -279,6 +289,7 @@ def _check_scoop_window_match(
     if (
         weekly_focus_hours is not None
         and isinstance(scoop_mo, (int, float))
+        and not isinstance(scoop_mo, bool)
         and float(scoop_mo) <= 6.0
         and weekly_focus_hours < 15.0
     ):
@@ -336,7 +347,11 @@ def _audit_candidate_fields(
                 "message": "`crucial_experiment.kill_condition` must define an explicit falsification threshold.",
             })
         hours = crucial.get("estimated_hours")
-        if not isinstance(hours, (int, float)) or not 0.0 < float(hours) <= max_hours:
+        if (
+            not isinstance(hours, (int, float))
+            or isinstance(hours, bool)
+            or not 0.0 < float(hours) <= max_hours
+        ):
             issues.append({
                 "candidate_id": cid,
                 "severity": "WARNING",
@@ -438,9 +453,11 @@ def _build_ranked_entries(
             + 0.15 * sdict["scoop_safety"],
             2,
         )
-        crucial = cand.get("crucial_experiment") or {}
+        raw_crucial = cand.get("crucial_experiment")
+        crucial = raw_crucial if isinstance(raw_crucial, Mapping) else {}
         ranked.append({
             "id": str(cand.get("id") or f"idea_{idx + 1}"),
+            "source_index": idx,
             "title": str(cand.get("title") or ""),
             "archetype": str(cand.get("archetype") or ""),
             "pareto_tier": tier,
@@ -455,36 +472,30 @@ def _build_ranked_entries(
     return ranked
 
 
-def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Audits an entire research idea portfolio and ranks candidates on Alon's Pareto front."""
-    constraints = payload.get("constraints")
-    max_hours = 8.0
-    weekly_focus: float | None = None
-    if isinstance(constraints, Mapping):
-        if isinstance(constraints.get("max_crucial_test_hours"), (int, float)):
-            max_hours = float(constraints["max_crucial_test_hours"])
-        if isinstance(constraints.get("weekly_focus_hours"), (int, float)):
-            weekly_focus = float(constraints["weekly_focus_hours"])
+def _is_real_num(val: Any) -> bool:
+    """Returns True when val is an int/float and not a bool."""
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
 
-    raw_cands = payload.get("candidates")
-    if not isinstance(raw_cands, list) or not raw_cands:
-        return {
-            "clean": False,
-            "topic": str(payload.get("topic") or ""),
-            "counts": {"candidates": 0, "errors": 1, "warnings": 0},
-            "issues": [{
-                "candidate_id": "PORTFOLIO",
-                "severity": "ERROR",
-                "code": "EMPTY_CANDIDATES",
-                "message": "Portfolio must contain a non-empty `candidates` list.",
-            }],
-            "ranked_candidates": [],
-        }
 
+def _evaluate_all_candidates(
+    raw_cands: Sequence[Mapping[str, Any]],
+    max_hours: float,
+    weekly_focus: float | None,
+) -> tuple[list[dict[str, str]], list[dict[str, float]]]:
+    """Audits every candidate card for uniqueness, required fields, and score traps."""
     issues: list[dict[str, str]] = []
     parsed_scores: list[dict[str, float]] = []
-    for cand in raw_cands:
-        cid = str(cand.get("id") or cand.get("title") or "unnamed")
+    seen_ids: set[str] = set()
+    for idx, cand in enumerate(raw_cands):
+        cid = str(cand.get("id") or cand.get("title") or f"idea_{idx + 1}")
+        if cid in seen_ids:
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "DUPLICATE_CANDIDATE_ID",
+                "message": f"Duplicate candidate id `{cid}`; assign each idea a unique `id`.",
+            })
+        seen_ids.add(cid)
         issues.extend(_audit_candidate_fields(cand, max_hours, weekly_focus))
         sdict, s_issues = validate_scores(
             cand.get("scores") if isinstance(cand.get("scores"), Mapping) else {},
@@ -499,11 +510,39 @@ def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
                 "message": f"Candidate sits in Alon's Hard + Low-Gain trap (feasibility={sdict['feasibility']}, gain={sdict['knowledge_gain']}); prune immediately.",
             })
         parsed_scores.append(sdict)
+    return issues, parsed_scores
 
+
+def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Audits an entire research idea portfolio and ranks candidates on Alon's Pareto front."""
+    constraints = payload.get("constraints")
+    max_hours = 4.0
+    weekly_focus: float | None = None
+    if isinstance(constraints, Mapping):
+        if _is_real_num(constraints.get("max_crucial_test_hours")):
+            max_hours = float(constraints["max_crucial_test_hours"])
+        if _is_real_num(constraints.get("weekly_focus_hours")):
+            weekly_focus = float(constraints["weekly_focus_hours"])
+
+    raw_list = payload.get("candidates")
+    raw_cands = [c for c in raw_list if isinstance(c, Mapping)] if isinstance(raw_list, list) else []
+    if not raw_cands:
+        return {
+            "clean": False,
+            "topic": str(payload.get("topic") or ""),
+            "counts": {"candidates": 0, "errors": 1, "warnings": 0},
+            "issues": [{
+                "candidate_id": "PORTFOLIO",
+                "severity": "ERROR",
+                "code": "EMPTY_CANDIDATES",
+                "message": "Portfolio must contain a non-empty `candidates` list of objects.",
+            }],
+            "ranked_candidates": [],
+        }
+
+    issues, parsed_scores = _evaluate_all_candidates(raw_cands, max_hours, weekly_focus)
     issues.extend(_check_portfolio_diversity(raw_cands))
-    tiers = compute_pareto_tiers([
-        (s["feasibility"], s["knowledge_gain"]) for s in parsed_scores
-    ])
+    tiers = compute_pareto_tiers([(s["feasibility"], s["knowledge_gain"]) for s in parsed_scores])
     ranked = _build_ranked_entries(raw_cands, parsed_scores, tiers)
     errors = sum(1 for item in issues if item["severity"] == "ERROR")
     warnings = sum(1 for item in issues if item["severity"] == "WARNING")
@@ -543,20 +582,32 @@ def render_markdown_brief(
             f"**{item['composite_score']:.2f}** | {item['estimated_hours']} |"
         )
 
+    raw_list = [
+        c for c in (payload.get("candidates") or []) if isinstance(c, Mapping)
+    ]
     cand_by_id = {
-        str(c.get("id") or f"idea_{i + 1}"): c
-        for i, c in enumerate(payload.get("candidates") or [])
+        str(c.get("id") or f"idea_{i + 1}"): c for i, c in enumerate(raw_list)
     }
     lines.extend(["", "## 2. Strong Inference & Crucial Falsification Cards", ""])
     for item in report["ranked_candidates"]:
-        raw = cand_by_id.get(item["id"], {})
+        src_idx = item.get("source_index")
+        raw = (
+            raw_list[src_idx]
+            if isinstance(src_idx, int) and 0 <= src_idx < len(raw_list)
+            else cand_by_id.get(item["id"], {})
+        )
+        valid_hyps = [
+            h.strip()
+            for h in (raw.get("competing_hypotheses") or [])
+            if isinstance(h, str) and h.strip()
+        ]
         lines.extend([
             f"### `{item['id']}` — {item['title']}",
             f"- **`cABT`**: {raw.get('c_abt', '')}",
             f"- **Hamming Attack Vector**: {raw.get('attack_vector', '')}",
             f"- **Proposed Operator**: {raw.get('proposed_operator', '')}",
             f"- **Iso-Compute Baseline**: {raw.get('compute_matched_baseline', '')}",
-            f"- **Competing Hypotheses**: {'; '.join(str(h) for h in (raw.get('competing_hypotheses') or []))}",
+            f"- **Competing Hypotheses**: {'; '.join(valid_hyps)}",
             f"- **Kill Condition (`Experimentum Crucis`)**: {item['kill_condition']}",
             f"- **Cloud Pivot ($A \\to \\text{{Cloud}} \\to C$)**: {item['cloud_pivot_plan']}",
             "",

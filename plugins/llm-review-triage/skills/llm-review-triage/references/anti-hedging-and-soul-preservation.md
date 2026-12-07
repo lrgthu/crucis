@@ -1,6 +1,6 @@
 # Anti-Defensive-Writing Charter & Human-Voice Preservation
 
-When an external review raises a **legitimate** boundary or over-generalization point (`Bucket 2`), most authors—and almost all unguided AI revisers—fix it the **wrong** way: by injecting hedging adverbs, throat-clearing disclaimers, and bolt-on patch paragraphs until the manuscript reads like a frightened legal contract (*"不像人话"*).
+When an external review raises a **legitimate** boundary or over-generalization point (`CLARIFY_STRUCTURALLY`), most authors—and almost all unguided AI revisers—fix it the **wrong** way: by injecting hedging adverbs, throat-clearing disclaimers, and bolt-on patch paragraphs until the manuscript reads like a frightened legal contract (*"不像人话"*).
 
 Follow these five rules to maintain **100% scientific rigor AND 100% sharp, confident human voice**.
 
@@ -32,8 +32,8 @@ Epistemic rigor comes from **stating the exact domain where your evidence holds*
 
 Synthesizing Joshua Schimel's **`"But, yes"`** principle (*Writing Science*, Ch. 15):
 
-1. **Quarantine Limitations in ONE Designated Locus**:
-   - State methodological and scope boundaries **once**, candidly and unapologetically, in the dedicated `Scope & Limitations` subsection (or early Discussion paragraph), immediately followed by **why the core contribution remains valid and useful within its target domain (`"But [boundary X]; yes [core insight Y holds cleanly across Z]"`)**.
+1. **Quarantine Limitations in Designated Loci**:
+   - State overarching methodological and scope boundaries candidly and unapologetically in the dedicated `Scope & Limitations` subsection (or early Discussion paragraph—allowing a single crisp technical control note in `Methods` when defining an assay/proxy), immediately followed by **why the core contribution remains valid within its target domain (`"But [boundary X]; yes [core insight Y holds cleanly across Z]"`)**.
 2. **Keep High-Leverage Locations 100% Caveat-Free**:
    - **NEVER** inject reviewer-appeasement caveats into:
      - The **Title**,
@@ -68,8 +68,8 @@ Frontier formalist critics often attack intuitive geometric or physical analogie
 
 ## Rule 5: Pre-Commit vs. Post-Edit Soul Check (`diff-audit`)
 
-Before accepting any review-driven manuscript edit, verify four invariants (automated via `scripts/audit_review_and_hedging.py diff-audit`):
-1. **Did `hedges_per_100_words` stay flat or decrease?** (Any jump $> +0.5$ hedges / 100 words signals defensive regression.)
+Before accepting any review-driven manuscript edit, verify four invariants (automated via `scripts/audit_review_and_hedging.py diff-audit --lock-invariants --strict`):
+1. **Did `hedge_density_per_100_en_words` (and `hedge_density_per_100_cjk_chars`) stay flat or decrease?** (Any jump $> +0.5$ hedges / 100 units signals defensive regression.)
 2. **Zero `STACKED_HEDGE_CHAIN`s and zero `APOLOGETIC_SCAR_TISSUE` matches** in added/modified lines.
 3. **Did mean sentence length in the Abstract & Introduction stay $\le 28\text{–}32$ words?** (Defensive clause-stuffing bloats sentences past Gopen–Swan syntactic closure.)
 4. **Read the Abstract & Conclusion aloud**: Does it still sound like a confident human scientist sharing a sharp discovery, rather than a committee of lawyers?

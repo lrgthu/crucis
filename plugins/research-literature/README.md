@@ -1,4 +1,4 @@
-# Research Literature Intelligence (`v1.4.0`)
+# Research Literature Intelligence (`v2.7.0`)
 
 Global Stage-1 plugin bridging scholarly literature/domain databases (`scientific-literature`, `neuroscience-datasets`, `genomics`, `chemistry`, `structural-biology`) and downstream manuscript/figure synthesis (`scientific-writing`) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + OpenReview + arXiv LaTeX/HTML + Crossref / Retraction Watch):
 

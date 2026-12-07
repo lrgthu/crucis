@@ -8,13 +8,12 @@ Usage:
 """
 
 import json
-from pathlib import Path
+import pathlib
 
 EXTRACTION_SCHEMA = {
     "type": "object",
     "required": [
         "included",
-        "exclusion_reason",
         "citation_label",
         "method_family",
         "problem_regime",
@@ -37,6 +36,8 @@ EXTRACTION_SCHEMA = {
         "core_mechanism": {"type": "string"},
         "key_assumptions": {"type": "string"},
         "datasets_and_scale": {"type": "string"},
+        "cohort_or_dataset": {"type": "string"},
+        "split_or_unit": {"type": "string"},
         "primary_metric_delta": {"type": "string"},
         "compute_or_complexity": {"type": "string"},
         "verified_limitation": {"type": "string"},
@@ -46,10 +47,10 @@ EXTRACTION_SCHEMA = {
     },
 }
 
-manifest_path = Path(args["manifest_path"])
+manifest_path = pathlib.Path(args["manifest_path"])
 research_question = args["research_question"]
 inclusion_rubric = args["inclusion_rubric"]
-output_json_path = Path(args["output_json_path"])
+output_json_path = pathlib.Path(args["output_json_path"])
 
 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 papers = manifest["papers"]
@@ -59,6 +60,7 @@ log(f"Loaded corpus manifest with {len(papers)} papers: {manifest['tier_counts']
 
 
 def build_extractor(paper):
+    """Builds one parallel `agent(...)` extractor call for a corpus item."""
     prompt = f"""Screen and extract structured evidence for ONE paper from our local unpacked corpus.
 
 Research Question:
@@ -96,4 +98,4 @@ rows = await parallel(papers, build_extractor)
 output_json_path.parent.mkdir(parents=True, exist_ok=True)
 output_json_path.write_text(json.dumps({"rows": rows}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 log(f"Saved {len(rows)} extracted records -> {output_json_path}")
-print(str(output_json_path))
+print(str(output_json_path))  # noqa: unprotected_top_level_exec

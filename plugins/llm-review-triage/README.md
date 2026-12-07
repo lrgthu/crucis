@@ -1,4 +1,4 @@
-# LLM Review Triage & Soul Guard (`v1.3.0`)
+# LLM Review Triage & Soul Guard (`v2.7.0`)
 
 Standalone, **strictly on-demand** plugin (`0` bytes of Always-On `rules/AGENTS.md` overhead; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
 
@@ -16,6 +16,7 @@ Modern frontier reasoning models have full-manuscript context and strong technic
    - **Strict Two-Stage Anti-Sycophancy Gate**: Mandates **Stage A (Item-by-Item Adversarial Cross-Examination — Q1–Q5)** on every comment with **zero reflexive agreement and zero premature solution planning**; *only* comments proven valid, unstated, and first-order impactful (`survives_scrutiny = true`) advance to **Stage B (Surgical Resolution & Response Design)**.
    - **Pre-Gate -1 Internal Self-Falsification Audit & Pre-Triage Soul Lock**: Verifies that Main + Supplement tables do not contradict the Abstract (worse-than-random / 0-param floors, `t=0` scale artifacts, or null primary endpoints—blocking `ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION` and triggering `PIVOT_GENRE_OR_THESIS` when self-falsified) before locking the manuscript's `kABT` core insight and external `Limitations`.
    - **Anti-Defensive-Writing Charter**: Enforces **Exact Domain/Equation Scoping over Cowardly Qualifier Chains**, **Single-Locus Caveat Containment**, and **Multi-Round Contractive Drift Hard-Stops**.
-2. **Deterministic Diff & Triage Auditor (`scripts/audit_review_and_hedging.py`)**:
-   - `diff-audit <before> <after>`: Quantifies English & Chinese hedge-word surges, stacked qualifier chains (`might potentially appear to...` / `在一定程度上可能似乎...`), apologetic reviewer-appeasement scar tissue, Abstract/Intro hook dilution, and word-count bloat.
+2. **Deterministic Diff, Review-Citation & Triage Auditor (`scripts/audit_review_and_hedging.py`)**:
+   - `verify-review <review.md> --tex <dir> --bib <refs.bib> --strict`: Fact-checks reviewer `Author (Year)` citations and `"..."` manuscript quotes before Stage-A triage.
+   - `diff-audit <before> <after> --lock-invariants --strict`: Quantifies English & Chinese hedge-word surges, stacked qualifier chains (`might potentially appear to...` / `在一定程度上可能似乎...`), apologetic reviewer-appeasement scar tissue, dropped `\cite`/`\ref`/numbers/equations, Abstract/Intro hook dilution, and word-count bloat.
    - `init-ledger` / `summarize-ledger`: Enforces per-comment `critical_audit` presence, blocks sycophantic agreement clichés and compromise edits on rejected comments, checks round discipline, and compiles a Markdown **Area-Chair Action Brief**.

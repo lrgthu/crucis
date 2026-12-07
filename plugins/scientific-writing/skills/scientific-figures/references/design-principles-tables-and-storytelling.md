@@ -74,7 +74,7 @@ Never leave opaque overlapping points (`N > 50` or rounded values) hiding subgro
 - Never place value labels just outside bar tips where they visually elongate bar length—place labels cleanly inside bars or use a dot plot.
 
 ### Law 8: Use Larger Axis Labels & Inspect at Print Scale (Ch. 24, Rougier Rule 3)
-- Zoomed-in high-DPI monitors trick authors into shipping tiny `4–5 pt` text. **Design at exact physical column width** (`3.25–3.5 in` single-col, `6.75–7.2 in` double-col) with **`7–9 pt` paper fonts** (`14–20 pt` on slides) so LaTeX includes at `scale=1.0`.
+- Zoomed-in high-DPI monitors trick authors into shipping tiny `4–5 pt` text. **Design at exact physical column width** (`3.25–3.5 in` single-col, `6.75–7.2 in` double-col) with **`7–9 pt` paper fonts** (`14–18 pt` on slides) so LaTeX includes at `scale=1.0`.
 - When enlarging text for small-scale reproduction, **scale marker sizes and line widths proportionally** so symbols never look puny next to large labels! Always zoom out to true `3.5 in` physical width (or `1.5 in` thumbnail test) to verify balance.
 
 ### Law 9: Prefer Solid Filled Shapes Over Line Drawings (Ch. 25)
@@ -182,10 +182,11 @@ def plot_graded_contrasts(labels, mean_diff, ci80, ci95, ci99, xlabel, width_in=
 def plot_small_multiples_ghost(x, series_dict, ref_band=None, width_in=3.5):
     names = list(series_dict.keys())
     n = len(names)
-    fig, axes = plt.subplots(
+    fig, axes_2d = plt.subplots(
         n, 1, figsize=(width_in, 0.55 * n + 0.4),
-        sharex=True, sharey=True, constrained_layout=True,
+        sharex=True, sharey=True, squeeze=False, constrained_layout=True,
     )
+    axes = axes_2d[:, 0]
     for idx, (ax, focal_name) in enumerate(zip(axes, names)):
         if ref_band is not None:
             ax.axhspan(ref_band[0], ref_band[1], color="#F0F0F0", zorder=0)
@@ -228,12 +229,15 @@ def plot_sina_violin(groups_dict, ylabel, seed=42, width_in=3.5):
     names = list(groups_dict.keys())
     for pos, name in enumerate(names):
         vals = np.asarray(groups_dict[name], dtype=float)
-        kde = gaussian_kde(vals)
-        grid = np.linspace(vals.min(), vals.max(), 120)
-        dens = kde(grid)
-        half_w = 0.36 * (dens / dens.max())
-        ax.fill_betweenx(grid, pos - half_w, pos + half_w, color="#DCEAF7", edgecolor="#56B4E9", lw=0.8, zorder=2)
-        local_w = 0.30 * (kde(vals) / dens.max())
+        if vals.size >= 2 and np.std(vals) > 0:
+            kde = gaussian_kde(vals)
+            grid = np.linspace(vals.min(), vals.max(), 120)
+            dens = kde(grid)
+            half_w = 0.36 * (dens / dens.max())
+            ax.fill_betweenx(grid, pos - half_w, pos + half_w, color="#DCEAF7", edgecolor="#56B4E9", lw=0.8, zorder=2)
+            local_w = 0.30 * (kde(vals) / dens.max())
+        else:
+            local_w = np.zeros_like(vals)
         x_jit = pos + rng.uniform(-1.0, 1.0, size=len(vals)) * local_w
         ax.scatter(x_jit, vals, s=9, color="#004C7A", alpha=0.65, edgecolors="none", zorder=3)
     ax.set_xticks(range(len(names)))

@@ -1,10 +1,10 @@
 {
   "name": "scientific-writing",
   "displayName": "Scientific Writing & Figures",
-  "version": "2.2.0",
+  "version": "2.7.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
-  "description": "Global research communication suite: scientific-writing (Schimel + Olson ABT + Gopen & Swan + De-Slop + Anti-Patchwork + Cross-Artifact Consistency; auto-loads scientific-figures) and scientific-figures (5-Gate Assertion-Evidence Audit + Automatic ML/Neuroscience Router via Fig1-Atlas/OpenTikZ/Bioicons/ggseg/yabplot + Wilke/Rougier).",
+  "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim/Floor/Construct Compilation & Statcheck/GRIM Verification, Multi-Root Companion S-Table, Compiled PDF/.log & 3-Way Revision Package Verification, Post-Render Vector Figure/Font/Palette QA, and Wilke + Rougier figure & Booktabs engineering.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Run a full Cross-Artifact Consistency + 5-Gate Assertion-Evidence Visual Audit across my manuscript, tables, and appendix",
