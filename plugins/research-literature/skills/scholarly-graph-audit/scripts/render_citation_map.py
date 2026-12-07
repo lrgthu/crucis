@@ -23,7 +23,7 @@ import pathlib
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, NoReturn
 
 HTML_TEMPLATE = r"""<!DOCTYPE html>
 <html>
@@ -45,6 +45,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       .md\:col-span-2, .lg\:col-span-2 { grid-column: span 2 / span 2; }
     }
     .relative { position: relative; } .absolute { position: absolute; } .bottom-2 { bottom: 0.5rem; } .left-2 { left: 0.5rem; }
+    .w-2\.5 { width: 0.625rem; } .h-2\.5 { height: 0.625rem; }
     .w-full { width: 100%; } .h-full { height: 100%; } .max-w-7xl { max-width: 80rem; } .mx-auto { margin-left: auto; margin-right: auto; }
     .p-0 { padding: 0; } .p-2 { padding: 0.5rem; } .p-3 { padding: 0.75rem; } .p-4 { padding: 1rem; } .m-0 { margin: 0; }
     .px-2 { padding-left: 0.5rem; padding-right: 0.5rem; } .px-2\.5 { padding-left: 0.625rem; padding-right: 0.625rem; }
@@ -98,7 +99,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         <button data-role="seed" class="role-btn px-2 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)]">★ Seeds</button>
         <button data-role="ancestor" class="role-btn px-2 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)]">← Roots (Co-Cited)</button>
         <button data-role="frontier" class="role-btn px-2 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)]">→ Frontier</button>
-        <button data-role="semantic_sibling" class="role-btn px-2 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)]">≈ SPECTER2</button>
+        <button data-role="semantic_sibling" class="role-btn px-2 py-1 rounded border border-[var(--border)] text-[var(--foreground)] hover:bg-[var(--card)]">≈ Siblings</button>
       </div>
       <div class="flex items-center gap-2">
         <input id="searchBox" type="text" placeholder="Filter title / author / year..."
@@ -121,7 +122,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#E69F00"></span>Seed</span>
           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#56B4E9"></span>Co-Cited Root</span>
           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#009E73"></span>Active Frontier</span>
-          <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#CC79A7"></span>SPECTER2 Sibling</span>
+          <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full inline-block" style="background:#CC79A7"></span>SPECTER2 / OpenAlex</span>
         </div>
       </div>
 
@@ -146,8 +147,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       seed: 'Seed Paper',
       ancestor: 'Foundational Ancestor (Co-Cited)',
       frontier: 'Active Frontier (Citing Seed)',
-      semantic_sibling: 'Semantic Sibling (SPECTER2)'
+      semantic_sibling: 'Semantic Sibling (SPECTER2 / OpenAlex)'
     };
+    function getRoleColor(role) {
+      return Object.prototype.hasOwnProperty.call(ROLE_COLORS, role) ? ROLE_COLORS[role] : '#56B4E9';
+    }
+    function getRoleLabel(role) {
+      return Object.prototype.hasOwnProperty.call(ROLE_LABELS, role) ? ROLE_LABELS[role] : String(role || 'Paper');
+    }
 
     const canvas = document.getElementById('graphCanvas');
     const ctx = canvas.getContext('2d');
@@ -372,14 +379,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         if (isSel || isHov || n.role === 'seed' || (n.seed_overlap || 0) >= 2) {
           ctx.beginPath();
           ctx.arc(p.x, p.y, rad + (isSel ? 4 : 2.5), 0, Math.PI * 2);
-          ctx.strokeStyle = isSel ? theme.fg : (n.is_retracted ? '#D55E00' : ROLE_COLORS[n.role] || '#56B4E9');
+          ctx.strokeStyle = isSel ? theme.fg : (n.is_retracted ? '#D55E00' : getRoleColor(n.role));
           ctx.lineWidth = isSel ? 2.5 : 1.5;
           ctx.stroke();
         }
 
         ctx.beginPath();
         ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
-        const nodeColor = n.is_retracted ? '#D55E00' : (ROLE_COLORS[n.role] || '#56B4E9');
+        const nodeColor = n.is_retracted ? '#D55E00' : getRoleColor(n.role);
         if (n.hasCitations) {
           ctx.fillStyle = nodeColor;
           ctx.fill();
@@ -425,7 +432,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
         inspectorContent.innerHTML = '<p class="text-[var(--muted-foreground)]">Click any paper node to inspect lineage role, citations, TLDR, and links.</p>';
         return;
       }
-      const roleColor = ROLE_COLORS[n.role] || '#56B4E9';
+      const roleColor = getRoleColor(n.role);
       const authorsStr = (n.authors || []).slice(0, 6).join(', ') + ((n.authors || []).length > 6 ? ' et al.' : '');
       const surname = (n.authors && n.authors[0]) ? n.authors[0].split(' ').slice(-1)[0].toLowerCase().replace(/[^a-z]/g, '') : 'paper';
       const firstWord = ((n.title || 'work').toLowerCase().match(/[a-z0-9]+/) || ['work'])[0];
@@ -442,7 +449,7 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       let html = `
         <div class="flex items-center justify-between gap-2">
           <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded font-medium text-[11px]" style="background:${roleColor}22; color:${roleColor}; border:1px solid ${roleColor}66">
-            ${escapeHtml(ROLE_LABELS[n.role] || n.role)}
+            ${escapeHtml(getRoleLabel(n.role))}
           </span>
           ${n.is_retracted ? '<span class="px-2 py-0.5 rounded bg-red-600 text-white font-bold text-[11px]">RETRACTED</span>' : ''}
         </div>
@@ -623,13 +630,22 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
 
 def _safe_opt_int(val: Any, default: int | None = 0) -> int | None:
-    """Coerces untrusted JSON values to an integer (or `default` when missing/invalid)."""
+    """Coerces untrusted JSON values to a finite integer (or `default` when missing/invalid)."""
     if val is None or isinstance(val, bool):
         return default
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _normalize_authors_list(raw_authors: Any) -> list[str]:
+    """Normalizes untrusted `authors` fields without splitting a plain string into single chars."""
+    if isinstance(raw_authors, str):
+        return [raw_authors.strip()] if raw_authors.strip() else []
+    if isinstance(raw_authors, Sequence):
+        return [str(a).strip() for a in raw_authors if a is not None and str(a).strip()]
+    return []
 
 
 def _sanitize_http_url(raw_url: Any) -> str | None:
@@ -640,43 +656,68 @@ def _sanitize_http_url(raw_url: Any) -> str | None:
     return cleaned if re.match(r"^https?://", cleaned, flags=re.IGNORECASE) else None
 
 
+def _fail_map_input(msg: str) -> NoReturn:
+    """Raises a ValueError on malformed citation-map input JSON."""
+    raise ValueError(msg)
+
+
+def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
+    """Validates and normalizes `graph_data` into a safe JSON-serializable map payload."""
+    if not isinstance(graph_data, Mapping):
+        _fail_map_input(f"graph_data must be a JSON object, got {type(graph_data).__name__}.")
+    raw_nodes = graph_data.get("nodes")
+    raw_seeds = graph_data.get("seeds")
+    raw_edges = graph_data.get("edges")
+    nodes_seq = raw_nodes if isinstance(raw_nodes, Sequence) and not isinstance(raw_nodes, (str, bytes)) else []
+    seeds_seq = raw_seeds if isinstance(raw_seeds, Sequence) and not isinstance(raw_seeds, (str, bytes)) else []
+    edges_seq = raw_edges if isinstance(raw_edges, Sequence) and not isinstance(raw_edges, (str, bytes)) else []
+    compact_nodes = [
+        {
+            "canonical_id": str(n.get("canonical_id") or ""),
+            "role": str(n.get("role") or "semantic_sibling"),
+            "title": str(n.get("title") or ""),
+            "authors": _normalize_authors_list(n.get("authors")),
+            "year": _safe_opt_int(n.get("year"), default=None),
+            "venue": str(n.get("venue") or "") or None,
+            "is_published_venue": n.get("is_published_venue") is True,
+            "doi": str(n.get("doi") or "") or None,
+            "arxiv_id": str(n.get("arxiv_id") or "") or None,
+            "citation_count": _safe_opt_int(n.get("citation_count"), default=None),
+            "influential_citation_count": _safe_opt_int(n.get("influential_citation_count"), default=0) or 0,
+            "seed_overlap": _safe_opt_int(n.get("seed_overlap"), default=0) or 0,
+            "is_retracted": n.get("is_retracted") is True,
+            "tldr": str(n.get("tldr") or "") or None,
+            "abstract": str(n.get("abstract") or "")[:450] if not n.get("tldr") else None,
+            "url": _sanitize_http_url(n.get("url")),
+        }
+        for n in nodes_seq
+        if isinstance(n, Mapping)
+    ]
+    clean_edges = [
+        {
+            "source": str(e["source"]),
+            "target": str(e["target"]),
+            "type": str(e.get("type") or "cites"),
+            "influential": e.get("influential") is True,
+        }
+        for e in edges_seq
+        if isinstance(e, Mapping) and isinstance(e.get("source"), str) and isinstance(e.get("target"), str)
+    ]
+    payload = {
+        "seeds": [{"canonical_id": str(s.get("canonical_id") or "")} for s in seeds_seq if isinstance(s, Mapping)],
+        "nodes": compact_nodes,
+        "edges": clean_edges,
+    }
+    return payload, len(compact_nodes)
+
+
 def render_html(
     graph_data: Mapping[str, Any],
     mode: str = "standalone",
     title: str = "Citation Lineage Map",
 ) -> str:
     """Renders a self-contained interactive HTML citation lineage map safely."""
-    compact_nodes = [
-        {
-            "canonical_id": str(n.get("canonical_id") or ""),
-            "role": str(n.get("role") or "semantic_sibling"),
-            "title": str(n.get("title") or ""),
-            "authors": [str(a) for a in (n.get("authors") or [])],
-            "year": _safe_opt_int(n.get("year"), default=None),
-            "venue": str(n.get("venue") or "") or None,
-            "is_published_venue": bool(n.get("is_published_venue")),
-            "doi": str(n.get("doi") or "") or None,
-            "arxiv_id": str(n.get("arxiv_id") or "") or None,
-            "citation_count": _safe_opt_int(n.get("citation_count"), default=None),
-            "influential_citation_count": _safe_opt_int(n.get("influential_citation_count"), default=0) or 0,
-            "seed_overlap": _safe_opt_int(n.get("seed_overlap"), default=0) or 0,
-            "is_retracted": bool(n.get("is_retracted")),
-            "tldr": str(n.get("tldr") or "") or None,
-            "abstract": str(n.get("abstract") or "")[:450] if not n.get("tldr") else None,
-            "url": _sanitize_http_url(n.get("url")),
-        }
-        for n in graph_data.get("nodes", [])
-        if isinstance(n, Mapping)
-    ]
-    payload = {
-        "seeds": [
-            {"canonical_id": str(s.get("canonical_id") or "")}
-            for s in graph_data.get("seeds", [])
-            if isinstance(s, Mapping)
-        ],
-        "nodes": compact_nodes,
-        "edges": list(graph_data.get("edges", [])),
-    }
+    payload, total_nodes = _compact_graph_payload(graph_data)
     safe_title = html_lib.escape(title, quote=True)
     safe_graph_json = (
         json.dumps(payload, ensure_ascii=False)
@@ -702,7 +743,7 @@ def render_html(
         "__WRAPPER_CLASS__": wrapper_class,
         "__GRID_CLASS__": grid_class,
         "__CANVAS_HEIGHT__": canvas_height,
-        "__TOTAL_NODES__": str(len(compact_nodes)),
+        "__TOTAL_NODES__": str(total_nodes),
         "__GRAPH_JSON__": safe_graph_json,
     }
     token_re = re.compile("|".join(re.escape(k) for k in replacements))
@@ -731,13 +772,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not src.is_file():
         sys.stderr.write(f"Graph JSON not found: {src}\n")
         return 2
-    data = json.loads(src.read_text(encoding="utf-8"))
-    html_out = render_html(data, mode=args.mode, title=args.title)
+    try:
+        data = json.loads(src.read_text(encoding="utf-8"))
+        html_out = render_html(data, mode=args.mode, title=args.title)
+    except (json.JSONDecodeError, ValueError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
     out = pathlib.Path(args.output).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_out, encoding="utf-8")
+    nodes_n = len(data.get("nodes") or []) if isinstance(data.get("nodes"), list) else 0
     sys.stdout.write(
-        f"Rendered {args.mode} interactive citation map ({len(data.get('nodes', []))} nodes) -> {out}\n"
+        f"Rendered {args.mode} interactive citation map ({nodes_n} nodes) -> {out}\n"
     )
     return 0
 

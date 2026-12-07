@@ -113,6 +113,7 @@ def build_provenance_record(
     repo_dir: pathlib.Path | None = None,
     inputs: Sequence[pathlib.Path] = (),
     packages: Sequence[str] = ("numpy",),
+    cli_args: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Builds a provenance dictionary capturing code, environment, seed, and inputs.
 
@@ -123,6 +124,7 @@ def build_provenance_record(
         repo_dir: Repository root directory for querying Git commit/dirty state.
         inputs: Input file paths to hash via SHA-256 (every declared path must exist).
         packages: Installed distribution names whose versions should be recorded.
+        cli_args: Command-line argument tokens passed to the driver entrypoint.
 
     Returns:
         JSON-serializable provenance dictionary.
@@ -140,7 +142,8 @@ def build_provenance_record(
     input_hashes: dict[str, str] = {}
     for p in inputs:
         if not p.is_file():
-            raise FileNotFoundError(f"Declared provenance input file does not exist: {p}")
+            msg = f"Declared provenance input file does not exist: {p}"
+            raise FileNotFoundError(msg)
         input_hashes[str(p)] = sha256_file(p)
 
     return {
@@ -149,8 +152,8 @@ def build_provenance_record(
         "git": git_state(repo_dir),
         "python_version": platform.python_version(),
         "platform": platform.platform(),
-        "packages": pkg_versions,
-        "library_versions": dict(pkg_versions),
+        "library_versions": pkg_versions,
+        "cli_args": list(cli_args),
         "seed": seed,
         "config": dict(config),
         "input_sha256": input_hashes,
@@ -308,11 +311,13 @@ r"""End-to-end driver script producing tidy CSV results and a provenance sidecar
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import csv
 import dataclasses
+import hashlib
+import json
 import pathlib
 import sys
-from collections.abc import Sequence
 
 import numpy as np
 
@@ -359,9 +364,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     traj = core.simulate_ornstein_uhlenbeck(init_pos, cfg, rng=rng)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    stem = f"ornstein_uhlenbeck_seed{args.seed}"
+    cfg_dict = dataclasses.asdict(cfg)
+    cfg_digest = hashlib.sha256(
+        json.dumps(cfg_dict, sort_keys=True).encode("utf-8")
+    ).hexdigest()[:8]
+    stem = f"ornstein_uhlenbeck_seed{args.seed}_{cfg_digest}"
     csv_path = args.output_dir / f"{stem}_trajectory.csv"
+    prov_path = args.output_dir / f"{stem}_provenance.json"
     tmp_csv = args.output_dir / f".{stem}_trajectory.csv.tmp"
+    tmp_prov = args.output_dir / f".{stem}_provenance.json.tmp"
     with tmp_csv.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(["step", "time_s", "particle_id", "position_m"])
@@ -371,18 +382,17 @@ def main(argv: Sequence[str] | None = None) -> int:
                 writer.writerow(
                     [step_idx, f"{time_s:.12g}", pid, f"{traj[step_idx, pid]:.12g}"]
                 )
-    tmp_csv.replace(csv_path)
-
+    raw_cli = list(sys.argv[1:]) if argv is None else list(argv)
     prov_record = provenance.build_provenance_record(
-        config=dataclasses.asdict(cfg),
+        config=cfg_dict,
         seed=args.seed,
         run_name=stem,
         repo_dir=_REPO_ROOT,
+        cli_args=raw_cli,
     )
-    provenance.write_provenance_json(
-        args.output_dir / f"{stem}_provenance.json",
-        prov_record,
-    )
+    provenance.write_provenance_json(tmp_prov, prov_record)
+    tmp_csv.replace(csv_path)
+    tmp_prov.replace(prov_path)
     return 0
 
 
@@ -390,7 +400,10 @@ if __name__ == "__main__":
     raise SystemExit(main())
 '''
 
-_SMOKE_TESTS_TEMPLATE = '''r"""Analytical, invariance, precondition, and smoke tests for __PKG_NAME__."""
+_SMOKE_TESTS_TEMPLATE = '''r"""Analytical, invariance, precondition, and smoke tests.
+
+Target package: __PKG_NAME__.
+"""
 
 from __future__ import annotations
 
@@ -466,14 +479,32 @@ def test_pipeline_cli_smoke_writes_tidy_csv_and_provenance(
         ],
         check=True,
     )
-    csv_file = tmp_path / "ornstein_uhlenbeck_seed99_trajectory.csv"
-    prov_file = tmp_path / "ornstein_uhlenbeck_seed99_provenance.json"
-    assert csv_file.is_file()
-    assert prov_file.is_file()
-    meta = json.loads(prov_file.read_text(encoding="utf-8"))
+    csv_files = sorted(tmp_path.glob("ornstein_uhlenbeck_seed99_*_trajectory.csv"))
+    prov_files = sorted(tmp_path.glob("ornstein_uhlenbeck_seed99_*_provenance.json"))
+    assert len(csv_files) == 1
+    assert len(prov_files) == 1
+    meta = json.loads(prov_files[0].read_text(encoding="utf-8"))
     assert meta["seed"] == 99
-    assert meta["run_name"] == "ornstein_uhlenbeck_seed99"
     assert meta["config"]["num_steps"] == 10
+    assert "--seed" in meta["cli_args"]
+
+    # Distinct damping_rate with same seed writes a distinct artifact pair
+    subprocess.run(
+        [
+            sys.executable,
+            str(script),
+            "--num-steps",
+            "10",
+            "--damping-rate",
+            "1.25",
+            "--seed",
+            "99",
+            "--output-dir",
+            str(tmp_path),
+        ],
+        check=True,
+    )
+    assert len(list(tmp_path.glob("*_trajectory.csv"))) == 2
 '''
 
 
@@ -655,7 +686,7 @@ ignore = ["UP017"]
 [tool.ruff.lint.isort]
 force-single-line = true
 force-sort-within-sections = true
-single-line-exclusions = ["typing", "collections.abc"]
+single-line-exclusions = ["typing", "collections.abc", "pathlib"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
@@ -783,6 +814,8 @@ def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib
 
     written: list[pathlib.Path] = []
     for rel_path, dest in targets.items():
+        if dest.exists() and dest.is_dir():
+            raise IsADirectoryError(f"Refusing to overwrite directory with file: {dest}")
         dest.parent.mkdir(parents=True, exist_ok=True)
         if force and dest.exists():
             dest.chmod(0o644)
@@ -834,9 +867,27 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _validate_python_req(python_req: str) -> str:
+    """Validates `requires-python` syntax and enforces Python >= 3.10 compatibility."""
+    clean = python_req.strip()
+    if not clean:
+        raise ValueError("python_req must be non-empty (e.g. '>=3.10').")
+    for m in re.finditer(r"3\.(\d+)", clean):
+        if int(m.group(1)) < 10:
+            raise ValueError(
+                f"Scaffolded templates require Python >= 3.10, got {python_req!r}."
+            )
+    if re.search(r"(?:^|[<>=!~,\s])[012]\.\d+", clean):
+        raise ValueError(
+            f"Scaffolded templates require Python >= 3.10, got {python_req!r}."
+        )
+    return clean
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = parse_cli(argv)
+    python_req = _validate_python_req(args.python_req)
     project_dir = args.project_dir.resolve()
     pkg_name = derive_package_name(args.name or project_dir.name)
     dist_name = pkg_name.replace("_", "-")
@@ -846,7 +897,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pkg_name=pkg_name,
         author=args.author,
         license_id=args.license_id,
-        python_req=args.python_req,
+        python_req=python_req,
     )
     written = scaffold_project(spec, force=args.force)
     summary = {

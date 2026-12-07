@@ -98,6 +98,8 @@ def plot_roi_encoding_with_noise_ceiling(
     """Plots paired across-subject ROI encoding performance bounded by each ROI's noise ceiling."""
     rng = np.random.default_rng(42)
     n_subj, n_rois = subj_scores_model.shape
+    if n_subj < 2:
+        raise ValueError(f"Across-subject Student-t 95% CI requires n_subj >= 2, got {n_subj}.")
     fig, ax = plt.subplots(figsize=(width_in, width_in * 0.72), constrained_layout=True)
     ax.grid(axis="y", color="#E5E5E5", linewidth=0.6, zorder=0)
 
@@ -137,13 +139,13 @@ def plot_roi_encoding_with_noise_ceiling(
 
     # Group means + marginal Student-t 95% CI bars (paired within-subject slope direction
     # is shown by the connecting lines above; pair with a Delta = M_i - B_i contrast inset for paired CIs)
-    t_crit = float(scipy.stats.t.ppf(0.975, df=max(n_subj - 1, 1))) if n_subj > 1 else 0.0
+    t_crit = float(scipy.stats.t.ppf(0.975, df=n_subj - 1))
     for offset, mat, col, label in (
         (-dx, subj_scores_baseline, "#4D4D4D", "Baseline"),
         (+dx, subj_scores_model, "#004C7A", "Proposed"),
     ):
         mean = mat.mean(axis=0)
-        sem = mat.std(axis=0, ddof=1) / np.sqrt(n_subj) if n_subj > 1 else np.zeros_like(mean)
+        sem = mat.std(axis=0, ddof=1) / np.sqrt(n_subj)
         ax.errorbar(
             x + offset, mean, yerr=t_crit * sem, fmt="o", color=col,
             markersize=4.5, lw=1.4, capsize=0, zorder=5, label=label,
@@ -152,9 +154,9 @@ def plot_roi_encoding_with_noise_ceiling(
     ax.axhline(0.0, color="#888888", linestyle="--", lw=0.7, zorder=1)
     ax.text(
         n_rois - 0.68, noise_ceiling_hi[-1] + 0.01, "Noise ceiling",
-        fontsize=6.5, color="#666666", ha="right", va="bottom",
+        fontsize=7.5, color="#4D4D4D", ha="right", va="bottom",
     )
-    ax.legend(frameon=False, fontsize=7.0, loc="upper left")
+    ax.legend(frameon=False, fontsize=7.5, loc="upper left")
     ax.set_xticks(x)
     ax.set_xticklabels(rois)
     ax.set_ylabel(ylabel)
@@ -182,14 +184,19 @@ def plot_sorted_population_raster_psth(
     width_in: float = 3.5,
 ) -> tuple[plt.Figure, tuple[plt.Axes, plt.Axes]]:
     """Sorts neural units by 1D hierarchical optimal-leaf similarity and plots heatmap + PSTH."""
+    if trial_rates_hz.shape[0] < 2:
+        raise ValueError(f"Trial SEM requires n_trials >= 2, got {trial_rates_hz.shape[0]}.")
     mean_unit_time = np.nanmean(trial_rates_hz, axis=0)  # (n_units, n_time)
-    z_units = (mean_unit_time - mean_unit_time.mean(axis=1, keepdims=True)) / (
-        mean_unit_time.std(axis=1, keepdims=True) + 1e-8
-    )
+    unit_std = np.nanstd(mean_unit_time, axis=1, keepdims=True)
+    active_mask = np.isfinite(unit_std[:, 0]) & (unit_std[:, 0] > 1e-12)
+    n_excluded = int((~active_mask).sum())
+    if int(active_mask.sum()) < 2:
+        raise ValueError("At least 2 non-constant units are required for correlation clustering.")
+    active_rates = mean_unit_time[active_mask]
+    z_units = (active_rates - np.nanmean(active_rates, axis=1, keepdims=True)) / unit_std[active_mask]
     dist = ssd.pdist(z_units, metric="correlation")
-    clean_dist = np.nan_to_num(dist, nan=1.0)
-    linkage = sch.linkage(clean_dist, method="average")
-    order = sch.leaves_list(sch.optimal_leaf_ordering(linkage, clean_dist))
+    linkage = sch.linkage(dist, method="average")
+    order = sch.leaves_list(sch.optimal_leaf_ordering(linkage, dist))
 
     fig, (ax_top, ax_bot) = plt.subplots(
         2, 1, figsize=(width_in, width_in * 0.85),
@@ -200,7 +207,8 @@ def plot_sorted_population_raster_psth(
         extent=[time_ms[0], time_ms[-1], len(order), 0], rasterized=True,
     )
     ax_top.axvline(0.0, color="#FFFFFF", linestyle="--", lw=0.9)
-    ax_top.set_ylabel(f"Sorted units ($n={len(order)}$)")
+    excl_note = f", {n_excluded} silent excluded" if n_excluded > 0 else ""
+    ax_top.set_ylabel(f"Sorted units ($n={len(order)}${excl_note})")
     fig.colorbar(im, ax=ax_top, fraction=0.035, pad=0.02, label="Z-scored rate")
 
     pop_trials = trial_rates_hz.mean(axis=1)  # (n_trials, n_time)
@@ -238,25 +246,50 @@ def plot_pareto_frontier_direct_labeled(
     ylabel: str,
     width_in: float = 3.5,
 ) -> tuple[plt.Figure, plt.Axes]:
-    """Plots a 2D efficiency-quality Pareto frontier with collision-free direct labels (zero legend box)."""
+    """Plots a true non-dominated 2D cost-quality Pareto frontier (lower cost_x, higher quality_y)."""
+    cost_arr = np.asarray(cost_x, dtype=float)
+    qual_arr = np.asarray(quality_y, dtype=float)
+    if len(names) != cost_arr.size or cost_arr.size != qual_arr.size or cost_arr.size == 0:
+        raise ValueError("names, cost_x, and quality_y must have equal non-zero length.")
+
+    # Non-dominated frontier: no j has cost_j <= cost_i and qual_j >= qual_i with >=1 strict inequality
+    on_frontier = np.ones(cost_arr.size, dtype=bool)
+    for idx in range(cost_arr.size):
+        dominated = (
+            (cost_arr <= cost_arr[idx])
+            & (qual_arr >= qual_arr[idx])
+            & ((cost_arr < cost_arr[idx]) | (qual_arr > qual_arr[idx]))
+        )
+        if np.any(dominated):
+            on_frontier[idx] = False
+
     fig, ax = plt.subplots(figsize=(width_in, width_in * 0.72), constrained_layout=True)
     ax.grid(True, color="#EAEAEA", linewidth=0.6, zorder=0)
 
+    front_idx = np.flatnonzero(on_frontier)
+    front_order = front_idx[np.argsort(cost_arr[front_idx])]
+    ax.plot(
+        cost_arr[front_order], qual_arr[front_order],
+        color="#0072B2", linestyle="--", lw=1.1, zorder=2,
+    )
+
     texts = []
-    for name, cx, qy in zip(names, cost_x, quality_y):
+    for idx, (name, cx, qy) in enumerate(zip(names, cost_arr, qual_arr)):
         is_focal = name == focal_name
-        pt_col = "#D55E00" if is_focal else "#7F7F7F"
-        txt_col = "#9E4300" if is_focal else "#4D4D4D"
-        ax.scatter(cx, qy, s=36 if is_focal else 20, color=pt_col, zorder=4 if is_focal else 3)
+        is_front = bool(on_frontier[idx])
+        pt_col = "#D55E00" if is_focal else ("#0072B2" if is_front else "#8C8C8C")
+        txt_col = "#9E4300" if is_focal else ("#004C7A" if is_front else "#4D4D4D")
+        marker = "o" if is_front else "s"
+        ax.scatter(cx, qy, s=36 if is_focal else 22, marker=marker, color=pt_col, zorder=4 if is_focal else 3)
         texts.append(
             ax.text(
-                cx, qy, f" {name}", fontsize=7.2, color=txt_col,
+                cx, qy, f" {name}", fontsize=7.5, color=txt_col,
                 fontweight="bold" if is_focal else "normal",
             )
         )
 
     adjustText.adjust_text(
-        texts, x=cost_x, y=quality_y, ax=ax,
+        texts, x=cost_arr, y=qual_arr, ax=ax,
         arrowprops={"arrowstyle": "-", "color": "#BFBFBF", "lw": 0.5},
     )
     ax.set_xlabel(xlabel)

@@ -38,7 +38,7 @@ Before coding or polishing any visual (inspecting existing `.png` renders via `r
 - **Triage `Wrong → Bad → Ugly`**: Fix broken math/units/impossible KDE tails (`Wrong`) and perceptual distortions (`Bad`) before cosmetic polish (`Ugly`).
 - **Scripted & Seeded**: Generate figures from tidy data with explicit `np.random.default_rng(42)` and `apply_publication_style()` (`pdf.fonttype = 42`, `savefig.bbox = "standard"`).
 - **Never Copy-Paste Paper Figures Into Slides**:
-  - **Paper**: Exact physical column width (`figsize_for("single")` = `3.5 in`, `"double"` = `7.0 in`), **`7–9 pt` fonts**, included in LaTeX at `scale=1.0`.
+  - **Paper**: Exact physical column width (`figsize_for("single")` = `3.5 in`, `"double"` = `7.0 in`), **`7–9 pt` fonts** (use `>= 7.2 pt` when labels contain `$R^2$` sub/superscripts so `0.7x` math scripts stay `>= 5.0 pt`), included in LaTeX at `scale=1.0`.
   - **Oral Slides (`16:9` Alley Assertion-Evidence)**: Rebuild from scratch with a `1–2` line (`8–14` word) **full-sentence Assertion headline**, **`14–18 pt` horizontal text**, `2.0–3.0 pt` lines, and zero bullet lists.
 
 ### Phase 2: Automatic Domain & Chart Routing ([ml-and-neuroscience-figure-workflows.md](./references/ml-and-neuroscience-figure-workflows.md) · [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md))
@@ -47,15 +47,15 @@ Auto-dispatch by content without waiting for user tool names:
    - Run `figure_asset_atlas.py fig1 -q "..." --tier oral,spotlight --include-rivals` (normative exemplars + anti-clone check), `tikz -q "..."` (`OpenTikZ` `.tex` + `edit_contract`), and `bioicons -q "..."` (`CC0`/`MIT`/`CC-BY` vector `.svg` icons). **Strictly ban uneditable raster text-to-image PNGs!**
 2. **Brain / Neuroscience Quantitative Data**:
    - Auto-select `python-ggseg` (2D atlas polygons), `yabplot` / `nilearn` / `pycortex` (3D surfaces/flatmaps), `brainglobe-heatmap` (Allen CCF slices), `mne` (joint topomaps), optimal-leaf-ordered rasters + PSTHs, and **shaded Noise-Ceiling (`NC`) bands**.
-   - For 3D proteins/complexes, use `biomolecular-structure-viewer` (`sidecar://`) first, falling back to `pymol` only for static print plates.
+   - For 3D proteins/complexes, prefer interactive `biomolecular-structure-viewer` (when supported by host IDE), falling back to `pymol` for static print plates.
 3. **Quantitative Encoding Essentials** (full matrix in [chart-directory-and-encodings.md](./references/chart-directory-and-encodings.md)):
    - **Amounts & Ratios**: Linear bars/areas **start at `0`**; Cleveland dots for tight non-zero ranges; **ratios/fold-changes ALWAYS on log scale anchored at `1`**.
    - **Distributions & Uncertainty**: Prefer sina/violin/boxplot/ECDF/ridgelines (ban `Mean ± 2·SD` spread bars and overlapping histograms); plot **contrast CIs directly vs. $\Delta = 0$** (use $t_{0.975, N-1}$ for small-$N$ cohorts; never eyeball overlapping group error bars).
    - **Multi-Panel & Tight Labels**: Allocate **`45–60%` area** to the Hero Panel on asymmetric plates and resolve tight direct labels with `adjustText` / `matplotlib-label-lines`.
 
 ### Phase 3: Color, Typography, Captions & Booktabs Tables ([design-principles-tables-and-storytelling.md](./references/design-principles-tables-and-storytelling.md))
-- **Color & CVD Modes**: Use neutral gray for context and vivid accent for focal findings (`<= 8` categories, `OKABE_ITO` + solid marker shapes + direct labels; ban `jet`/`rainbow` and static 3D; center diverging maps via `TwoSlopeNorm(vmin=-m, vcenter=0, vmax=m)`).
-  - Verify categorical series via `audit-palette --mode qualitative` (CIE $\Delta E^*_{ab} \ge 12$, `WCAG >= 2.1`, paired with shapes/direct labels) and grayscale-only ramps via `--mode sequential` ($\Delta L^* \ge 10$, `WCAG >= 3.0`).
+- **Color & CVD Modes**: Use neutral gray for context and vivid accent for focal findings (`<= 8` categories, synchronized 8-color `OKABE_ITO_CYCLE` + 8 `SOLID_MARKERS` + direct labels; ban `jet`/`rainbow` and static 3D; center diverging maps via `TwoSlopeNorm(vmin=-m, vcenter=0, vmax=m)`).
+  - Verify categorical series via `audit-palette --mode qualitative` (CIE $\Delta E^*_{ab} \ge 12$, Brettel dichromatic CVD $\Delta E^*_{ab} \ge 10.5$, `WCAG >= 2.1`) and ordered lightness ramps via `--mode sequential` (strict monotonic $L^*$, adjacent $\Delta L^* \ge 10$ scaled for $>6$ stops, dark anchor `WCAG >= 3.0`, per-stop `WCAG >= 1.4`).
 - **Captions & Booktabs Tables**: Omit top canvas titles on paper plots; place a **self-contained declarative takeaway caption below** figures (units, $n$, error-bar definition). Format tables with **zero vertical lines**, **zero inter-row lines**, **right-aligned numbers and numeric headers**, and **caption above**.
 - **Formats**: Export TrueType `.pdf` (`rasterized=True` on `>100k`-point scatter layers) or `.svg` + lossless `>=300 DPI` `.png`; **strictly ban `.jpeg`**.
 

@@ -10,10 +10,10 @@ description: >-
 
 # Scholarly Graph, Citation Stance Audit & `.bib` Verification Skill
 
-Operates a **100% open scholarly graph stack** (Semantic Scholar Graph + SPECTER2, OpenAlex, Crossref + Retraction Watch, OpenReview API v2/v1, and arXiv `.tar.gz` LaTeX source parsing) backed by a 7-day SQLite HTTP cache (`~/.cache/research-literature/http_cache.sqlite3`).
+Operates a **100% open scholarly graph stack** (Semantic Scholar Graph + SPECTER2, OpenAlex, Crossref + Retraction Watch, OpenReview API v2, and arXiv `.tar.gz`/single-`.tex` LaTeX source parsing) backed by a 7-day SQLite HTTP cache (`~/.cache/research-literature/http_cache.sqlite3`; pass `--no-cache` for pure in-memory zero-disk runs).
 
-- **Works Keyless Out of the Box**: Scripts load `~/.env` automatically and fall back to OpenAlex/Crossref/arXiv when Semantic Scholar throttles. Never block on unset keys, and never print secret values from `~/.env`.
-- **Script Root**: Set `SCRIPT_DIR="<SKILL_DIR>/scripts"` and write outputs to `./literature/` or `<Artifact Directory Path>/scratch/` (**never `/tmp`**).
+- **Works Keyless Out of the Box**: Scripts load `~/.env` only (never untrusted `./.env`) and fall back across Semantic Scholar $\to$ OpenAlex $\to$ Crossref (DOI) $\to$ arXiv $\to$ OpenReview API v2 when public pools throttle. Never block on unset keys, and never print secret values from `~/.env`.
+- **Script Root**: Set `SCRIPT_DIR="<SKILL_DIR>/scripts"` and write outputs to `./literature/` or your session scratch directory (**never `/tmp`**).
 
 ---
 
@@ -38,7 +38,7 @@ uv run "$SCRIPT_DIR/render_citation_map.py" ./literature/lineage_graph.json \
   --output ./literature/citation_map.html
 ```
 - Renders an offline-capable interactive HTML map (**Timeline `X = Year`** + **Force Network**, role filters, search, and click-to-copy BibTeX drawer).
-- **Antigravity Inline View**: Pass `--mode inline`, write to `<Artifact Directory Path>/citation_map.html` with `ArtifactMetadata: {UserFacing: true, RequestFeedback: false}`, and embed via `<agent-embed src="file:///<Artifact Directory Path>/citation_map.html"></agent-embed>`.
+- **Host-Optional Inline View**: Use `--mode standalone` by default across CLI/IDE hosts; in Antigravity IDE, you may pass `--mode inline`, write to the conversation artifact directory with `ArtifactMetadata`, and embed via `<agent-embed>`.
 
 ### 3. In-Text Citation Stance & Retraction Audit (`citation-audit` & `tex-context`)
 ```bash
@@ -73,8 +73,8 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 | :--- | :---: | :--- |
 | `VERIFIED_PUBLISHED` / `VERIFIED_PREPRINT` | Yes | Safe to cite. |
 | `UPGRADE_AVAILABLE_TO_PUBLISHED` | Yes (upgraded) | Adopts peer-reviewed `@inproceedings`/`@article` (Crossref/OpenAlex/OpenReview) keeping original key. |
-| `TRUNCATED_AUTHOR_LIST` | Yes (expanded) | Replaces truncated `.bib` author list (`and others`) with full canonical authors. |
-| `DOI_TARGET_MISMATCH` | **No (Blocked)** | Input DOI resolves to a different paper than `title`; fix mis-pasted DOI. |
+| `TRUNCATED_AUTHOR_LIST` | Yes (expanded) | Replaces truncated `.bib` author list (`and others` / `et al.`) with full canonical authors. |
+| `DOI_TARGET_MISMATCH` / `EPRINT_TARGET_MISMATCH` | **No (Blocked)** | Input `doi` or `eprint`/`arxivid` resolves to a different paper than `title`; fix mis-pasted identifier. |
 | `METADATA_AUTHOR_MISMATCH` / `METADATA_YEAR_MISMATCH` | **No (Blocked)** | Blocks generic-title collision or wrong year; inspect `resolved` record. |
 | `RETRACTED_OR_WITHDRAWN` | **No (Blocked)** | Retracted or OpenReview-withdrawn work; remove or cite explicitly as retracted. |
 | `UNVERIFIED_HALLUCINATION_RISK` | **No (Blocked)** | Unresolvable across all indices (`>=0.65` title match required); **never** include in `.bib`. |
@@ -84,5 +84,5 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 ---
 
 ## Companion Skill Division of Labor (When Installed)
-- **Full-PDF Claim-Entailment Sidecar**: Use `bib-verify` as the fast deterministic metadata/`.tex` gate; escalate to `citation-checker` + `citation-check-viewer` (`load_audit` + `sidecar://` link) when verifying whether full-text PDFs substantiate specific attributed manuscript claims.
+- **Full-PDF Claim-Entailment Audit**: Use `bib-verify` as the fast deterministic metadata/`.tex` gate; escalate to `citation-checker` (+ `citation-check-viewer` when supported by host IDE) when verifying whether full-text PDFs substantiate specific attributed manuscript claims.
 - **Domain Recall**: Pair with `pubmed-database`, `literature-search-biorxiv`, `literature-search-europepmc`, and `clinical-trials-database` for biomedical topics, and pull verified neural dataset BibTeX keys via `neuroscience-datasets` (`query_kb.py --ids <id> --bibtex`).

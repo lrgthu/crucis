@@ -36,30 +36,36 @@ VALID_ARCHETYPES = frozenset({
 })
 
 PRIOR_ART_ID_RE = re.compile(
-    r"(?:arxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})(?:v\d+)?|"
-    r"arxiv\.org/(?:abs|pdf|html)/(?:\d{4}\.\d{4,5}|[a-z-]+/\d{7})|"
-    r"10\.\d{4,9}/\S+|doi:\s*10\.\d{4,9}/\S+|"
-    r"openreview:\s*[A-Za-z0-9_-]+|openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_-]+|"
-    r"(?:^|oa:|openalex\.org/)W\d{6,}|"
-    r"s2:[0-9a-f]{20,40}|pmid:\s*\d+|pmc\d+)",
+    r"^(?:arxiv:\s*(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?/\d{7})(?:v\d+)?|"
+    r"(?:https?://)?arxiv\.org/(?:abs|pdf|html)/(?:\d{4}\.\d{4,5}|[a-z-]+(?:\.[a-z-]+)?/\d{7})(?:v\d+)?(?:\.pdf)?|"
+    r"(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?10\.\d{4,9}/\S+|"
+    r"openreview:\s*[A-Za-z0-9_-]{6,}|(?:https?://)?openreview\.net/(?:forum|pdf)\?id=[A-Za-z0-9_-]{6,}|"
+    r"(?:oa:|(?:https?://)?openalex\.org/)?W\d{6,}|"
+    r"s2:[0-9a-f]{40}|pmid:\s*\d{4,}|pmc\d{4,})$",
     re.IGNORECASE,
 )
 
 ABT_CONTRAST_RE = re.compile(
-    r"\b(?:but|however|whereas|yet|although|despite|fails?|breaks?|collapses?|"
-    r"degrades?|suffers?|bottleneck|violates?|ignores?)\b|但是|然而|却|失效|崩溃|瓶颈",
+    r"(?:\[BUT\]|\b(?:but|however|whereas|yet|although|despite|fails?|breaks?|collapses?|"
+    r"degrades?|suffers?|bottleneck|violates?|ignores?)\b|但是|然而|却|失效|崩溃|瓶颈)",
     re.IGNORECASE,
 )
 
 ABT_RESOLUTION_RE = re.compile(
-    r"(?:\[THEREFORE\]|\b(?:therefore|thus|hence|consequently|we\s+\w+|our\s+\w+|to\s+(?:resolve|isolate|preserve|recover|disentangle|test|derive|eliminate|bound))\b|因此|为此|所以|我们|本文)",
+    r"(?:\[THEREFORE\]|\b(?:therefore|thus|hence|consequently|we\s+(?:propose|introduce|derive|maintain|isolate|evaluate|design|test|construct|replace|prove)|"
+    r"to\s+(?:resolve|isolate|preserve|recover|disentangle|test|derive|eliminate|bound))\b|因此|为此|所以|我们(?:提出|引入|设计|推导|构建))",
+    re.IGNORECASE,
+)
+
+QUANT_KILL_RE = re.compile(
+    r"(?:[<>]=?|[±%]|\b\d+(?:\.\d+)?\b|\b(?:pp|fold|p\s*[<≤=]|r\^?2|auc|f1|recall|rmse|mse|bits?)\b)",
     re.IGNORECASE,
 )
 
 BUZZWORD_SLOP_RE = re.compile(
     r"\b(?:consciousness|sentient|quantum\s+resonance|semantic\s+resonance|"
     r"pivot\s+constellation|thought\s+lattice|thought\s+vector|"
-    r"cognitive\s+synergy|holistic\s+synergy|paradigm[- ]shifting|"
+    r"cognitive\s+synergy|holistic\s+synergy|seamless\s+synergy|paradigm[- ]shifting|"
     r"soul|telepathy|magic(?:al)?)\b",
     re.IGNORECASE,
 )
@@ -92,7 +98,7 @@ STOPWORDS = frozenset({
 SCORE_KEYS = ("knowledge_gain", "feasibility", "attack_clarity", "scoop_safety")
 
 _STARTER_TEMPLATE: dict[str, Any] = {
-    "topic": "Replace with your concrete research topic or observed bottleneck",
+    "topic": "Long-context KV-cache compression without multi-hop retrieval collapse",
     "constraints": {
         "compute_budget": "Local prototyping + 1x GPU (<= 24h per full run)",
         "max_crucial_test_hours": 4.0,
@@ -219,12 +225,12 @@ def validate_scores(
     issues: list[dict[str, str]] = []
     for key in SCORE_KEYS:
         val = raw_scores.get(key)
-        if not isinstance(val, (int, float)) or isinstance(val, bool):
+        if not _is_real_num(val):
             issues.append({
                 "candidate_id": cid,
                 "severity": "ERROR",
                 "code": "INVALID_SCORE",
-                "message": f"Missing or non-numeric score `{key}` (expected 1.0..10.0).",
+                "message": f"Missing, non-numeric, or overflowing score `{key}` (expected 1.0..10.0).",
             })
             clean[key] = 0.0
             continue
@@ -242,24 +248,43 @@ def validate_scores(
     return clean, issues
 
 
+def _req_str(mapping: Mapping[str, Any], key: str) -> str | None:
+    """Returns stripped string when `mapping[key]` is a genuine `str`, else `None`."""
+    raw = mapping.get(key)
+    return raw.strip() if isinstance(raw, str) else None
+
+
+def _has_ordered_abt_structure(c_abt: str) -> bool:
+    """Checks that setup precedes contrast (`BUT`), and contrast precedes resolution (`THEREFORE`)."""
+    c_matches = list(ABT_CONTRAST_RE.finditer(c_abt))
+    r_matches = list(ABT_RESOLUTION_RE.finditer(c_abt))
+    if not c_matches or not r_matches:
+        return False
+    first_c = c_matches[0]
+    last_r = r_matches[-1]
+    return first_c.start() >= 8 and last_r.start() > first_c.end()
+
+
 def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, str]]:
-    """Checks required id/title, archetype, cABT contrast/resolution, distinct hypotheses, and core specs."""
+    """Checks required string types, archetype, ordered cABT, distinct hypotheses, and core specs."""
     issues: list[dict[str, str]] = []
-    if not str(cand.get("id") or "").strip():
+    id_val = _req_str(cand, "id")
+    if not id_val:
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "VAGUE_OR_MISSING_SPEC",
-            "message": "Candidate `id` is required and must be non-empty.",
+            "message": "Candidate `id` must be a non-empty string.",
         })
-    if len(str(cand.get("title") or "").strip()) < 5:
+    title_val = _req_str(cand, "title")
+    if title_val is None or len(title_val) < 5:
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "VAGUE_OR_MISSING_SPEC",
-            "message": "Candidate `title` is missing or too short (<5 chars).",
+            "message": "Candidate `title` must be a string (>=5 chars).",
         })
-    archetype = str(cand.get("archetype") or "").strip()
+    archetype = _req_str(cand, "archetype") or ""
     if archetype not in VALID_ARCHETYPES:
         issues.append({
             "candidate_id": cid,
@@ -268,28 +293,25 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
             "message": f"Archetype `{archetype}` not in {sorted(VALID_ARCHETYPES)}.",
         })
 
-    c_abt = str(cand.get("c_abt") or "").strip()
-    if len(c_abt) < 35 or not ABT_CONTRAST_RE.search(c_abt) or not ABT_RESOLUTION_RE.search(c_abt):
+    c_abt = _req_str(cand, "c_abt") or ""
+    if len(c_abt) < 35 or not _has_ordered_abt_structure(c_abt):
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "MISSING_ABT_CONTRADICTION",
-            "message": "`c_abt` requires both a sharp bottleneck contrast (`[BUT]`/`however`/`fails`) and an action resolution (`[THEREFORE]`/`therefore`/`we ...`).",
+            "message": "`c_abt` must be a string stating setup [AND] -> bottleneck contrast [BUT] -> falsifiable resolution [THEREFORE] in order.",
         })
 
     hyps = cand.get("competing_hypotheses")
-    valid_hyps = (
-        [h.strip() for h in hyps if isinstance(h, str) and h.strip()]
-        if isinstance(hyps, list)
-        else []
-    )
+    has_non_str_hyp = not isinstance(hyps, list) or any(not isinstance(h, str) or len(h.strip()) < 10 for h in hyps)
+    valid_hyps = [h.strip() for h in hyps if isinstance(h, str) and len(h.strip()) >= 10] if isinstance(hyps, list) else []
     distinct_hyps = {re.sub(r"\s+", " ", h).lower() for h in valid_hyps}
-    if len(distinct_hyps) < 2:
+    if has_non_str_hyp or len(distinct_hyps) < 2:
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "SINGLE_PET_HYPOTHESIS",
-            "message": "Provide >= 2 distinct competing hypotheses (H1 vs. H2/H0) per Platt's Strong Inference.",
+            "message": "`competing_hypotheses` must be a list of >= 2 distinct, substantive string hypotheses (>=10 chars each).",
         })
 
     for field_name in (
@@ -298,13 +320,13 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
         "compute_matched_baseline",
         "cloud_pivot_plan",
     ):
-        val = str(cand.get(field_name) or "").strip()
-        if len(val) < 20:
+        val = _req_str(cand, field_name)
+        if val is None or len(val) < 20:
             issues.append({
                 "candidate_id": cid,
                 "severity": "ERROR",
                 "code": "VAGUE_OR_MISSING_SPEC",
-                "message": f"Field `{field_name}` is missing or too vague (<20 chars).",
+                "message": f"Field `{field_name}` must be a concrete string (>=20 chars).",
             })
     return issues
 
@@ -312,15 +334,18 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
 def _check_scoop_window_match(
     cand: Mapping[str, Any], cid: str, weekly_focus_hours: float | None
 ) -> list[dict[str, str]]:
-    """Warns when a fast-moving topic (<6 mo scoop window) has low weekly bandwidth."""
+    """Validates `scoop_window_months` positivity and warns on low weekly bandwidth."""
     scoop_mo = cand.get("scoop_window_months")
-    if (
-        weekly_focus_hours is not None
-        and isinstance(scoop_mo, (int, float))
-        and not isinstance(scoop_mo, bool)
-        and float(scoop_mo) <= 6.0
-        and weekly_focus_hours < 15.0
-    ):
+    if scoop_mo is None:
+        return []
+    if not _is_real_num(scoop_mo) or float(scoop_mo) <= 0.0:
+        return [{
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "INVALID_CONSTRAINT",
+            "message": f"`scoop_window_months={scoop_mo!r}` must be a positive finite number.",
+        }]
+    if weekly_focus_hours is not None and float(scoop_mo) <= 6.0 and weekly_focus_hours < 15.0:
         return [{
             "candidate_id": cid,
             "severity": "WARNING",
@@ -344,17 +369,16 @@ def _audit_candidate_fields(
     issues.extend(_check_scoop_window_match(cand, cid, weekly_focus_hours))
 
     prior = cand.get("verified_prior_art")
-    valid_refs = [
-        str(item).strip()
-        for item in (prior if isinstance(prior, list) else [])
-        if PRIOR_ART_ID_RE.search(str(item).strip())
-    ]
-    if not valid_refs:
+    if (
+        not isinstance(prior, list)
+        or not prior
+        or any(not isinstance(it, str) or not PRIOR_ART_ID_RE.match(it.strip()) for it in prior)
+    ):
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "UNGROUNDED_PRIOR_ART",
-            "message": "`verified_prior_art` must cite >= 1 verified arXiv/DOI/OpenAlex/OpenReview ID from a live scoop check.",
+            "message": "`verified_prior_art` must be a non-empty list where every entry is a canonical arXiv, DOI, OpenAlex (`W...`), OpenReview, 40-hex `s2:`, PMID, or PMCID.",
         })
 
     crucial = cand.get("crucial_experiment")
@@ -367,20 +391,21 @@ def _audit_candidate_fields(
         })
     else:
         for c_field, min_len in (("setup", 8), ("metric", 4)):
-            if len(str(crucial.get(c_field) or "").strip()) < min_len:
+            c_val = _req_str(crucial, c_field)
+            if c_val is None or len(c_val) < min_len:
                 issues.append({
                     "candidate_id": cid,
                     "severity": "ERROR",
                     "code": "VAGUE_OR_MISSING_SPEC",
-                    "message": f"`crucial_experiment.{c_field}` is missing or too vague (<{min_len} chars).",
+                    "message": f"`crucial_experiment.{c_field}` must be a string (>={min_len} chars).",
                 })
-        kill = str(crucial.get("kill_condition") or "").strip()
-        if len(kill) < 20:
+        kill = _req_str(crucial, "kill_condition")
+        if kill is None or len(kill) < 20 or not QUANT_KILL_RE.search(kill):
             issues.append({
                 "candidate_id": cid,
                 "severity": "ERROR",
                 "code": "MISSING_KILL_CONDITION",
-                "message": "`crucial_experiment.kill_condition` must define an explicit falsification threshold.",
+                "message": "`crucial_experiment.kill_condition` must be a quantitative falsification threshold (>=20 chars with explicit numeric/metric bound).",
             })
         hours = crucial.get("estimated_hours")
         if not _is_real_num(hours) or not 0.0 < float(hours) <= max_hours:
@@ -392,7 +417,9 @@ def _audit_candidate_fields(
             })
 
     combined_text = " ".join(
-        str(cand.get(k) or "") for k in ("title", "c_abt", "proposed_operator")
+        str(cand.get(k) or "")
+        for k in ("title", "c_abt", "attack_vector", "proposed_operator", "cloud_pivot_plan")
+        if isinstance(cand.get(k), str)
     )
     slop_match = BUZZWORD_SLOP_RE.search(combined_text)
     if slop_match:
@@ -506,8 +533,13 @@ def _build_ranked_entries(
 
 
 def _is_real_num(val: Any) -> bool:
-    """Returns True when val is a finite int/float and not a bool."""
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    """Returns True when val is a finite int/float (overflow-safe) and not a bool."""
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
 
 
 def _evaluate_all_candidates(
@@ -542,6 +574,13 @@ def _evaluate_all_candidates(
                 "code": "HARD_LOW_GAIN_TRAP",
                 "message": f"Candidate sits in Alon's Hard + Low-Gain trap (feasibility={sdict['feasibility']}, gain={sdict['knowledge_gain']}); prune immediately.",
             })
+        elif sdict["feasibility"] >= 8.0 and 0.0 < sdict["knowledge_gain"] <= 4.0:
+            issues.append({
+                "candidate_id": cid,
+                "severity": "WARNING",
+                "code": "LOW_GAIN_COMMODITY_IDEA",
+                "message": f"Candidate sits in Alon's Easy + Low-Gain commodity zone (feasibility={sdict['feasibility']}, gain={sdict['knowledge_gain']}); high scoop/apathy risk.",
+            })
         parsed_scores.append(sdict)
     return issues, parsed_scores
 
@@ -563,15 +602,22 @@ def _parse_portfolio_constraints(
     if isinstance(constraints, Mapping):
         raw_mh = constraints.get("max_crucial_test_hours")
         if raw_mh is not None:
-            if not _is_real_num(raw_mh) or not 0.0 < float(raw_mh) <= 168.0:
+            if not _is_real_num(raw_mh) or not 0.0 < float(raw_mh) <= 24.0:
                 issues.append({
                     "candidate_id": "PORTFOLIO",
                     "severity": "ERROR",
                     "code": "INVALID_CONSTRAINT",
-                    "message": f"`max_crucial_test_hours={raw_mh!r}` must be a finite number in (0, 168].",
+                    "message": f"`max_crucial_test_hours={raw_mh!r}` must be a rapid falsification budget in (0, 24] hours (recommended <= 4h).",
                 })
             else:
                 max_hours = float(raw_mh)
+                if max_hours > 4.0:
+                    issues.append({
+                        "candidate_id": "PORTFOLIO",
+                        "severity": "WARNING",
+                        "code": "RELAXED_CRUCIAL_HOUR_BUDGET",
+                        "message": f"`max_crucial_test_hours={max_hours}` exceeds the 4.0h rapid-falsification target; extract a smaller toy slice if possible.",
+                    })
         raw_wf = constraints.get("weekly_focus_hours")
         if raw_wf is not None:
             if not _is_real_num(raw_wf) or not 0.0 < float(raw_wf) <= 168.0:
@@ -617,13 +663,21 @@ def audit_portfolio(payload: Any) -> dict[str, Any]:
         }
 
     top_issues: list[dict[str, str]] = []
-    topic_str = str(payload.get("topic") or "").strip()
+    raw_topic = payload.get("topic")
+    topic_str = raw_topic.strip() if isinstance(raw_topic, str) else ""
     if len(topic_str) < 5:
         top_issues.append({
             "candidate_id": "PORTFOLIO",
             "severity": "ERROR",
             "code": "MISSING_PORTFOLIO_TOPIC",
-            "message": "Portfolio `topic` must be a non-empty description (>=5 chars).",
+            "message": "Portfolio `topic` must be a non-empty string (>=5 chars).",
+        })
+    elif topic_str.lower().startswith("replace with your"):
+        top_issues.append({
+            "candidate_id": "PORTFOLIO",
+            "severity": "WARNING",
+            "code": "UNEDITED_TEMPLATE_TOPIC",
+            "message": "Portfolio `topic` still uses the `--init-template` placeholder string; customize before auditing.",
         })
     max_hours, weekly_focus = _parse_portfolio_constraints(payload.get("constraints"), top_issues)
     raw_cands = _extract_valid_candidates(payload.get("candidates"), top_issues)
@@ -651,7 +705,7 @@ def audit_portfolio(payload: Any) -> dict[str, Any]:
     warnings = sum(1 for item in issues if item["severity"] == "WARNING")
     return {
         "clean": errors == 0 and warnings == 0,
-        "topic": str(payload.get("topic") or ""),
+        "topic": topic_str,
         "counts": {
             "candidates": len(raw_cands),
             "pareto_optimal": sum(1 for r in ranked if r["is_pareto_optimal"]),
@@ -791,7 +845,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("w", encoding="utf-8") as handle:
             handle.write(out_text)
-    if args.markdown_out is not None and isinstance(payload, Mapping) and not (args.strict and not report["clean"]):
+    if args.markdown_out is not None and isinstance(payload, Mapping):
         md_text = render_markdown_brief(payload, report)
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         with args.markdown_out.open("w", encoding="utf-8") as handle:

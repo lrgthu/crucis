@@ -64,9 +64,39 @@ Include a compact **Protocol & Pairing Registry** table in your Reproducibility 
 1. **One Canonical Metric Reader**: Write **one** shared Python function `load_protocol_metrics(protocol_id)` that reads the authoritative result JSON/Parquet and applies the single canonical aggregation formula.
 2. **Programmatic Macro & Registry Compilation, Floor/Genre-Meltdown Fuse, & Construct Compiler (`scripts/compile_manuscript_metrics.py`)**:
    - Compile `metrics_registry.json` into a single-source `\input{generated/metrics_macros.tex}` file (`\Metric{nsd_v4_delta_r2}`, `:macro`, `:pooled`, `:random_floor`, `:zero_param_floor`) and validated JSON report (`--output`) via `uv run "<WRITING_SKILL_DIR>/scripts/compile_manuscript_metrics.py" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict` (your table and figure scripts read the same canonical JSON/registry).
-   - Bind `"paper_genre": "prescriptive_method" | "diagnostic_refutation"`, `"primary_benchmark": true` (required on `>= 1` metric in `"prescriptive_method"`), `"uniform_random_floor"`, `"zero_param_prior_floor"`, `"feature_iqr"`, `"t0_gap"`/`"tend_gap"`, and `"math_formula"` + `"forbidden_prose_terms"` so `compile --strict` deterministically catches `MISSING_PRIMARY_BENCHMARK_DECLARATION`, `MISSING_PRIMARY_FLOOR_BASELINE`, `GENRE_MELTDOWN_TO_DIAGNOSTIC`, `DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE`, `PRE_EXISTING_T0_SCALE_ARTIFACT`, `NULL_HELDOUT_DYNAMICAL_ENDPOINT`, and `CONSTRUCT_NAMING_OVERCLAIM`.
-   - Across experimental rounds, run `compile_manuscript_metrics.py diff old_registry.json new_registry.json` to classify revision scope (`TIER_1_NUMERIC_SYNC`, `TIER_2_SECTION_REWRITE`, or `TIER_3_HOLISTIC_RECONSTRUCTION`), decompose pooled-vs-macro sign flips via $\text{Pooled} - \text{Macro} = \sum_i (w_i - \frac{1}{S})\Delta_i$ (`ARITHMETIC_WEIGHT_REVERSAL` vs. `SINGLE_UNIT_OUTLIER_LEVERAGE`), and flag single-cohort evidence monocultures.
-3. **Hard Cross-Artifact Consistency Check (`pytest` / `NaN`-Safe Precondition Gate)**:
+   - Bind `"paper_genre": "prescriptive_method" | "diagnostic_refutation" | "benchmark_audit"`, `"primary_benchmark": true` (required on `>= 1` metric in `"prescriptive_method"`), `"uniform_random_floor"`, `"zero_param_prior_floor"`, `"feature_iqr"`, `"t0_gap"`/`"tend_gap"`, and `"math_formula"` + `"forbidden_prose_terms"` so `compile --strict` deterministically catches `INCOMPLETE_PROTOCOL_SPEC`, `MISSING_PRIMARY_BENCHMARK_DECLARATION`, `UNVERIFIED_PRIMARY_BENCHMARK_FLOOR`, `GENRE_MELTDOWN_TO_DIAGNOSTIC`, `DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE`, `LOCO_SINGLE_UNIT_SIGN_FLIP`, `PRE_EXISTING_T0_SCALE_ARTIFACT`, `NULL_HELDOUT_DYNAMICAL_ENDPOINT`, and `CONSTRUCT_NAMING_OVERCLAIM`.
+   - **Ratio-of-Sums Pooled Metrics ($\Delta R^2_{\text{pool}}$ vs. Trial-Weighted Mean)**: For ratio metrics $M_{\text{pool}} = \sum_s \text{num}_s / \sum_s \text{den}_s$ (e.g., $\Delta R^2_{\text{pool}} = \sum_s \Delta\text{SSE}_s / \sum_s \text{SST}_s$), pass `"unit_numerators"` + `"unit_denominators"` (or set `"unit_weights"` to $\text{SST}_s$—**never** raw trial counts $n_s$ when target variance $\text{SST}_s / n_s$ differs across subjects/units!).
+   - Across experimental rounds, run `compile_manuscript_metrics.py diff old_registry.json new_registry.json` to classify revision scope (`TIER_1_NUMERIC_SYNC`, `TIER_2_SECTION_REWRITE`, or `TIER_3_HOLISTIC_RECONSTRUCTION`—catching protocol/cohort/polarity rebindings even when scalar values stay unchanged), decompose pooled-vs-macro sign flips via $\text{Pooled} - \text{Macro} = \sum_i (w_i - \frac{1}{S})\Delta_i$, and flag single-cohort evidence monocultures.
+3. **Minimal Stage-2 $\to$ Stage-3 Registry Builder Pattern**:
+   Convert provenance-stamped Stage-2 outputs (`results/*_summary.json` + `*_provenance.json`) into `metrics_registry.json` programmatically:
+
+```python
+registry = {
+    "paper_genre": "prescriptive_method",
+    "provenance": {"git_sha": prov["git"]["commit"], "source_script": "scripts/eval_p1.py"},
+    "protocols": {
+        "P1": {
+            "dataset": "NSD-7T", "cohort_id": "nsd_8subj", "mask": "train ncsnr>=0.1",
+            "feature_rank": 4096, "split": "shared1000 held-out",
+            "aggregation": "macro mean vs SST-pooled delta R2",
+            "seeds_n": 5, "uncertainty": "10k paired bootstrap 95% CI",
+            "source_artifact": "results/p1_summary.json",
+        }
+    },
+    "metrics": [{
+        "id": "nsd_v4_delta_r2", "protocol_id": "P1", "digits": 4,
+        "primary_benchmark": True, "primary_estimator": "macro",
+        "uniform_random_floor": 0.0, "zero_param_prior_floor": summary["zero_param_r2"],
+        "holm_p_vs_floor": summary["holm_p"],
+        "unit_numerators": summary["subject_delta_sse"],
+        "unit_denominators": summary["subject_sst"],
+        "ci95_lo": summary["ci95"][0], "ci95_hi": summary["ci95"][1],
+    }],
+    "claims": [{"id": "C1", "metric_id": "nsd_v4_delta_r2", "predicate": "ci_excludes_zero"}],
+}
+```
+
+4. **Hard Cross-Artifact Consistency Check (`pytest` / `NaN`-Safe Precondition Gate)**:
    Add a deterministic check (`NaN`-safe negated comparison, surviving `python -O`) that fails CI/build immediately if any shared `(protocol, dataset, subset, method, metric)` diverges across tables, macros, or figure data arrays:
 
 ```python

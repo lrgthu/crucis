@@ -34,6 +34,7 @@ import pathlib
 import re
 import sys
 import time
+import types
 import urllib.parse
 import xml.etree.ElementTree as et
 import zlib
@@ -60,7 +61,7 @@ VALID_FIG1_ROLES = frozenset({
 })
 
 # Normative Doumont/Schimel role weights: prefer `[BUT -> THEREFORE]` contrasts over pure Bizzwidget pipelines.
-NORMATIVE_ROLE_BONUS: Mapping[str, float] = {
+NORMATIVE_ROLE_BONUS: Mapping[str, float] = types.MappingProxyType({
     "prior-vs-ours": 1.5,
     "problem-setup": 1.2,
     "concept": 1.2,
@@ -69,13 +70,13 @@ NORMATIVE_ROLE_BONUS: Mapping[str, float] = {
     "teaser-result": 0.6,
     "overview-framework": 0.2,
     "pipeline": -0.6,
-}
+})
 
-TIER_BONUS: Mapping[str, float] = {
+TIER_BONUS: Mapping[str, float] = types.MappingProxyType({
     "oral": 2.5,
     "spotlight": 1.5,
     "poster": 0.0,
-}
+})
 
 STOP_WORDS = frozenset({
     "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
@@ -105,25 +106,25 @@ ML_KEYWORDS = frozenset({
 
 ZERO_ATTRIBUTION_LICENSES = frozenset({"cc-0", "cc0", "cc0-1.0", "mit", "bsd"})
 
-_OKABE_ITO_DEFAULT_CSV = "#0072B2,#D55E00,#009E73,#CC79A7,#E69F00,#56B4E9,#000000"
+_OKABE_ITO_DEFAULT_CSV = "#0072B2,#D55E00,#009E73,#CC79A7,#E69F00,#56B4E9,#595959,#000000"
 
-_CVD_MATRICES: Mapping[str, tuple[tuple[float, float, float], ...]] = {
-    "protanopia": (
-        (0.152286, 1.052583, -0.204868),
-        (0.114503, 0.786281, 0.099216),
-        (-0.003882, -0.048116, 1.051998),
-    ),
-    "deuteranopia": (
-        (0.367322, 0.860646, -0.227968),
-        (0.280085, 0.672501, 0.047413),
-        (-0.011820, 0.042940, 0.968881),
-    ),
-    "tritanopia": (
-        (1.255528, -0.076749, -0.178779),
-        (-0.078411, 0.930809, 0.147602),
-        (0.004733, 0.691367, 0.303900),
-    ),
-}
+_SRGB_TO_HPE_LMS: tuple[tuple[float, float, float], ...] = (
+    (0.31399022, 0.63951294, 0.04649755),
+    (0.15537241, 0.75789446, 0.08670142),
+    (0.01775239, 0.10944209, 0.87256922),
+)
+_HPE_LMS_TO_SRGB: tuple[tuple[float, float, float], ...] = (
+    (5.47221206, -4.64196010, 0.16963708),
+    (-1.12524190, 2.29317094, -0.16789520),
+    (0.02980165, -0.19318073, 1.16364789),
+)
+_BRETTEL_NORMALS: Mapping[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = (
+    types.MappingProxyType({
+        "protanopia": ((-0.874515, 0.983106, -0.108591), (0.810224, -0.904540, 0.094316)),
+        "deuteranopia": ((-0.874515, 0.983106, -0.108591), (0.810224, -0.904540, 0.094316)),
+        "tritanopia": ((-0.033768, 0.109157, -0.075389), (0.353602, -0.472709, 0.119108)),
+    })
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -459,37 +460,30 @@ def search_bioicons_catalog(
 
 
 def _detect_task_signals(task_text: str) -> tuple[str, bool, bool, bool, bool]:
-    """Extracts domain and visual-archetype boolean signals from `task_text`."""
+    """Extracts word-bounded domain and visual-archetype boolean signals from `task_text`."""
     low = (task_text or "").lower()
     words = set(re.findall(r"[a-z0-9]+", low))
-    has_neuro = bool(words & NEURO_KEYWORDS) or any(
-        kw in low for kw in ("brain", "fmri", "eeg", "meg", "cortex", "macaque", "mouse", "neuron", "2-photon", "2p")
-    )
+    has_neuro = bool(words & NEURO_KEYWORDS) or bool(
+        re.search(r"\b(?:2-photon|2p|two-photon|allen\s+ccf|visual\s+cortex|neural\s+coding)\b", low)
+    ) or any(kw in low for kw in ("脑区", "皮层", "切片", "连接组", "脉冲", "地形图"))
     has_ml = bool(words & ML_KEYWORDS)
     domain = "neuroai" if (has_neuro and has_ml) else ("neuroscience" if has_neuro else ("ml" if has_ml else "general_science"))
-    is_fig1 = bool(re.search(r"\b(?:fig\.?|figure)\s*1\b", low)) or any(
-        kw in low
-        for kw in (
-            "teaser", "overview", "architecture",
-            "schematic", "paradigm", "pipeline", "framework", "concept", "method diagram",
-            "主图", "框架图", "示意图", "范式图", "架构图", "流程图",
-        )
+    fig1_words = {"teaser", "overview", "architecture", "schematic", "paradigm", "pipeline", "framework", "concept"}
+    is_fig1 = (
+        bool(re.search(r"\b(?:fig\.?|figure)\s*1\b|\bmethod\s+diagram\b", low))
+        or bool(words & fig1_words)
+        or any(kw in low for kw in ("主图", "框架图", "示意图", "范式图", "架构图", "流程图"))
     )
-    is_brain_map = has_neuro and any(
-        kw in low
-        for kw in (
-            "surface", "flatmap", "cortex", "cortical", "roi", "parcellation",
-            "schaefer", "glasser", "subcortical", "tract", "slice", "allen ccf",
-            "脑区", "皮层", "切片", "连接组",
-        )
+    brain_words = {"surface", "flatmap", "cortex", "cortical", "roi", "parcellation", "schaefer", "glasser", "subcortical", "tract", "slice"}
+    is_brain_map = has_neuro and (
+        bool(words & brain_words)
+        or bool(re.search(r"\ballen\s+ccf\b", low))
+        or any(kw in low for kw in ("脑区", "皮层", "切片", "连接组"))
     )
-    is_ephys = has_neuro and any(
-        kw in low
-        for kw in (
-            "raster", "psth", "spike", "neuropixels", "utah", "mua", "trajectory",
-            "manifold", "dpca", "topomap", "erp", "ersp", "eeg", "meg", "ieeg",
-            "脉冲", "群体", "流形", "地形图",
-        )
+    ephys_words = {"raster", "psth", "spike", "neuropixels", "utah", "mua", "trajectory", "manifold", "dpca", "topomap", "erp", "ersp", "eeg", "meg", "ieeg"}
+    is_ephys = has_neuro and (
+        bool(words & ephys_words)
+        or any(kw in low for kw in ("脉冲", "群体", "流形", "地形图"))
     )
     return domain, has_neuro, is_fig1, is_brain_map, is_ephys
 
@@ -752,29 +746,39 @@ def _lin_rgb_to_lab(r_lin: float, g_lin: float, b_lin: float) -> tuple[float, fl
     return max(0.0, 116.0 * fy - 16.0), 500.0 * (fx - fy), 200.0 * (fy - fz)
 
 
-def _srgb_to_cie_lab(hex_code: str) -> tuple[float, float, float, float]:
-    """Computes relative luminance Y and CIE 1976 `(L*, a*, b*)` (D65) from `#RRGGBB`."""
-    r_lin, g_lin, b_lin = _hex_to_lin_rgb(hex_code)
-    lum = 0.2126 * r_lin + 0.7152 * g_lin + 0.0722 * b_lin
-    lstar, astar, bstar = _lin_rgb_to_lab(r_lin, g_lin, b_lin)
-    return lum, lstar, astar, bstar
+def _simulate_brettel_dichromacy(
+    rgb: tuple[float, float, float], cvd_name: str
+) -> tuple[float, float, float]:
+    """Projects linear sRGB onto Brettel, Vienot & Mollon (1997) rank-2 dichromatic half-planes."""
+    l_cone = sum(_SRGB_TO_HPE_LMS[0][k] * rgb[k] for k in range(3))
+    m_cone = sum(_SRGB_TO_HPE_LMS[1][k] * rgb[k] for k in range(3))
+    s_cone = sum(_SRGB_TO_HPE_LMS[2][k] * rgb[k] for k in range(3))
+    n1, n2 = _BRETTEL_NORMALS[cvd_name]
+    if cvd_name == "protanopia":
+        n_vec = n1 if s_cone < m_cone else n2
+        l_cone = -(n_vec[1] * m_cone + n_vec[2] * s_cone) / n_vec[0]
+    elif cvd_name == "deuteranopia":
+        n_vec = n1 if s_cone < l_cone else n2
+        m_cone = -(n_vec[0] * l_cone + n_vec[2] * s_cone) / n_vec[1]
+    else:
+        n_vec = n1 if m_cone < l_cone else n2
+        s_cone = -(n_vec[0] * l_cone + n_vec[1] * m_cone) / n_vec[2]
+    lms = (l_cone, m_cone, s_cone)
+    return (
+        sum(_HPE_LMS_TO_SRGB[0][k] * lms[k] for k in range(3)),
+        sum(_HPE_LMS_TO_SRGB[1][k] * lms[k] for k in range(3)),
+        sum(_HPE_LMS_TO_SRGB[2][k] * lms[k] for k in range(3)),
+    )
 
 
 def _audit_cvd_pairs(
-    colors: Sequence[str], lin_rgbs: Sequence[tuple[float, float, float]], min_cvd_de: float = 11.0
+    colors: Sequence[str], lin_rgbs: Sequence[tuple[float, float, float]], min_cvd_de: float = 10.5
 ) -> tuple[dict[str, float], list[str]]:
-    """Simulates Protanopia, Deuteranopia, and Tritanopia to detect dichromacy collisions."""
+    """Simulates Brettel (1997) Protanopia, Deuteranopia, and Tritanopia to detect collisions."""
     cvd_mins: dict[str, float] = {}
     warnings: list[str] = []
-    for cvd_name, mat in _CVD_MATRICES.items():
-        sim_labs = [
-            _lin_rgb_to_lab(
-                sum(mat[0][k] * rgb[k] for k in range(3)),
-                sum(mat[1][k] * rgb[k] for k in range(3)),
-                sum(mat[2][k] * rgb[k] for k in range(3)),
-            )
-            for rgb in lin_rgbs
-        ]
+    for cvd_name in ("protanopia", "deuteranopia", "tritanopia"):
+        sim_labs = [_lin_rgb_to_lab(*_simulate_brettel_dichromacy(rgb, cvd_name)) for rgb in lin_rgbs]
         m_de = math.inf
         for i in range(len(sim_labs)):
             for j in range(i + 1, len(sim_labs)):
@@ -803,12 +807,10 @@ def audit_palette_hex(
         raise ValueError(f"min_delta_lstar must lie in [0, 80], got {eff_dl!r}.")
     if clean_mode not in {"sequential", "qualitative"}:
         raise ValueError(f"mode must be 'sequential' or 'qualitative', got {mode!r}.")
-    wcag_floor = 2.1 if clean_mode == "qualitative" else 3.0
 
-    records: list[dict[str, Any]] = []
-    lin_rgbs: list[tuple[float, float, float]] = []
-    labs: list[tuple[float, float, float]] = []
-    warnings: list[str] = []
+    n_stops = len(colors)
+    step_dl_floor = min(eff_dl, 35.0 / max(1, n_stops - 1)) if (clean_mode == "sequential" and min_delta_lstar is None) else eff_dl
+    records, lin_rgbs, labs, contrasts, warnings = [], [], [], [], []
     for hx in colors:
         rgb = _hex_to_lin_rgb(hx)
         lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
@@ -816,30 +818,30 @@ def audit_palette_hex(
         contrast = 1.05 / (lum + 0.05)
         lin_rgbs.append(rgb)
         labs.append(lab)
-        records.append({
-            "hex": hx,
-            "cie_lstar": round(lab[0], 2),
-            "wcag_contrast_on_white": round(contrast, 2),
-            "wcag_on_white": round(contrast, 2),
-        })
-        if contrast < wcag_floor:
-            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({contrast:.2f}:1 < {wcag_floor:.1f}:1 on white)")
+        contrasts.append(contrast)
+        records.append({"hex": hx, "relative_luminance": round(lum, 4), "cie_lstar": round(lab[0], 2), "wcag_contrast_on_white": round(contrast, 2)})
+        if clean_mode == "qualitative" and contrast < 2.1:
+            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({contrast:.2f}:1 < 2.1:1 on white)")
+        elif clean_mode == "sequential" and lab[2] > 40.0 and contrast < 1.6:
+            warnings.append(f"LOW_WCAG_CONTRAST: high-chroma yellow {hx} ({contrast:.2f}:1 < 1.6:1 on white)")
+    if clean_mode == "sequential" and max(contrasts) < 3.0:
+        warnings.append(f"LOW_WCAG_CONTRAST: darkest sequential stop ({max(contrasts):.2f}:1 < 3.0:1 on white)")
 
     min_dl, min_de = math.inf, math.inf
     for idx in range(len(records)):
         for jdx in range(idx + 1, len(records)):
             dl, de = abs(labs[idx][0] - labs[jdx][0]), math.dist(labs[idx], labs[jdx])
             min_dl, min_de = min(min_dl, dl), min(min_de, de)
-            if clean_mode == "sequential" and dl < eff_dl:
+            if clean_mode == "sequential" and jdx == idx + 1 and dl < step_dl_floor:
                 warnings.append(
-                    f"GRAYSCALE_COLLISION: {colors[idx]} vs {colors[jdx]} (ΔL*={dl:.1f} < {eff_dl:.1f})"
+                    f"GRAYSCALE_COLLISION: {colors[idx]} vs {colors[jdx]} (ΔL*={dl:.1f} < {step_dl_floor:.1f})"
                 )
             elif clean_mode == "qualitative" and de < 12.0:
                 warnings.append(
                     f"PERCEPTUAL_COLOR_COLLISION: {colors[idx]} vs {colors[jdx]} (ΔE*ab={de:.1f} < 12.0)"
                 )
 
-    if clean_mode == "sequential" and len(labs) >= 3:
+    if clean_mode == "sequential" and len(labs) >= 2:
         lstars = [lb[0] for lb in labs]
         inc = all(lstars[k] < lstars[k + 1] for k in range(len(lstars) - 1))
         dec = all(lstars[k] > lstars[k + 1] for k in range(len(lstars) - 1))
@@ -921,31 +923,157 @@ def _mask_pdf_literals_and_comments(stream_text: str) -> str:
     return "".join(out)
 
 
-def _extract_pdf_stream_font_pts(stream_text: str) -> list[float]:
-    """Computes effective rendered font sizes (pt) from a decoded PDF content stream."""
+_PDF_NUM_RE = r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
+
+
+def _decompress_bounded_stream(chunk: bytes, max_bytes: int) -> tuple[bytes, bool]:
+    """Decompresses a candidate `/FlateDecode` stream chunk with an output byte cap."""
+    for wbits in (15, -15):
+        try:
+            decomp = zlib.decompressobj(wbits)
+            dec = decomp.decompress(chunk, max_bytes)
+            truncated = bool(decomp.unconsumed_tail)
+            return dec, truncated
+        except zlib.error:
+            continue
+    return chunk, False
+
+
+def _parse_pdf_xobject_graph(
+    raw: bytes, max_total_bytes: int = 32 * 1024 * 1024
+) -> tuple[
+    dict[int, str],
+    dict[int, tuple[float, float, float, float, float, float]],
+    dict[int, dict[str, int]],
+    list[tuple[list[int], dict[str, int]]],
+    dict[str, int],
+    bool,
+    bool,
+]:
+    """Parses PDF streams, Form XObject matrices, `/XObject` maps, and Page `/Contents` roots."""
     identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-    ctm = identity
+    streams: dict[int, str] = {}
+    form_matrices: dict[int, tuple[float, float, float, float, float, float]] = {}
+    obj_xmaps: dict[int, dict[str, int]] = {}
+    pages: list[tuple[list[int], dict[str, int]]] = []
+    global_xmap: dict[str, int] = {}
+    has_type3 = bool(re.search(rb"/Subtype\s*/Type3\b", raw))
+    budget_hit = False
+    used = 0
+    obj_re = re.compile(rb"(\d+)\s+\d+\s+obj\b(.*?)endobj", flags=re.DOTALL)
+    matched_spans: list[tuple[int, int]] = []
+    for om in obj_re.finditer(raw):
+        matched_spans.append((om.start(), om.end()))
+        oid = int(om.group(1))
+        body = om.group(2)
+        sm = re.search(rb"stream\r?\n(.*?)\r?\nendstream", body, flags=re.DOTALL)
+        header = body[: sm.start()] if sm else body
+        xmap = {
+            xm.group(1).decode("latin-1"): int(xm.group(2))
+            for xm in re.finditer(rb"/([A-Za-z0-9_.+-]+)\s+(\d+)\s+\d+\s+R\b", header)
+        }
+        for xk, xv in xmap.items():
+            if xk not in {"Parent", "Contents", "Pages", "Root", "Info", "Metadata"}:
+                global_xmap.setdefault(xk, xv)
+        obj_xmaps[oid] = xmap
+        if re.search(rb"/Subtype\s*/Form\b", header):
+            mm = re.search(
+                rf"/Matrix\s*\[\s*({_PDF_NUM_RE})\s+({_PDF_NUM_RE})\s+({_PDF_NUM_RE})\s+({_PDF_NUM_RE})\s+({_PDF_NUM_RE})\s+({_PDF_NUM_RE})\s*\]".encode(),
+                header,
+            )
+            form_matrices[oid] = (
+                tuple(float(mm.group(k)) for k in range(1, 7)) if mm else identity  # type: ignore[assignment]
+            )
+        if re.search(rb"/Type\s*/Page\b(?!s)", header):
+            cm_arr = re.search(rb"/Contents\s*\[(.*?)\]", header, flags=re.DOTALL)
+            cm_one = re.search(rb"/Contents\s+(\d+)\s+\d+\s+R\b", header)
+            c_ids = (
+                [int(x) for x in re.findall(rb"(\d+)\s+\d+\s+R\b", cm_arr.group(1))]
+                if cm_arr
+                else ([int(cm_one.group(1))] if cm_one else [])
+            )
+            if c_ids:
+                pages.append((c_ids, xmap))
+        if sm is not None:
+            rem = max_total_bytes - used
+            if rem <= 0:
+                budget_hit = True
+                continue
+            dec, trunc = _decompress_bounded_stream(sm.group(1), min(4 * 1024 * 1024, rem))
+            used += len(dec)
+            budget_hit = budget_hit or trunc
+            if not has_type3 and re.search(rb"/Subtype\s*/Type3\b", dec):
+                has_type3 = True
+            streams[oid] = dec.decode("latin-1", errors="ignore")
+
+    extra_hit = _collect_orphan_pdf_streams(raw, matched_spans, streams, used, max_total_bytes)
+    return streams, form_matrices, obj_xmaps, pages, global_xmap, has_type3, (budget_hit or extra_hit)
+
+
+def _collect_orphan_pdf_streams(
+    raw: bytes,
+    matched_spans: Sequence[tuple[int, int]],
+    streams: dict[int, str],
+    used: int,
+    max_total_bytes: int,
+) -> bool:
+    """Decompresses bare PDF `stream ... endstream` blocks outside indirect `obj ... endobj` wrappers."""
+    budget_hit = False
+    fake_id = -1
+    for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
+        if any(a <= sm.start() and sm.end() <= b for a, b in matched_spans):
+            continue
+        rem = max_total_bytes - used
+        if rem <= 0:
+            return True
+        dec, trunc = _decompress_bounded_stream(sm.group(1), min(4 * 1024 * 1024, rem))
+        used += len(dec)
+        budget_hit = budget_hit or trunc
+        streams[fake_id] = dec.decode("latin-1", errors="ignore")
+        fake_id -= 1
+    return budget_hit
+
+
+def _extract_pdf_stream_font_pts(
+    stream_text: str,
+    initial_ctm: tuple[float, float, float, float, float, float] = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
+    xobject_ctx: tuple[
+        Mapping[int, str],
+        Mapping[int, tuple[float, float, float, float, float, float]],
+        Mapping[int, Mapping[str, int]],
+        Mapping[str, int],
+        set[int],
+        int,
+    ]
+    | None = None,
+) -> list[float]:
+    """Computes effective rendered font sizes (pt) propagating CTM across `/Do` Form XObjects."""
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ctm = initial_ctm
     stack: list[tuple[tuple[float, float, float, float, float, float], float]] = []
     tm = identity
     tf_size = 0.0
+    last_name = ""
     sizes: list[float] = []
     sanitized = _mask_pdf_literals_and_comments(stream_text)
     tok_re = re.compile(
-        r"\[\]|\(\)|<[0-9A-Fa-f\s]*>|/[A-Za-z0-9_.+-]+|[+-]?(?:\d+\.?\d*|\.\d+)|[A-Za-z'\"]+"
+        rf"\[\]|\(\)|<[0-9A-Fa-f\s]*>|/[A-Za-z0-9_.+-]+|{_PDF_NUM_RE}|[A-Za-z'\"]+"
     )
     nums: list[float] = []
     for match in tok_re.finditer(sanitized):
         tok = match.group(0)
-        if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)", tok):
+        if re.fullmatch(_PDF_NUM_RE, tok):
             nums.append(float(tok))
+            continue
+        if tok.startswith("/"):
+            last_name = tok[1:]
             continue
         if tok == "q":
             stack.append((ctm, tf_size))
         elif tok == "Q" and stack:
             ctm, tf_size = stack.pop()
         elif tok == "cm" and len(nums) >= 6:
-            m_cm = (nums[-6], nums[-5], nums[-4], nums[-3], nums[-2], nums[-1])
-            ctm = _mat2d_mul(m_cm, ctm)
+            ctm = _mat2d_mul((nums[-6], nums[-5], nums[-4], nums[-3], nums[-2], nums[-1]), ctm)
         elif tok == "BT":
             tm = identity
         elif tok == "Tm" and len(nums) >= 6:
@@ -954,20 +1082,32 @@ def _extract_pdf_stream_font_pts(stream_text: str) -> list[float]:
             tf_size = abs(nums[-1])
         elif tok in {"Tj", "TJ", "'", '"'} and tf_size > 0.0:
             comb = _mat2d_mul(tm, ctm)
-            sx = math.hypot(comb[0], comb[1])
-            sy = math.hypot(comb[2], comb[3])
-            eff = tf_size * min(sx, sy)
-            if eff > 0.1:
-                sizes.append(round(eff, 3))
-        if not tok.startswith("/"):
-            nums.clear()
+            eff = tf_size * min(math.hypot(comb[0], comb[1]), math.hypot(comb[2], comb[3]))
+            if eff > 1e-6:
+                sizes.append(round(eff, 4))
+        elif tok == "Do" and last_name and xobject_ctx is not None:
+            streams, f_mats, o_xmaps, local_xmap, visited, depth = xobject_ctx
+            target_oid = local_xmap.get(last_name)
+            if target_oid is not None and depth < 8 and target_oid in streams:
+                visited.add(target_oid)
+                f_mat = f_mats.get(target_oid, identity)
+                merged_xmap = {**local_xmap, **o_xmaps.get(target_oid, {})}
+                sizes.extend(
+                    _extract_pdf_stream_font_pts(
+                        streams[target_oid],
+                        _mat2d_mul(f_mat, ctm),
+                        (streams, f_mats, o_xmaps, merged_xmap, visited, depth + 1),
+                    )
+                )
+        nums.clear()
+        last_name = ""
     return sizes
 
 
 def audit_pdf_vector_typography(
     pdf_path: pathlib.Path, min_pt: float = 5.0
 ) -> dict[str, Any]:
-    """Audits effective rendered font sizes (via CTM x Tm) and Type-3 fonts in a PDF."""
+    """Audits effective rendered font sizes (via CTM x Form x Tm) and Type-3 fonts in a PDF."""
     if not 1.0 <= min_pt <= 36.0:
         raise ValueError(f"min_pt must lie in [1.0, 36.0], got {min_pt!r}.")
     if not pdf_path.is_file():
@@ -975,29 +1115,39 @@ def audit_pdf_vector_typography(
     raw = pdf_path.read_bytes()
     if not raw.lstrip().startswith(b"%PDF-"):
         raise ValueError(f"Invalid PDF file (missing %PDF- header): {pdf_path}")
-    has_type3 = bool(re.search(rb"/Subtype\s*/Type3\b", raw))
+    streams, form_mats, obj_xmaps, pages, global_xmap, has_type3, budget_hit = _parse_pdf_xobject_graph(raw)
+    visited: set[int] = set()
     sizes: list[float] = []
-    for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
-        chunk = sm.group(1)
-        candidate: bytes | None = None
-        for wbits in (15, -15):
-            try:
-                candidate = zlib.decompress(chunk, wbits)
-                break
-            except zlib.error:
-                continue
-        if candidate is None:
-            candidate = chunk
-        if not has_type3 and re.search(rb"/Subtype\s*/Type3\b", candidate):
-            has_type3 = True
-        if b"BT" in candidate and b"Tf" in candidate:
-            sizes.extend(
-                _extract_pdf_stream_font_pts(candidate.decode("latin-1", errors="ignore"))
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    for c_ids, page_xmap in pages:
+        combined_stream = "\n".join(streams[cid] for cid in c_ids if cid in streams)
+        visited.update(cid for cid in c_ids if cid in streams)
+        merged_map = {**global_xmap, **page_xmap}
+        sizes.extend(
+            _extract_pdf_stream_font_pts(
+                combined_stream, identity, (streams, form_mats, obj_xmaps, merged_map, visited, 0)
             )
+        )
+    for oid, st_txt in streams.items():
+        if oid in visited or oid in form_mats:
+            continue
+        if ("BT" in st_txt and "Tf" in st_txt) or "Do" in st_txt:
+            visited.add(oid)
+            merged_map = {**global_xmap, **obj_xmaps.get(oid, {})}
+            sizes.extend(
+                _extract_pdf_stream_font_pts(
+                    st_txt, identity, (streams, form_mats, obj_xmaps, merged_map, visited, 0)
+                )
+            )
+    for oid, st_txt in streams.items():
+        if oid not in visited and "BT" in st_txt and "Tf" in st_txt:
+            sizes.extend(_extract_pdf_stream_font_pts(st_txt, form_mats.get(oid, identity)))
 
     warnings: list[str] = []
+    if budget_hit:
+        warnings.append("PDF_STREAM_DECOMPRESSION_TRUNCATED: PDF exceeded stream decompression budget; typography scan incomplete.")
     if has_type3:
-        warnings.append("BITMAP_TYPE3_FONT: PDF contains Type-3 bitmap fonts; set pdf.fonttype=42.")
+        warnings.append("BITMAP_TYPE3_FONT_DETECTED: PDF contains Type-3 bitmap fonts; set pdf.fonttype=42.")
     if not sizes:
         warnings.append("NO_VECTOR_TEXT_OPERATORS: No editable PDF text operators found (rasterized or outlined).")
     small = [s for s in sizes if s < min_pt - 1e-6]
@@ -1021,14 +1171,14 @@ def _svg_scale_factor(transform_attr: str) -> float:
     """Computes minimum directional scale factor from an SVG `transform` string."""
     scale = 1.0
     for m_sc in re.finditer(
-        r"scale\(\s*([+-]?(?:\d+\.?\d*|\.\d+))(?:[\s,]+([+-]?(?:\d+\.?\d*|\.\d+)))?\s*\)",
+        rf"scale\(\s*({_PDF_NUM_RE})(?:[\s,]+({_PDF_NUM_RE}))?\s*\)",
         transform_attr,
     ):
         sx = abs(float(m_sc.group(1)))
         sy = abs(float(m_sc.group(2))) if m_sc.group(2) else sx
         scale *= min(sx, sy)
     for m_mat in re.finditer(
-        r"matrix\(\s*([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))[\s,]+([+-]?(?:\d+\.?\d*|\.\d+))",
+        rf"matrix\(\s*({_PDF_NUM_RE})[\s,]+({_PDF_NUM_RE})[\s,]+({_PDF_NUM_RE})[\s,]+({_PDF_NUM_RE})",
         transform_attr,
     ):
         a, b, c, d = (float(m_mat.group(i)) for i in range(1, 5))
@@ -1037,8 +1187,8 @@ def _svg_scale_factor(transform_attr: str) -> float:
 
 
 def _parse_svg_width_pt(width_attr: str) -> tuple[float | None, str]:
-    """Parses `<svg width='...'>` into `(points, unit_lowercase)`."""
-    m = re.match(r"^\s*([0-9]*\.?[0-9]+)\s*(pt|mm|cm|in|px|)\s*$", width_attr.strip(), re.IGNORECASE)
+    """Parses `<svg width='...'>` / `height='...'` into `(points, unit_lowercase)`."""
+    m = re.match(rf"^\s*({_PDF_NUM_RE})\s*(pt|mm|cm|in|px|)\s*$", width_attr.strip(), re.IGNORECASE)
     if not m:
         return None, ""
     val = float(m.group(1))
@@ -1049,25 +1199,82 @@ def _parse_svg_width_pt(width_attr: str) -> tuple[float | None, str]:
     return val * factors[unit], unit
 
 
+def _collect_svg_css_rules(root: et.Element) -> list[tuple[int, str, str]]:
+    """Extracts `(specificity, selector, declarations)` triples from `<style>` blocks."""
+    raw_css = "\n".join(
+        (el.text or "") for el in root.iter() if el.tag.split("}")[-1].lower() == "style"
+    )
+    if not raw_css.strip():
+        return []
+    no_comments = re.sub(r"/\*.*?\*/", " ", raw_css, flags=re.DOTALL)
+    rules: list[tuple[int, str, str]] = []
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", no_comments):
+        decls = m.group(2).strip()
+        if not decls:
+            continue
+        for raw_sel in m.group(1).split(","):
+            sel = raw_sel.strip()
+            if not sel:
+                continue
+            spec = 3 if sel.startswith("#") else (2 if sel.startswith(".") else (0 if sel == "*" else 1))
+            rules.append((spec, sel, decls))
+    return rules
+
+
+def _matched_css_style_for_node(
+    node: et.Element, tag: str, css_rules: Sequence[tuple[int, str, str]]
+) -> str:
+    """Combines matching `<style>` rules and inline `style` in CSS specificity order."""
+    if not css_rules:
+        return node.attrib.get("style", "")
+    node_id = node.attrib.get("id", "").strip()
+    classes = set(node.attrib.get("class", "").split())
+    matched: list[tuple[int, int, str]] = []
+    for idx, (spec, sel, decls) in enumerate(css_rules):
+        if (
+            sel == "*"
+            or sel.lower() == tag.lower()
+            or (sel.startswith(".") and sel[1:] in classes)
+            or (sel.startswith("#") and sel[1:] == node_id)
+            or (
+                "." in sel
+                and not sel.startswith(".")
+                and sel.split(".", 1)[0].lower() == tag.lower()
+                and sel.split(".", 1)[1] in classes
+            )
+        ):
+            matched.append((spec, idx, decls))
+    matched.sort(key=lambda t: (t[0], t[1]))
+    parts = [d for _, _, d in matched]
+    inline = node.attrib.get("style", "").strip()
+    if inline:
+        parts.append(inline)
+    return "; ".join(parts)
+
+
 def _parse_svg_font_size(
     style_attr: str, fs_attr: str, inherited_uu: float, pt_to_uu: float
 ) -> float:
     """Resolves CSS `style` (`font-size` / `font` shorthand) or `font-size` attribute into SVG user units."""
     token = ""
-    m_fs = re.search(
-        r"(?:^|;)\s*font-size\s*:\s*([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)?",
-        style_attr,
-        re.IGNORECASE,
+    m_fs = list(
+        re.finditer(
+            r"(?:^|;)\s*font-size\s*:\s*([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)?",
+            style_attr,
+            re.IGNORECASE,
+        )
     )
-    m_sh = re.search(
-        r"(?:^|;)\s*font\s*:[^;]*?(?<![/\d.])([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)(?:/[^\s;]+)?\s+['\"A-Za-z_-]",
-        style_attr,
-        re.IGNORECASE,
+    m_sh = list(
+        re.finditer(
+            r"(?:^|;)\s*font\s*:[^;]*?(?<![/\d.])([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)(?:/[^\s;]+)?\s+['\"A-Za-z_-]",
+            style_attr,
+            re.IGNORECASE,
+        )
     )
     if m_fs:
-        val, unit = float(m_fs.group(1)), (m_fs.group(2) or "px").lower()
+        val, unit = float(m_fs[-1].group(1)), (m_fs[-1].group(2) or "px").lower()
     elif m_sh:
-        val, unit = float(m_sh.group(1)), (m_sh.group(2) or "px").lower()
+        val, unit = float(m_sh[-1].group(1)), (m_sh[-1].group(2) or "px").lower()
     else:
         token = fs_attr.strip()
         m_at = re.match(r"^([0-9]*\.?[0-9]+)\s*(px|pt|mm|cm|in|em|rem|%)?$", token, re.IGNORECASE)
@@ -1115,19 +1322,23 @@ def audit_svg_schematic(
     clean_svg = _sanitize_svg_doctype(svg_path.read_text(encoding="utf-8", errors="ignore"))
     root = et.fromstring(clean_svg)
     explicit_pt, width_unit = _parse_svg_width_pt(root.attrib.get("width", ""))
+    explicit_h_pt, _ = _parse_svg_width_pt(root.attrib.get("height", ""))
     phys_width_pt = (
         target_width_mm * 72.0 / 25.4
         if target_width_mm is not None
         else (explicit_pt if explicit_pt is not None else 183.0 * 72.0 / 25.4)
     )
     eff_width_mm = phys_width_pt * 25.4 / 72.0
-    vb_parts = [float(x) for x in re.findall(r"[+-]?(?:\d+\.?\d*|\.\d+)", root.attrib.get("viewBox", ""))]
-    has_vb = len(vb_parts) >= 4 and vb_parts[2] > 0.0
+    vb_parts = [float(x) for x in re.findall(_PDF_NUM_RE, root.attrib.get("viewBox", ""))]
+    has_vb = len(vb_parts) >= 4 and vb_parts[2] > 0.0 and vb_parts[3] > 0.0
     default_uu_w = phys_width_pt if width_unit in {"pt", "mm", "cm", "in"} else (phys_width_pt / 0.75)
     vb_width = vb_parts[2] if has_vb else default_uu_w
     unit_to_pt = phys_width_pt / vb_width
+    if has_vb and target_width_mm is None and explicit_h_pt is not None:
+        unit_to_pt = min(unit_to_pt, explicit_h_pt / vb_parts[3])
     is_pt_space = width_unit == "pt" and explicit_pt is not None and abs(explicit_pt - vb_width) <= 0.5
     pt_to_uu = 1.0 if is_pt_space else (96.0 / 72.0)
+    css_rules = _collect_svg_css_rules(root)
 
     warnings: list[str] = []
     eff_pts: list[float] = []
@@ -1137,12 +1348,13 @@ def audit_svg_schematic(
         if tag in {"foreignObject", "script"}:
             warnings.append(f"SVG_FORBIDDEN_TAG: <{tag}> breaks print/PDF pipelines.")
         next_scale = cur_scale * _svg_scale_factor(node.attrib.get("transform", ""))
+        eff_style = _matched_css_style_for_node(node, tag, css_rules)
         local_uu = _parse_svg_font_size(
-            node.attrib.get("style", ""), node.attrib.get("font-size", ""), inherited_uu, pt_to_uu
+            eff_style, node.attrib.get("font-size", ""), inherited_uu, pt_to_uu
         )
         children = list(node)
         has_own_glyphs = bool((node.text or "").strip()) or any((c.tail or "").strip() for c in children)
-        if tag in {"text", "tspan"} and has_own_glyphs:
+        if tag in {"text", "tspan", "textPath"} and has_own_glyphs:
             eff_pts.append(round(local_uu * next_scale * unit_to_pt, 3))
         for child in children:
             _walk(child, next_scale, local_uu)
@@ -1217,7 +1429,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pal.add_argument(
         "--colors",
         default=_OKABE_ITO_DEFAULT_CSV,
-        help="Comma-separated #RRGGBB hex colors (default: Okabe-Ito 7-color palette)",
+        help="Comma-separated #RRGGBB hex colors (default: Okabe-Ito 8-color palette)",
     )
     p_pal.add_argument("--mode", choices=("qualitative", "sequential"), default="qualitative", help="Palette type (default: qualitative)")
     p_pal.add_argument("--min-delta-lstar", type=float, default=10.0, help="Min pairwise grayscale ΔL* in sequential mode")

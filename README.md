@@ -32,8 +32,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
  │
  ├──► [2. scientific-computing]  (Stage 2: Reproducible Engineering & Google-Style Scientific Python)
  │     └── scientific-computing:
- │          • Canonical Layout (`data/raw/` Read-Only -> `src/` Guts -> `scripts/` Drivers -> `results/`)
- │          • Tidy Data, Semantic Artifact Naming, & Provenance JSON Sidecars (`scaffold_research_project.py`)
+ │          • Canonical Layout (`data/raw/` Immutable (`0444` files) -> `src/` Guts -> `scripts/` Drivers -> `results/`)
+ │          • Tidy Data, Config-Hashed Semantic Naming, & Provenance JSON Sidecars (`scaffold_research_project.py`)
  │          • Google Python Style Adapted for NumPy/SciPy/PyTorch/JAX (`NaN`-Safe Guards, `.size` Truthiness, §3.16.5 Math)
  │          • Analytical/Conservation Oracles, Isolated `default_rng`, & AST Static Auditor (`audit_scientific_python.py`)
  │
@@ -52,7 +52,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
             • Perceptual & Scale Laws (Wilke Ch. 1–29 + Rougier Ten Simple Rules + Hero-Panel + `adjustText`)
             • Okabe–Ito CVD-Safe Palettes, Exact Journal Widths, & Clean Booktabs Tables
 
- [Standalone On-Demand: llm-review-triage]  (0 Always-On Rules — Invoked ONLY on External AI Reviews / `/llm-review-triage`)
+ [Standalone On-Demand: llm-review-triage]  (0 Plugin-Level Always-On Rule Files — Invoked ONLY on External AI Reviews / `/llm-review-triage`)
   └── llm-review-triage:
        • Pre-Gate -1 Self-Falsification Audit + Soul Lock + External Limitation-Boomerang Immunity (Blocks Illegal Internal-Contradiction Shields)
        • Round-1 Substance -> Round-2 Objective-Bug-Only -> Round >= 3 Hard-Stop (with Fatal-Falsification Override) & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
@@ -121,7 +121,7 @@ scientific-research-skills/
     │           ├── references/{figure-table-assertion-evidence-audit.md, ml-and-neuroscience-figure-workflows.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
     │           └── resources/publication_rcparams.py
     └── llm-review-triage/               # Standalone On-Demand Plugin: Area-Chair Filter for AI Reviews
-        ├── plugin.json                  # (Intentionally NO rules/AGENTS.md -> 0 Always-On overhead)
+        ├── plugin.json                  # (Intentionally NO rules/AGENTS.md -> 0 plugin-level Always-On rule files)
         └── skills/
             └── llm-review-triage/
                 ├── SKILL.md
@@ -134,7 +134,7 @@ scientific-research-skills/
 ## Installation
 
 ### Prerequisite: `uv` (for Python CLI tools)
-All CLI scripts use inline [PEP 723](https://peps.python.org/pep-0723/) metadata and manage isolated environments automatically via `uv`—no manual `pip install` or virtual environment setup required:
+All 11 standalone CLI scripts use inline [PEP 723](https://peps.python.org/pep-0723/) metadata and manage isolated environments automatically via `uv`—no manual `pip install` or virtual environment setup required (`evidence_matrix_workflow_template.py` runs inside `run_workflow`-capable hosts):
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
@@ -169,7 +169,7 @@ For **Claude Code Plugin Marketplace** users, you can also register the reposito
 
 ## Standalone CLI Quickstart (Zero API Keys Required)
 
-Every online query subcommand in `research-literature` works out of the box **without API keys**—caching HTTP responses locally in `~/.cache/research-literature/http_cache.sqlite3` and automatically falling back across **Semantic Scholar → OpenAlex → Crossref → OpenReview → arXiv LaTeX source** whenever public rate limits are encountered (`render_citation_map.py` and `compile_evidence_matrix.py` compile local JSON inputs completely offline).
+Every online query subcommand in `research-literature` works out of the box **without API keys**—caching HTTP responses locally in `~/.cache/research-literature/http_cache.sqlite3` (`--no-cache` runs purely in memory) and automatically falling back across **Semantic Scholar → OpenAlex → Crossref (DOI) → arXiv LaTeX source → OpenReview API v2** whenever public rate limits are encountered (`render_citation_map.py` and `compile_evidence_matrix.py` compile local JSON inputs completely offline).
 
 ### 1. Map Citation Lineage & Render an Interactive Graph (ResearchRabbit + Litmaps)
 ```bash
@@ -225,6 +225,7 @@ uv run "$WF_CLI/unpack_paper_corpus.py" \
 # Extract structured JSON rows per manifest entry (subagents or evidence_matrix_workflow_template.py), then compile CSV + Markdown + Booktabs .tex:
 uv run "$WF_CLI/compile_evidence_matrix.py" \
   ./literature/extractions.json \
+  --manifest ./literature/corpus/corpus_manifest.json \
   --out-dir ./literature/matrix
 ```
 
@@ -232,7 +233,7 @@ uv run "$WF_CLI/compile_evidence_matrix.py" \
 ```bash
 SCICOMP_CLI="plugins/scientific-computing/skills/scientific-computing/scripts"
 
-# Scaffold src/ + read-only data/raw/ + Google-docstring Ruff + pytest + provenance sidecar runner
+# Scaffold src/ + immutable data/raw/ (0444 files) + Google-docstring Ruff + pytest + config-hashed provenance runner
 uv run "$SCICOMP_CLI/scaffold_research_project.py" ./my-experiment --author "Your Lab"
 
 # Audit any research codebase for NaN range traps, global RNGs, mutable defaults, array truthiness, & Google Style
@@ -304,8 +305,8 @@ When installed alongside companion domain knowledge bases or Google Antigravity'
 | Companion Plugin / KB | How `scientific-research-skills` Routes & Chains Into It |
 | :--- | :--- |
 | **`neuroscience-datasets`** *(Companion KB)* | Automatically queried in **Stage 0 (`scientific-ideation`)**, **Stage 1 (`scholarly-graph-audit`)**, **Stage 2 (`scientific-computing`)**, and **Stage 3 (`scientific-figures`)** via `query_kb.py` to lock verified sample sizes ($N$), canonical holdout splits (`NSD shared1000`, `TVSD`, `FALCON`), confound/leakage guards, noise-ceiling formulas, and dataset BibTeX keys. |
-| **`scientific-literature`** *(Official Plugin + Sidecars)* | `unpack_paper_corpus.py` handles arXiv `.tar.gz` LaTeX first and `scholarly_graph.py bib-verify` runs fast deterministic `.bib`/OpenReview checks; chains into **`paper-finder` + `paper-processing`** for non-arXiv PDFs, cropped 300-PPI figures, and `.xlsx`/`.csv` supplements, **`pubmed-database` / `literature-search-biorxiv` / `europepmc`** for biomedical recall, **`citation-checker` + `citation-check-viewer`** sidecar for full-PDF claim-entailment audits, and **`dataset-curator` + `curated-dataset-viewer`** sidecar for interactive data tables. |
-| **`genomics` · `chemistry` · `structural-biology`** | Routes variant/regulatory queries (`alphagenome-*`, `gnomad`, `clinvar`, `ensembl`, `gtex`), molecular/SAR workflows (`chembl`, `pubchem`, `rdkit`, `cheminformatics-*`), and 3D biomolecular visualization (**`biomolecular-structure-viewer` Mol\* sidecar** preferred over static renders). |
+| **`scientific-literature`** *(Official Plugin + Viewers)* | `unpack_paper_corpus.py` handles arXiv `.tar.gz`/`.tex` LaTeX first and `scholarly_graph.py bib-verify` runs fast deterministic `.bib`/OpenReview checks; chains into **`paper-finder` + `paper-processing`** for non-arXiv PDFs, cropped 300-PPI figures, and `.xlsx`/`.csv` supplements, **`pubmed-database` / `literature-search-biorxiv` / `literature-search-europepmc`** for biomedical recall, **`citation-checker`** (+ `citation-check-viewer` when supported by host IDE) for full-PDF claim-entailment audits, and **`dataset-curator`** (+ `curated-dataset-viewer` when supported by host IDE) for interactive data tables. |
+| **`genomics` · `chemistry` · `structural-biology`** | Routes variant/regulatory queries (`alphagenome-*`, `gnomad`, `clinvar`, `ensembl`, `gtex`), molecular/SAR workflows (`chembl`, `pubchem`, `rdkit`, `cheminformatics-*`), and 3D biomolecular visualization (**`biomolecular-structure-viewer` Mol\*** preferred when supported by host IDE, with `pymol` static fallback). |
 
 ---
 
@@ -317,7 +318,7 @@ The rules, workflows, and presets in this repository are clean-room operationali
   - John R. Platt, *"Strong Inference,"* *Science* 146(3642), 347–353 (1964, `10.1126/science.146.3642.347`).
   - Richard W. Hamming, *"You and Your Research,"* Bell Communications Research Colloquium Seminar (March 7, 1986).
   - Uri Alon, *"How To Choose a Good Scientific Problem,"* *Molecular Cell* 35(6), 726–728 (2009, `10.1016/j.molcel.2009.09.013`).
-  - Zachary C. Lipton & Jacob Steinhardt, *"Troubling Trends in Machine Learning Scholarship,"* *ACM Queue* 17(1), 45–77 (2019, `arXiv:1807.03341`).
+  - Zachary C. Lipton & Jacob Steinhardt, *"Troubling Trends in Machine Learning Scholarship,"* *ICML Debates* (2018) / *ACM Queue* 17(1), 45–77 (2019, `arXiv:1807.03341`).
   - Chenglei Si, Diyi Yang & Tatsunori Hashimoto, *"Can LLMs Generate Novel Research Ideas? A Large-Scale Human Study with 100+ NLP Researchers,"* *ICLR* (2025, `arXiv:2409.04109`).
 
 - **Scientific Computing, Reproducibility & Python Engineering**:
@@ -338,7 +339,7 @@ The rules, workflows, and presets in this repository are clean-room operationali
   - Nicolas P. Rougier, Michael Droettboom & Philip E. Bourne, *"Ten Simple Rules for Better Figures,"* *PLOS Computational Biology* 10(9): e1003833 (2014, CC BY 4.0).
   - Masataka Okabe & Kei Ito, *Color Universal Design (CUD)* palette (2008).
 - **Open Scholarly Infrastructure**:
-  - [Semantic Scholar Academic Graph & Recommendations API](https://www.semanticscholar.org/product/api) (AI2 / SPECTER2), [OpenAlex](https://openalex.org/), [Crossref REST API & Retraction Watch](https://www.crossref.org/documentation/retrieve-metadata/rest-api/), and [arXiv](https://info.arxiv.org/help/api/index.html). Please respect each provider's API terms of service and individual paper licenses.
+  - [Semantic Scholar Academic Graph & Recommendations API](https://www.semanticscholar.org/product/api) (AI2 / SPECTER2), [OpenAlex](https://openalex.org/), [Crossref REST API & Retraction Watch](https://www.crossref.org/documentation/retrieve-metadata/rest-api/), [OpenReview API v2](https://docs.openreview.net/), and [arXiv](https://info.arxiv.org/help/api/index.html). Please respect each provider's API terms of service and individual paper licenses.
 
 ---
 

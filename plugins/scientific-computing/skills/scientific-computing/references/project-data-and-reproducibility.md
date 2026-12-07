@@ -16,7 +16,7 @@ Divide research into repositories by **code and data overlap**: separate efforts
 ├── CONTRIBUTING.md           # Environment setup, smoke-test command, and contribution checklist
 ├── pyproject.toml            # Explicit dependencies + Ruff (Google style) + pytest config (locked via uv.lock)
 ├── data/
-│   ├── raw/                  # STRICTLY READ-ONLY original data (chmod a-w) + source/download provenance README
+│   ├── raw/                  # IMMUTABLE original data (0444 file perms + read-only workflow rule) + provenance README
 │   └── processed/            # Non-destructively cleaned, tidy analysis-ready datasets
 ├── src/
 │   └── <package_name>/       # Core reusable "scientific guts" (importable, unit-tested modules; zero CLI bloat)
@@ -45,7 +45,7 @@ Divide research into repositories by **code and data overlap**: separate efforts
 ## 2. Scientific Data Management & Tidy Data (Wilson 2017 §1 · Wilson 2014 §4.1)
 
 1. **Raw Data Immutability (`1a`)**:
-   - Never hand-edit or overwrite raw files. Lock permissions (`chmod a-w data/raw/*`). If raw data lives in an external multi-TB archive (e.g., `/srv/ml/datasets` or public repositories), commit a script + manifest recording exact URLs, version tags, download timestamps, and SHA-256 checksums instead of duplicating TB-scale files.
+   - Never hand-edit, overwrite, or target `data/raw/` as an output path. Lock committed raw fixture files (`chmod 0444 data/raw/*`; note POSIX directory write bits still govern creating/unlinking files unless the directory itself or mount is locked, so enforce read-only raw paths in code reviews and tests). If raw data lives in an external multi-TB archive, commit a manifest recording exact URLs, version tags, download timestamps, and SHA-256 checksums.
 2. **Open Formats & Self-Explaining Schemas (`1b`, `4.1`)**:
    - Prefer open, non-proprietary, long-lived formats: **`CSV` / `Parquet`** (tabular), **`JSON` / `YAML`** (configs/graphs/metadata), **`HDF5` / `Zarr` / `Safetensors`** (dense arrays/weights).
    - Replace cryptic codes (`var1`, `treat=1/2`) with self-explaining snake_case (`reaction_latency_ms`, `treatment_group="control"|"stimulated"`).
@@ -67,12 +67,12 @@ Divide research into repositories by **code and data overlap**: separate efforts
    - Express pipeline stages via a `Makefile`, `justfile`, or top-level driver script so `make all` (or `uv run scripts/run_pipeline.py`) regenerates cleaned data → statistical summaries → figures/tables end-to-end.
    - **Never Toggle Behavior by Commenting/Uncommenting Code (`2h`)**: Control ablations, seeds, and regimes exclusively through CLI flags or versioned YAML/TOML/dataclass configs.
 2. **Automatic Provenance Sidecars**:
-   - Alongside every generated result file (`results/tables/main_metrics.json`), automatically write a machine-readable provenance record (matching `build_provenance_record()` in `scaffold_research_project.py`) capturing:
+   - Alongside every generated result file (using config-hashed stems such as `results/intermediate/ornstein_uhlenbeck_seed42_a1b2c3d4.csv` so parameter sweeps never overwrite earlier runs), atomically write a machine-readable provenance record (`build_provenance_record()` in `scaffold_research_project.py`) capturing:
      - `timestamp_utc`, `run_name`, and nested `git: {"commit": ..., "dirty": ...}` (`git status --porcelain`),
-     - Full resolved `config` / CLI arguments and explicit `seed`,
+     - Full resolved `config`, explicit `cli_args`, and `seed`,
      - `python_version`, `platform`, and key `library_versions` (`numpy`, `scipy`, `torch`, `jax`),
      - `input_sha256` digests (or dataset version IDs) of input files.
-   - *Downstream Bridge*: This provenance sidecar directly feeds `scientific-figures` (repeatable plotting) and `scientific-writing` (`Lock Hard Assets` with zero unverified numbers!).
+   - *Downstream Bridge*: Aggregate provenance-stamped `results/` summaries into `metrics_registry.json` (`compile_manuscript_metrics.py init-template`) to lock Stage-3 macros and tables with zero hand-typed numbers.
 
 ---
 

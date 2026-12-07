@@ -1,6 +1,6 @@
-# LLM Review Triage & Soul Guard (`v2.8.0`)
+# LLM Review Triage & Soul Guard (`v2.9.0`)
 
-Standalone, **strictly on-demand** plugin (`0` bytes of Always-On `rules/AGENTS.md` overhead; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
+Standalone, **strictly on-demand** plugin (`0` plugin-level Always-On `rules/AGENTS.md` files; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
 
 ## Why Frontier Reasoning-Model Reviews Need an Area-Chair Filter
 
@@ -18,5 +18,5 @@ Modern frontier reasoning models have full-manuscript context and strong technic
    - **Anti-Defensive-Writing Charter**: Enforces **Exact Domain/Equation Scoping over Cowardly Qualifier Chains**, **Single-Locus Caveat Containment**, and **Multi-Round Contractive Drift Hard-Stops**.
 2. **Deterministic Diff, Review-Citation & Triage Auditor (`scripts/audit_review_and_hedging.py`)**:
    - `verify-review <review.md> --tex <dir> --bib <refs.bib> --strict`: Fact-checks reviewer `Author (Year)` citations and `"..."` manuscript quotes before Stage-A triage.
-   - `diff-audit <before> <after> --lock-invariants --strict`: Quantifies English & Chinese hedge-word surges, stacked qualifier chains (`might potentially appear to...` / `在一定程度上可能似乎...`), apologetic reviewer-appeasement scar tissue, dropped `\cite`/`\ref`/numbers/equations, Abstract/Intro hook dilution, and word-count bloat.
+   - `diff-audit <before> <after> --lock-invariants --strict`: Quantifies combined, English, and Chinese hedge-density surges, clause-level stacked qualifier chains (`might potentially appear to...` / `在一定程度上可能似乎...`), apologetic reviewer-appeasement scar tissue, length bloat, and dropped `\cite`/`\parencites`, `\ref`/`\label`, `\Metric`, unit-attached numbers, or inline/display math invariants.
    - `init-ledger` / `summarize-ledger`: Enforces per-comment `critical_audit` presence, blocks sycophantic agreement clichés and compromise edits on rejected comments, checks round discipline, and compiles a Markdown **Area-Chair Action Brief**.

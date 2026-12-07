@@ -92,9 +92,11 @@ SELF_UNDERMINING_RE = re.compile(
 CITE_CMD_RE = re.compile(
     r"\\(?:cite|Cite|citep|Citep|citet|Citet|citealt|Citealt|citealp|Citealp|"
     r"citeauthor|Citeauthor|citeyear|citeyearpar|autocite|Autocite|autocites|Autocites|"
-    r"parencite|Parencite|parencites|textcite|Textcite|textcites|footcite|footcitetext|"
-    r"smartcite|supercite|nocite)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
+    r"parencite|Parencite|parencites|textcite|Textcite|textcites|cites|Cites|"
+    r"footcite|footcitetext|smartcite|supercite|nocite)\*?"
+    r"((?:\s*\[[^\]]*\])*\s*\{[^}]+\}(?:(?:\s*\[[^\]]*\])*\s*\{[^}]+\})*)"
 )
+CITE_BRACE_GROUP_RE = re.compile(r"\{([^}]+)\}")
 PANDOC_CITE_BLOCK_RE = re.compile(r"\[([^\[\]]*@[A-Za-z0-9_:-][^\[\]]*)\]")
 PANDOC_CITE_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])@([A-Za-z0-9_:-]+)")
 LABEL_CMD_RE = re.compile(r"\\label\{([^}]+)\}")
@@ -103,6 +105,10 @@ REF_CMD_RE = re.compile(
 )
 METRIC_CMD_RE = re.compile(r"\\Metric\{([^}]+)\}")
 INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$|\\\((.+?)\\\)")
+DISPLAY_MATH_RE = re.compile(
+    r"(?:\\\[(.*?)\\\]|\$\$(.*?)\$\$|\\begin\{(?:equation|align|gather|multline)\*?\}(.*?)\\end\{(?:equation|align|gather|multline)\*?\})",
+    re.DOTALL,
+)
 CAUSAL_VERB_RE = re.compile(
     r"\b(?:causes?|eliminates?|prevents?|guarantees?|proves?)\b",
     re.IGNORECASE,
@@ -153,7 +159,7 @@ ABSTRACT_MD_RE = re.compile(
 )
 
 _STARTER_LEDGER: dict[str, Any] = {
-    "manuscript_title": "Replace with your manuscript title",
+    "manuscript_title": "Streaming Residual Key Sketching for Multi-Hop Long-Context Retrieval",
     "soul_anchor": {
         "core_thesis_kabt": (
             "Score-accumulating KV eviction drops dormant multi-hop bridge keys [BUT]; "
@@ -193,7 +199,7 @@ _STARTER_LEDGER: dict[str, Any] = {
                 "first_order_impact": "Zero impact on validity of the 7B-14B text-decoder mechanism claim.",
                 "survives_scrutiny": False,
             },
-            "bucket": "IGNORE_LIMITATION_BOOMERANG",
+            "bucket": "REJECTED_AT_AUDIT",
             "pathology_tag": "LIMITATION_BOOMERANG",
             "objective_bug": False,
             "rationale": "Failed Q3 (Limitation Boomerang): weaponizes an already-transparent boundary.",
@@ -209,7 +215,7 @@ _STARTER_LEDGER: dict[str, Any] = {
                 "first_order_impact": "Negative impact: obeying would inject stacked hedges and obscure empirical effect size.",
                 "survives_scrutiny": False,
             },
-            "bucket": "IGNORE_OVERTHINKING_OR_HEDGE",
+            "bucket": "REJECTED_AT_AUDIT",
             "pathology_tag": "DEFENSIVE_HEDGING_TRAP",
             "objective_bug": False,
             "rationale": "Failed Q2 & Q5: formalist hedging demand that would degrade prose clarity.",
@@ -220,7 +226,8 @@ _STARTER_LEDGER: dict[str, Any] = {
 
 
 _NEGATION_PREFIX_RE = re.compile(
-    r"(?:\b(?:no|not|never|neither|nor|without\s+any|free\s+of|verified\s+absent)\b|并无|未发现|不存在|并非)\s*(?:[A-Za-z_]+\s+){0,3}$",
+    r"(?:\b(?:no|not|never|neither|nor|without\s+any|free\s+of|verified\s+absent)\b|并无|未发现|不存在|并非)"
+    r"(?!\s*(?:to\s+)?(?:note|mention|disclose|report|acknowledge|admit)\b)\s*(?:[A-Za-z_]+\s+){0,3}$",
     re.IGNORECASE,
 )
 _URL_CMD_SPAN_RE = re.compile(r"\\(?:url|href)\{[^{}]*\}")
@@ -228,9 +235,10 @@ _LATEX_DOC_HINT_RE = re.compile(
     r"\\(?:documentclass|begin\{|end\{|section\*?\{|cite\w*\{|label\{|ref\{|Metric\{)"
 )
 _AUTHOR_YEAR_REVIEW_RE = re.compile(
-    r"\b([A-Z][a-zA-Z'`-]{2,28})(?:\s+(?:et\s+al\.?|and\s+[A-Z][a-zA-Z'`-]{2,28}))?\s*\(((?:19|20)\d{2}[a-z]?)\)"
+    r"\b([A-Z][a-zA-Z'`-]{1,28})(?:\s+(?:et\s+al\.?|and\s+[A-Z][a-zA-Z'`-]{1,28}))?\s*\(((?:19|20)\d{2}[a-z]?)\)"
 )
 _AUTHOR_STOPWORDS = frozenset({
+    "In", "On", "At", "To", "By", "Of", "As", "Or", "If", "We", "It", "No", "An", "Vs", "Eq",
     "Table", "Figure", "Section", "Appendix", "Equation", "Algorithm", "Theorem",
     "Lemma", "Proposition", "Corollary", "Protocol", "Round", "Stage", "Model",
     "Dataset", "Benchmark", "Baseline", "Method", "January", "February", "March",
@@ -364,9 +372,11 @@ def _extract_invariant_counters(
     folded = _fold_text(clean_text)
     cites: collections.Counter[str] = collections.Counter()
     for m_cite in CITE_CMD_RE.finditer(folded):
-        for raw_k in m_cite.group(1).split(","):
-            if raw_k.strip():
-                cites[raw_k.strip()] += 1
+        for grp in CITE_BRACE_GROUP_RE.findall(m_cite.group(1)):
+            for raw_k in grp.split(","):
+                ck = raw_k.strip()
+                if ck and ck != "*":
+                    cites[ck] += 1
     for m_pb in PANDOC_CITE_BLOCK_RE.finditer(folded):
         for m_pk in PANDOC_CITE_KEY_RE.finditer(m_pb.group(1)):
             cites[m_pk.group(1).strip()] += 1
@@ -382,16 +392,21 @@ def _extract_invariant_counters(
     metrics = collections.Counter(
         m.group(1).strip() for m in METRIC_CMD_RE.finditer(folded) if m.group(1).strip()
     )
+    without_display = DISPLAY_MATH_RE.sub(" ", folded)
     inline_math = collections.Counter(
         re.sub(r"\s+", "", (m.group(1) or m.group(2) or ""))
-        for m in INLINE_MATH_RE.finditer(folded)
+        for m in INLINE_MATH_RE.finditer(without_display)
         if (m.group(1) or m.group(2) or "").strip()
     )
+    for m_dm in DISPLAY_MATH_RE.finditer(folded):
+        dm_body = re.sub(r"\s+", "", (m_dm.group(1) or m_dm.group(2) or m_dm.group(3) or ""))
+        if dm_body:
+            inline_math[f"display:{dm_body}"] += 1
     stripped = re.sub(
-        r"\\(?:[A-Za-z]*cite[A-Za-z]*|label|ref|cref|Cref|autoref|Autoref|eqref|pageref|nameref|Metric)\*?(?:\[[^\]]*\])*\{[^}]*\}",
+        r"\\(?:[A-Za-z]*cite[A-Za-z]*|label|ref|cref|Cref|autoref|Autoref|eqref|pageref|nameref|Metric)\*?(?:\s*\[[^\]]*\])*(?:\s*\{[^}]*\})+",
         " ",
         folded,
-    )
+    ).replace(r"\%", "%")
     nums = collections.Counter(
         m.group(0).replace(",", "") for m in NUM_TOKEN_RE.finditer(stripped)
     )
@@ -437,7 +452,6 @@ def compute_token_conservation(
     )
     return {
         "dropped_citations": dropped_cites,
-        "dropped_labels_or_macros": sorted(dropped_labels + dropped_metrics),
         "dropped_labels": dropped_labels,
         "dropped_refs": dropped_refs,
         "dropped_metrics": dropped_metrics,
@@ -550,6 +564,36 @@ def _extract_novel_after_spans(clean_before: str, clean_after: str) -> list[tupl
     return novel
 
 
+def _compute_bilingual_hedge_metrics(clean_before: str, clean_after: str) -> dict[str, Any]:
+    """Computes combined, English-word, and Chinese-character hedge density metrics."""
+    units_before, units_after = count_units(clean_before), count_units(clean_after)
+    hedges_before, hedges_after = count_hedges(clean_before), count_hedges(clean_after)
+    density_before = round(100.0 * hedges_before / units_before, 3)
+    density_after = round(100.0 * hedges_after / units_after, 3)
+    en_words_b = max(1, len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", clean_before)))
+    en_words_a = max(1, len(re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", clean_after)))
+    zh_chars_b = max(1, len(re.findall(r"[\u4e00-\u9fff]", clean_before)))
+    zh_chars_a = max(1, len(re.findall(r"[\u4e00-\u9fff]", clean_after)))
+    en_hedges_b, en_hedges_a = len(EN_HEDGE_RE.findall(clean_before)), len(EN_HEDGE_RE.findall(clean_after))
+    zh_hedges_b, zh_hedges_a = len(ZH_HEDGE_RE.findall(clean_before)), len(ZH_HEDGE_RE.findall(clean_after))
+    return {
+        "units_before": units_before,
+        "units_after": units_after,
+        "length_growth_pct": round(100.0 * (units_after - units_before) / units_before, 2),
+        "hedges_before": hedges_before,
+        "hedges_after": hedges_after,
+        "hedge_density_per_100_before": density_before,
+        "hedge_density_per_100_after": density_after,
+        "combined_hedge_density_per_100_units_before": density_before,
+        "combined_hedge_density_per_100_units_after": density_after,
+        "en_hedge_density_per_100_words_before": round(100.0 * en_hedges_b / en_words_b, 3),
+        "en_hedge_density_per_100_words_after": round(100.0 * en_hedges_a / en_words_a, 3),
+        "zh_hedge_density_per_100_chars_before": round(100.0 * zh_hedges_b / zh_chars_b, 3),
+        "zh_hedge_density_per_100_chars_after": round(100.0 * zh_hedges_a / zh_chars_a, 3),
+        "hedge_density_delta": round(density_after - density_before, 3),
+    }
+
+
 def run_diff_audit(
     before_text: str,
     after_text: str,
@@ -566,16 +610,26 @@ def run_diff_audit(
     )
     clean_before = strip_comments(before_text, is_tex=tex_mode)
     clean_after = strip_comments(after_text, is_tex=tex_mode)
-    units_before, units_after = count_units(clean_before), count_units(clean_after)
-    hedges_before, hedges_after = count_hedges(clean_before), count_hedges(clean_after)
-    density_before = round(100.0 * hedges_before / units_before, 3)
-    density_after = round(100.0 * hedges_after / units_after, 3)
+    metrics = _compute_bilingual_hedge_metrics(clean_before, clean_after)
 
     added_lines = _extract_novel_after_spans(clean_before, clean_after)
-    findings = audit_added_lines(added_lines)
+    before_clauses = set(split_clauses(clean_before))
+    novel_clauses = [(1, cl) for cl in split_clauses(clean_after) if cl not in before_clauses]
+    clause_hedge_findings = [
+        f for f in audit_added_lines(novel_clauses) if f["code"] == "STACKED_HEDGE_CHAIN"
+    ]
+    line_findings = [
+        f for f in audit_added_lines(added_lines) if f["code"] != "STACKED_HEDGE_CHAIN"
+    ]
+    findings = clause_hedge_findings + line_findings
     findings.extend(
         _macro_diff_warnings(
-            clean_before, clean_after, units_before, units_after, density_before, density_after
+            clean_before,
+            clean_after,
+            metrics["units_before"],
+            metrics["units_after"],
+            metrics["hedge_density_per_100_before"],
+            metrics["hedge_density_per_100_after"],
         )
     )
     conservation = compute_token_conservation(clean_before, clean_after, protected_terms)
@@ -590,16 +644,7 @@ def run_diff_audit(
     warnings = sum(1 for f in findings if f["severity"] == "WARNING")
     return {
         "clean": errors == 0 and warnings == 0,
-        "metrics": {
-            "units_before": units_before,
-            "units_after": units_after,
-            "length_growth_pct": round(100.0 * (units_after - units_before) / units_before, 2),
-            "hedges_before": hedges_before,
-            "hedges_after": hedges_after,
-            "hedge_density_per_100_before": density_before,
-            "hedge_density_per_100_after": density_after,
-            "hedge_density_delta": round(density_after - density_before, 3),
-        },
+        "metrics": metrics,
         "token_conservation": conservation,
         "counts": {"errors": errors, "warnings": warnings},
         "findings": findings,
@@ -608,20 +653,58 @@ def run_diff_audit(
 
 
 def _normalize_for_quote_match(text: str, *, is_tex: bool = True) -> str:
-    """Normalizes LaTeX/Markdown text into flat lowercase words for verbatim quote verification."""
+    """Normalizes LaTeX/Markdown text while preserving relational math operators (`<=`, `>=`, `!=`)."""
     folded = _fold_text(strip_comments(text, is_tex=is_tex))
     folded = folded.replace(r"\%", "%").replace("---", "-").replace("--", "-").replace("~", " ")
+    for tex_op, sym in (
+        (r"\leq", " <= "),
+        (r"\le", " <= "),
+        (r"\geq", " >= "),
+        (r"\ge", " >= "),
+        (r"\neq", " != "),
+        (r"\ne", " != "),
+        (r"\pm", " +- "),
+        (r"\times", " x "),
+        ("≤", " <= "),
+        ("≥", " >= "),
+        ("≠", " != "),
+    ):
+        folded = re.sub(re.escape(tex_op) + (r"\b" if tex_op.startswith("\\") else ""), sym, folded)
     folded = re.sub(r"\\(?:textbf|textit|emph|texttt|textrm)\{([^{}]*)\}", r"\1", folded)
     folded = re.sub(r"\\[A-Za-z]+\*?", " ", folded)
     folded = re.sub(r"[{}$`*_]+", " ", folded)
     return re.sub(r"\s+", " ", folded).strip().lower()
 
 
-def _extract_unverified_author_years(review_text: str, combined_lower: str) -> list[dict[str, str]]:
+def _author_year_is_grounded(s_ascii: str, y_digits: str, ms_ascii: str, bib_ascii: str) -> bool:
+    """Verifies `(surname, year)` co-occurs in the same `.bib` entry or within a 55-char citation window."""
+    if not s_ascii:
+        return False
+    s_word_re = re.compile(rf"\b{re.escape(s_ascii)}\b")
+    y_word_re = re.compile(rf"\b{re.escape(y_digits)}[a-z]?\b")
+    # 1. Check individual BibTeX entries (`@type{key, ...}`)
+    for ent_m in re.finditer(r"@\w+\s*[{(](.*?)(?=\n\s*@\w+\s*[{(]|\Z)", bib_ascii, flags=re.DOTALL):
+        block = ent_m.group(1)
+        if y_word_re.search(block) and s_word_re.search(block):
+            return True
+    # 2. Check cite keys like `\cite{smith2020...}` or local 55-char prose citation windows
+    if re.search(rf"\\(?:[a-z]*cite[a-z]*)\*?(?:\[[^\]]*\])*\{{[^}}]*{re.escape(s_ascii)}[^}}]*{re.escape(y_digits)}", ms_ascii):
+        return True
+    for sm in s_word_re.finditer(ms_ascii):
+        win = ms_ascii[max(0, sm.start() - 25) : min(len(ms_ascii), sm.end() + 55)]
+        if y_word_re.search(win):
+            return True
+    return False
+
+
+def _extract_unverified_author_years(
+    review_text: str, manuscript_tex: str, bib_text: str
+) -> list[dict[str, str]]:
     """Detects `Author (Year)` / `Author et al. (Year)` review citations absent from manuscript/bib."""
     unverified: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
-    norm_hay = unicodedata.normalize("NFKD", combined_lower).encode("ascii", "ignore").decode("ascii")
+    ms_ascii = unicodedata.normalize("NFKD", manuscript_tex.lower()).encode("ascii", "ignore").decode("ascii")
+    bib_ascii = unicodedata.normalize("NFKD", bib_text.lower()).encode("ascii", "ignore").decode("ascii")
     for am in _AUTHOR_YEAR_REVIEW_RE.finditer(review_text):
         surname, year = am.group(1), am.group(2)
         if surname in _AUTHOR_STOPWORDS:
@@ -632,7 +715,7 @@ def _extract_unverified_author_years(review_text: str, combined_lower: str) -> l
         seen.add(key)
         s_ascii = unicodedata.normalize("NFKD", surname.lower()).encode("ascii", "ignore").decode("ascii")
         y_digits = year[:4]
-        if s_ascii and s_ascii in norm_hay and y_digits in norm_hay:
+        if _author_year_is_grounded(s_ascii, y_digits, ms_ascii, bib_ascii):
             continue
         unverified.append({
             "citation": am.group(0),
@@ -644,7 +727,7 @@ def _extract_unverified_author_years(review_text: str, combined_lower: str) -> l
 
 
 def verify_external_review(
-    review_text: str, manuscript_tex: str, bib_text: str = ""
+    review_text: str, manuscript_tex: str, bib_text: str = "", *, bib_provided: bool = False
 ) -> dict[str, Any]:
     """Cross-checks external AI review quotes and recommended citations against manuscript truth."""
     tex_mode = bool(_LATEX_DOC_HINT_RE.search(manuscript_tex))
@@ -681,12 +764,13 @@ def verify_external_review(
     })
     already_cited = [eid for eid in ext_ids if eid.lower().replace("arxiv:", "") in combined_bib_tex]
     needs_bib_verify = [eid for eid in ext_ids if eid not in already_cited]
-    unverified_ay = _extract_unverified_author_years(review_text, combined_bib_tex)
+    unverified_ay = _extract_unverified_author_years(review_text, manuscript_tex, bib_text)
+    check_novel_ids = bib_provided or bool(bib_text.strip())
     is_clean = (
         len(unverified_quotes) == 0
         and len(already_cited) == 0
         and len(unverified_ay) == 0
-        and (not bib_text.strip() or len(needs_bib_verify) == 0)
+        and (not check_novel_ids or len(needs_bib_verify) == 0)
     )
     return {
         "clean": is_clean,
@@ -776,9 +860,15 @@ def _audit_single_comment(
     """Validates one triaged review comment across Stage A and Stage B."""
     if not isinstance(item, Mapping):
         return [_issue("INVALID_COMMENT_ENTRY", f"Each entry in `comments` must be a JSON object, got {type(item).__name__}.")]
-    cid = str(item.get("id") or "unnamed")
-    bucket = str(item.get("bucket") or "")
+    raw_id = item.get("id")
+    raw_sum = item.get("summary")
+    cid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else "unnamed"
+    bucket = item.get("bucket").strip() if isinstance(item.get("bucket"), str) else ""
     issues = _audit_critical_scrutiny_block(item, cid, bucket)
+    if not isinstance(raw_id, str) or not raw_id.strip():
+        issues.append(_issue("MISSING_COMMENT_ID", "Each comment must provide a non-empty string `id`."))
+    if not isinstance(raw_sum, str) or len(raw_sum.strip()) < 10:
+        issues.append(_issue("MISSING_COMMENT_SUMMARY", f"Comment `{cid}` must provide a string `summary` (>=10 chars)."))
     obj_bug = _strict_opt_bool(item, "objective_bug", cid, issues)
     fatal_flag = _strict_opt_bool(item, "fatal_falsification", cid, issues)
 
@@ -787,7 +877,10 @@ def _audit_single_comment(
     else:
         by_bucket[bucket] += 1
 
-    plan = str(item.get("planned_action") or "")
+    raw_plan = item.get("planned_action")
+    plan = raw_plan.strip() if isinstance(raw_plan, str) else ""
+    if bucket in ACCEPTED_BUCKETS and (len(plan) < 8 or plan.lower() in NO_OP_PLANS):
+        issues.append(_issue("MISSING_PLANNED_ACTION", f"Accepted comment `{cid}` requires a concrete `planned_action` string (>=8 chars)."))
     crit = item.get("critical_audit") if isinstance(item.get("critical_audit"), Mapping) else {}
     is_fatal = fatal_flag or _has_affirmative_self_falsification(
         f"{item.get('summary', '')}. {crit.get('manuscript_fact_check', '')}"
@@ -816,6 +909,23 @@ def _parse_round_index(soul: Mapping[str, Any], issues: list[dict[str, str]]) ->
     return raw_r
 
 
+def _validate_ledger_soul_and_title(
+    payload: Mapping[str, Any], soul: Mapping[str, Any], issues: list[dict[str, str]]
+) -> int:
+    """Validates manuscript title, `disclosed_limitations`, `core_thesis_kabt`, and `round_index`."""
+    raw_title = payload.get("manuscript_title")
+    ms_title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if ms_title.lower().startswith("replace with your"):
+        issues.append(_issue("UNEDITED_TEMPLATE_TITLE", "`manuscript_title` still uses starter placeholder text.", severity="WARNING"))
+    raw_lims = soul.get("disclosed_limitations")
+    if raw_lims is not None and (not isinstance(raw_lims, list) or any(not isinstance(x, str) for x in raw_lims)):
+        issues.append(_issue("INVALID_DISCLOSED_LIMITATIONS", "`soul_anchor.disclosed_limitations` must be a list of strings."))
+    thesis = str(soul.get("core_thesis_kabt") or soul.get("core_thesis") or "").strip()
+    if len(thesis) < 25:
+        issues.append(_issue("MISSING_SOUL_ANCHOR", "`soul_anchor.core_thesis_kabt` must be locked (>=25 chars) before triaging comments."))
+    return _parse_round_index(soul, issues)
+
+
 def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
     """Audits an Area-Chair review triage ledger for two-stage scrutiny and soul lock."""
     if not isinstance(payload, Mapping):
@@ -828,10 +938,7 @@ def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
         }
     soul = payload.get("soul_anchor") if isinstance(payload.get("soul_anchor"), Mapping) else {}
     issues: list[dict[str, str]] = []
-    thesis = str(soul.get("core_thesis_kabt") or soul.get("core_thesis") or "").strip()
-    if len(thesis) < 25:
-        issues.append(_issue("MISSING_SOUL_ANCHOR", "`soul_anchor.core_thesis_kabt` must be locked (>=25 chars) before triaging comments."))
-    round_idx = _parse_round_index(soul, issues)
+    round_idx = _validate_ledger_soul_and_title(payload, soul, issues)
     raw_comments = payload.get("comments")
     comments = raw_comments if isinstance(raw_comments, list) else []
     if not isinstance(raw_comments, list) or not comments:
@@ -895,13 +1002,15 @@ def render_ledger_markdown(
     """Renders a Two-Stage Area-Chair Triage Markdown brief for author sign-off."""
     soul = payload.get("soul_anchor") if isinstance(payload.get("soul_anchor"), Mapping) else {}
     comments = payload.get("comments") if isinstance(payload.get("comments"), list) else []
+    raw_lims = soul.get("disclosed_limitations")
+    safe_lims = [str(x) for x in raw_lims] if isinstance(raw_lims, list) else ([str(raw_lims)] if raw_lims else [])
     lines = [
         f"# Area-Chair LLM Review Triage Brief — {report['manuscript_title']} (Round {report['round_index']})",
         "",
         "## 1. Locked Manuscript Soul & Disclosed Scope",
         f"- **Core Thesis (`kABT`)**: {soul.get('core_thesis_kabt') or soul.get('core_thesis') or ''}",
         f"- **Paper Archetype**: `{soul.get('paper_archetype') or soul.get('paper_genre') or ''}`",
-        f"- **Already-Disclosed Limitations**: {'; '.join(str(x) for x in (soul.get('disclosed_limitations') or []))}",
+        f"- **Already-Disclosed Limitations**: {'; '.join(safe_lims)}",
         "",
         "## 2. Stage-A Item-by-Item Critical Cross-Examination Log",
         "",
@@ -1014,9 +1123,9 @@ def _dispatch_audit_command(args: argparse.Namespace) -> dict[str, Any]:
             payload = json.load(handle)
         report = summarize_triage_ledger(payload)
         if args.markdown_out is not None and not (args.strict and not report["clean"]):
+            md_content = render_ledger_markdown(payload, report)
             args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
-            with args.markdown_out.open("w", encoding="utf-8") as handle:
-                handle.write(render_ledger_markdown(payload, report))
+            args.markdown_out.write_text(md_content, encoding="utf-8")
         return report
     if args.command == "verify-review":
         if not args.review_file.is_file():
@@ -1026,7 +1135,7 @@ def _dispatch_audit_command(args: argparse.Namespace) -> dict[str, Any]:
         rev_txt = args.review_file.read_text(encoding="utf-8", errors="ignore")
         ms_txt = _read_tex_bundle(args.tex)
         bib_txt = args.bib.read_text(encoding="utf-8", errors="ignore") if args.bib else ""
-        report = verify_external_review(rev_txt, ms_txt, bib_txt)
+        report = verify_external_review(rev_txt, ms_txt, bib_txt, bib_provided=(args.bib is not None))
         err_n = len(report["unverified_reviewer_quotes"]) + len(report["unverified_author_year_citations"])
         if args.bib is not None:
             err_n += len(report["external_recommended_ids_to_verify"])

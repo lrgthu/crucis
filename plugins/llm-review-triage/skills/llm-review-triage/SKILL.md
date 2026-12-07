@@ -23,7 +23,7 @@ description: >-
 | **1. Scaffold & validate 2-stage triage ledger** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" init-ledger ./reviews/ledger.json` (alias `init-template`) $\to$ `summarize-ledger ./reviews/ledger.json --markdown-out ./reviews/brief.md --strict` |
 | **2. Audit post-edit prose diff & invariants** | [anti-hedging-and-soul-preservation.md](./references/anti-hedging-and-soul-preservation.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" diff-audit before.tex after.tex --lock-invariants --strict` |
 
-*(Write outputs to workspace subdirectories or `<Artifact Directory Path>/scratch/`—never `/tmp`.)*
+*(Write outputs to workspace subdirectories or your session scratch directory—never `/tmp`.)*
 
 ---
 
@@ -38,7 +38,7 @@ description: >-
 
 ### Pre-Gate 0: Lock Soul, Genre, External Scope & Round Cap
 Record in `soul_anchor`: (1) **`core_thesis_kabt`** (`kABT` + Dobzhansky spine), (2) **`paper_archetype`**, (3) **`disclosed_limitations`** (external scope boundaries only), (4) **`appendix_vs_abstract_verified`** (`true`, or `false` only when paired with an approved `PIVOT_GENRE_OR_THESIS`), and (5) **`round_index`**:
-- `round_index == 1`: surviving high-ROI substance (`DO_NOW_SUBSTANCE`, `CLARIFY_STRUCTURALLY`, `PIVOT_GENRE_OR_THESIS`); `round_index == 2`: objective math/code/metric bugs (`objective_bug = true`) only (`ROUND_2_NON_BUG_EDIT`); `round_index >= 3`: **HARD CONVERGENCE STOP** (`ROUND_3_DRIFT_RISK`, overridden **only** by `objective_bug = true` or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
+- `round_index == 1`: surviving high-ROI substance (`DO_NOW_SUBSTANCE`, `CLARIFY_STRUCTURALLY`, `PIVOT_GENRE_OR_THESIS`); `round_index == 2`: objective math/code/metric bugs (`objective_bug = true`) or fatal self-falsification pivots (`PIVOT_GENRE_OR_THESIS`) only (`ROUND_2_NON_BUG_EDIT`); `round_index >= 3`: **HARD CONVERGENCE STOP** (`ROUND_3_DRIFT_RISK`, overridden **only** by `objective_bug = true` or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
 - **Anti-Monoculture Law**: Never run `>2` full-repo AI critique loops in one model family; pair deterministic CLIs with **1 isolated cross-family pure-PDF blind pass** (`lint_manuscript_visuals.py --stage-blind-pdf-pack`).
 
 ### Stage A: Per-Comment Q1–Q5 Cross-Examination (Zero Edit Planning!)
@@ -48,7 +48,7 @@ Run `verify-review` first to catch fabricated reviewer `Author (Year)` citations
 3. **Q3 — External Scope & Genre Immunity**: Was this external boundary already disclosed honestly without Abstract overclaiming (`LIMITATION_BOOMERANG`), or does it violate our genre (`GENRE_MISMATCH`)?
 4. **Q4 — First-Order Causal Flip Test**: Is there a `>10%` chance this reverses a primary conclusion, rather than measure-zero overthinking (`OVERTHINKING_NITPICK`)?
 5. **Q5 — Soul & ROI Gate**: Does fixing it yield high `Signal / (Compute + Prose Cost)` without blunting the `kABT` (`LOW_ROI_SCOPE_CREEP` / `DEFENSIVE_HEDGING_TRAP`)?
-- Failed any Q1–Q5 $\to$ `survives_scrutiny = false`, `bucket = "REJECTED_AT_AUDIT"`, `planned_action = "None"` (**zero manuscript edits**).
+- **Ledger `critical_audit` Mapping**: Record Q1 & Q2 in `factual_premise_verified`, Q3 in `not_already_disclosed_or_out_of_scope`, and Q4 & Q5 in `first_order_impact_verified` (plus explanatory `rationale`). Failed any Q1–Q5 $\to$ `survives_scrutiny = false`, `pathology = "<primary_pathology_code>"`, `bucket = "REJECTED_AT_AUDIT"`, `planned_action = "None"` (**zero manuscript edits**).
 
 ### Stage B: Surgical Resolution for Survivors Only (`survives_scrutiny = true`)
 1. **Assign Surviving Bucket**:

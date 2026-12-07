@@ -10,7 +10,7 @@ Operationalizes the **Google Python Style Guide** (`https://google.github.io/sty
 - **Import packages and modules, NOT individual functions or classes**:
   - **Yes**: `import numpy as np`, `import torch`, `from myproj.solvers import rk4` → call `rk4.integrate(...)` (makes provenance of every function call unmistakable!).
   - **No**: `from myproj.solvers.rk4 import integrate` (obscures origin), `from foo import *` (banned), `from . import rk4` (no relative imports), `import os, sys` (one import per line).
-  - **Explicit Exemptions**: `typing`, `collections.abc`, `typing_extensions`, and `pathlib` (`from pathlib import Path`) may import symbols directly. Standard scientific aliases (`import numpy as np`, `import pandas as pd`, `import matplotlib.pyplot as plt`, `import torch.nn.functional as F`, `import jax.numpy as jnp`) are idiomatic and encouraged.
+  - **Explicit Exemptions**: `typing`, `collections.abc`, `typing_extensions`, `pathlib` (`from pathlib import Path`), and `dataclasses` (`from dataclasses import dataclass`) may import symbols directly. Standard scientific aliases (`import numpy as np`, `import pandas as pd`, `import matplotlib.pyplot as plt`, `import torch.nn.functional as F`, `import jax.numpy as jnp`) are idiomatic and encouraged.
 - **Import Grouping Order** (top of file, lexicographically sorted within each group, separated by a blank line):
   1. `from __future__ import annotations`
   2. Standard library (`import dataclasses`, `from pathlib import Path`)
@@ -51,7 +51,7 @@ Operationalizes the **Google Python Style Guide** (`https://google.github.io/sty
 ### 2.1 Layout, Line Length, & Entrypoints (§3.1–3.7, §3.14, §3.17–3.18)
 - **4-Space Indentation, Zero Semicolons, Zero Backslash Continuations**: Wrap long expressions using **implicit line joining inside `(...)`, `[...]`, `{...}`**—never trailing `\` backslashes. Use trailing commas when closing brackets sit on a new line so `ruff format` / `black` formats one item per line cleanly.
 - **Line & Function Length**: Target `80` chars (`88` max when using `ruff format` / `black`, keeping docstring summary lines $\le 80$ chars; URLs and long imports exempt). Keep functions **focused and short ($\le 40\text{–}65$ executable lines, $\le 6\text{–}7$ arguments, matching `audit_scientific_python.py`)**; group cohesive hyperparameters into a `@dataclass(frozen=True)`.
-- **Mandatory `main()` Guard (§3.17)**: Every executable `.py` file must put execution inside `def main() -> None:` gated by `if __name__ == "__main__": main()` so `pytest` and documentation tools can import any file with zero side effects.
+- **Mandatory `main()` Guard (§3.17)**: Every executable `.py` CLI driver must put execution inside `def main() -> int:` gated by `if __name__ == "__main__": raise SystemExit(main())` (`-> None` also accepted for simple void scripts) so `pytest` and documentation tools can import any file with zero side effects.
 
 ### 2.2 Stateful Resources & Lazy Logging (§3.10.1, §3.11)
 - **Deterministic Resource Cleanup (§3.11)**: Always manage files, sockets, `h5py.File`, `mmap`, temporary directories, and database connections via `with` blocks—and **explicitly close Matplotlib figures (`plt.close(fig)`)** inside loops so parameter sweeps never leak memory or file handles!

@@ -20,7 +20,7 @@ description: >-
 | **Hypothesis forks & anti-slop filtering** | [strong-inference-and-anti-slop-audit.md](./references/strong-inference-and-anti-slop-audit.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --strict` |
 | **Kill test, Murder Board & Cloud Pivot** | [crucial-experiment-and-murder-board.md](./references/crucial-experiment-and-murder-board.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --markdown-out ./ideation/murder_board.md --strict` |
 
-*(Save outputs in workspace subdirectories or `<Artifact Directory Path>/scratch/`—never `/tmp`.)*
+*(Save outputs in workspace subdirectories or your session scratch directory—never `/tmp`. `--markdown-out` always writes the latest audit brief even when `--strict` exits non-zero.)*
 
 ---
 
@@ -50,8 +50,8 @@ Every candidate must specify all 5 elements or be rewritten/cut:
 ### Phase 4: Pairwise Murder Board, Alon Pareto Ranking & Cloud Pivot
 1. **Calibrate Numeric Scores via Pairwise Comparisons**: Assign `feasibility`, `knowledge_gain`, `attack_clarity`, and `scoop_safety` (`1–10`) ONLY *after* comparing candidates head-to-head on hidden oracle risk, kill-test clarity, and #1 Area-Chair weakness—never from unanchored single-idea LLM excitement.
 2. **Validate & Rank**: Run `lint_research_ideas.py ./ideation/ideas_spec.json --markdown-out ./ideation/murder_board.md --strict` and prune candidates in Alon's Hard + Low-Gain quadrant (`feasibility <= 5` and `knowledge_gain <= 5`).
-3. **Pre-Register Cloud Pivot & Floor-Inversion Trigger ($A \to \text{Cloud} \to C$)**: State the publishable boundary/diagnostic finding ($C$) preserved if $H_1$ fails. If evaluation later shows trained baselines + your operator fail to beat **Exact Uniform Random** or **0-Parameter Priors**, pivot immediately from `"prescriptive_method"` to `"diagnostic_refutation"` / `"benchmark_audit"`.
+3. **Pre-Register Cloud Pivot & Floor-Inversion Trigger ($A \to \text{Cloud} \to C$)**: State the publishable boundary/diagnostic finding ($C$) preserved if $H_1$ fails. If evaluation later shows trained baselines + your operator fail to beat **Exact Uniform Random** or **0-Parameter Priors**, pivot immediately from `"prescriptive_method"` to `"diagnostic_refutation"` or `"benchmark_audit"` (both accepted directly as `paper_genre` in Stage-3 `compile_manuscript_metrics.py`).
 
 ### Phase 5: $\le 4\text{h}$ Crucial Experiment Handoff (`Stage 0 → Stage 2`)
-1. Define the **Crucial Experiment (*Experimentum Crucis*)**: minimal synthetic or real slice runnable in `<= 4.0` hours (`constraints.max_crucial_test_hours`), exact metric, and quantitative **Kill Condition**.
+1. Define the **Crucial Experiment (*Experimentum Crucis*)**: minimal synthetic or real slice runnable in `<= 4.0` hours (`constraints.max_crucial_test_hours`; values `> 4.0` emit `EXTENDED_CRUCIAL_TEST_BUDGET`, hard cap `24.0`), exact metric, and quantitative **Kill Condition** (explicit numeric threshold/comparison).
 2. Once approved, load `scientific-computing` (`SKILL.md`) to implement the seeded falsification test first.

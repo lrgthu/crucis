@@ -49,7 +49,7 @@ VALID_PREDICATES = frozenset({
     "abs_le_threshold",
 })
 
-VALID_GENRES = frozenset({"prescriptive_method", "diagnostic_refutation"})
+VALID_GENRES = frozenset({"prescriptive_method", "diagnostic_refutation", "benchmark_audit"})
 
 SAFE_METRIC_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
@@ -110,21 +110,25 @@ def _require_bool(val: Any, label: str) -> bool:
 
 
 def _compute_loco_bounds(
-    deltas: Sequence[float], scaled_weights: Sequence[float], fallback: float
+    deltas: Sequence[float], raw_weights: Sequence[float], fallback: float
 ) -> tuple[float, float]:
-    """Computes min/max leave-one-unit-out weighted means using pre-scaled finite weights."""
+    """Computes min/max leave-one-unit-out weighted means with per-subset rescaling."""
     count = len(deltas)
     if count <= 1:
         return (fallback, fallback)
     loco_vals: list[float] = []
     for drop_idx in range(count):
-        rem_w = sum(scaled_weights[i] for i in range(count) if i != drop_idx)
-        if rem_w <= 0.0:
+        rem_w_list = [raw_weights[i] for i in range(count) if i != drop_idx]
+        rem_d_list = [deltas[i] for i in range(count) if i != drop_idx]
+        sub_max_w = max(rem_w_list, default=0.0)
+        if sub_max_w <= 0.0:
             continue
-        rem_num = sum(
-            scaled_weights[i] * deltas[i] for i in range(count) if i != drop_idx
-        )
-        loco_vals.append(rem_num / rem_w)
+        sub_scaled_w = [w / sub_max_w for w in rem_w_list]
+        sub_tot_w = sum(sub_scaled_w)
+        if sub_tot_w <= 0.0:
+            continue
+        val = sum((w / sub_tot_w) * d for w, d in zip(sub_scaled_w, rem_d_list))
+        loco_vals.append(val)
     if not loco_vals:
         return (fallback, fallback)
     return (min(loco_vals), max(loco_vals))
@@ -138,8 +142,10 @@ def decompose_unit_effects(
 
     Args:
         unit_deltas: Non-empty sequence of per-unit effect sizes delta_i.
-        unit_weights: Optional positive sample/trial weights n_i matching
-            unit_deltas length; defaults to equal weights.
+        unit_weights: Optional positive denominator weights w_i matching
+            unit_deltas length (e.g., per-unit SST_i for pooled R2, token counts
+            for token-level loss, or trial counts for trial-level accuracy);
+            defaults to equal weights.
 
     Returns:
         UnitDecomposition summarizing weight-covariance shift and outlier leverage.
@@ -173,13 +179,20 @@ def decompose_unit_effects(
     scaled_w = [w / max_w for w in raw_w]
     total_w = sum(scaled_w)
     norm_w = [w / total_w for w in scaled_w]
-    macro = sum(deltas) / count
+    max_abs_d = max(abs(d) for d in deltas)
+    macro = (
+        sum(d / count for d in deltas)
+        if max_abs_d > 1e290
+        else (sum(deltas) / count)
+    )
     pooled = sum(w * d for w, d in zip(norm_w, deltas))
     cov_shift = pooled - macro
     pos_frac = sum(1 for d in deltas if d > 0.0) / count
-    loco_lo, loco_hi = _compute_loco_bounds(deltas, scaled_w, pooled)
+    loco_lo, loco_hi = _compute_loco_bounds(deltas, raw_w, pooled)
     equal_w = [1.0] * count
     macro_loco_lo, macro_loco_hi = _compute_loco_bounds(deltas, equal_w, macro)
+    if not all(math.isfinite(v) for v in (macro, pooled, cov_shift, loco_lo, loco_hi)):
+        _fail_registry("Derived unit decomposition overflowed to non-finite float.")
 
     deadband = 1e-12 * max(1.0, max(abs(d) for d in deltas))
     sign_flip = (pooled > deadband and macro < -deadband) or (
@@ -297,6 +310,41 @@ def _extract_floor_and_scale_meta(
     }
 
 
+def _resolve_unit_series(
+    entry: Mapping[str, Any], mid: str
+) -> tuple[list[float] | None, Sequence[float] | None]:
+    """Extracts unit_deltas + unit_weights, or derives them from unit_numerators/denominators."""
+    raw_num = entry.get("unit_numerators")
+    raw_den = entry.get("unit_denominators")
+    if raw_num is not None or raw_den is not None:
+        if (
+            raw_num is None
+            or raw_den is None
+            or isinstance(raw_num, (str, bytes))
+            or isinstance(raw_den, (str, bytes))
+            or not isinstance(raw_num, Sequence)
+            or not isinstance(raw_den, Sequence)
+            or len(raw_num) == 0
+            or len(raw_num) != len(raw_den)
+        ):
+            _fail_registry(
+                f"metrics[{mid}] unit_numerators and unit_denominators must be equal-length numeric lists."
+            )
+        nums = [_require_finite_float(x, f"metrics[{mid}].unit_numerators[{i}]") for i, x in enumerate(raw_num)]
+        dens = [_require_finite_float(w, f"metrics[{mid}].unit_denominators[{i}]") for i, w in enumerate(raw_den)]
+        if any(not d > 0.0 for d in dens):
+            _fail_registry(f"metrics[{mid}].unit_denominators must all be > 0.")
+        return [n / d for n, d in zip(nums, dens)], dens
+    raw_units = entry.get("unit_deltas")
+    if raw_units is None:
+        return None, None
+    if isinstance(raw_units, (str, bytes)) or not isinstance(raw_units, Sequence):
+        _fail_registry(f"metrics[{mid}].unit_deltas must be a numeric list.")
+    return [_require_finite_float(x, f"metrics[{mid}].unit_deltas[{i}]") for i, x in enumerate(raw_units)], entry.get(
+        "unit_weights"
+    )
+
+
 def _evaluate_metric_entry(
     entry: Mapping[str, Any], protocols: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -321,12 +369,10 @@ def _evaluate_metric_entry(
     if not cohort_id:
         raise ValueError(f"Metric {mid!r} (protocol {pid!r}) lacks a cohort_id.")
 
-    raw_units = entry.get("unit_deltas")
+    unit_deltas, unit_weights = _resolve_unit_series(entry, mid)
     decomp: UnitDecomposition | None = None
-    if raw_units is not None:
-        if isinstance(raw_units, (str, bytes)) or not isinstance(raw_units, Sequence):
-            raise ValueError(f"metrics[{mid}].unit_deltas must be a numeric list.")
-        decomp = decompose_unit_effects(raw_units, entry.get("unit_weights"))
+    if unit_deltas is not None:
+        decomp = decompose_unit_effects(unit_deltas, unit_weights)
         agg_mode = str(entry.get("primary_estimator", "macro")).strip().lower()
         if agg_mode not in {"macro", "pooled"}:
             raise ValueError(
@@ -350,7 +396,7 @@ def _evaluate_metric_entry(
         "value": primary,
         "ci95_lo": ci_lo,
         "ci95_hi": ci_hi,
-        "unit_deltas": [float(x) for x in raw_units] if raw_units is not None else None,
+        "unit_deltas": unit_deltas,
         "decomposition": dataclasses.asdict(decomp) if decomp is not None else None,
         **_extract_floor_and_scale_meta(entry, mid),
     }
@@ -473,7 +519,6 @@ def _audit_feature_degeneracy(
 _PRIMARY_FLOOR_ANCHOR_KEYS: tuple[str, ...] = (
     "uniform_random_floor",
     "zero_param_prior_floor",
-    "heldout_endpoint_ci95",
 )
 
 
@@ -487,15 +532,24 @@ def _audit_floor_and_genre_gates(
         m_out.get("uniform_random_floor") is not None
         or m_out.get("zero_param_prior_floor") is not None
     )
+    is_dynamical_or_paired = (
+        (m_out.get("t0_gap") is not None and m_out.get("tend_gap") is not None)
+        or m_out.get("unit_deltas") is not None
+    )
     _audit_feature_degeneracy(m_out, is_presc, is_prim or has_explicit_floor, warnings)
-    if is_prim and is_presc and not any(m_out.get(k) is not None for k in _PRIMARY_FLOOR_ANCHOR_KEYS):
+    if (
+        is_prim
+        and is_presc
+        and not is_dynamical_or_paired
+        and not any(m_out.get(k) is not None for k in _PRIMARY_FLOOR_ANCHOR_KEYS)
+    ):
         warnings.append({
             "code": "UNVERIFIED_PRIMARY_BENCHMARK_FLOOR",
             "target": mid,
             "blocking": True,
             "message": (
-                f"Prescriptive primary metric {mid!r} lacks `uniform_random_floor`, "
-                "`zero_param_prior_floor`, or `heldout_endpoint_ci95`."
+                f"Prescriptive primary metric {mid!r} lacks `uniform_random_floor` "
+                "or `zero_param_prior_floor`."
             ),
         })
 
@@ -537,11 +591,28 @@ def _audit_heldout_endpoint_gate(
     if not (is_presc and (bool(m_out["primary_benchmark"]) or has_end)):
         return
     mid, hib = str(m_out["id"]), bool(m_out["higher_is_better"])
+    val = float(m_out["value"])
     end_ci, end_p = m_out.get("heldout_endpoint_ci95"), m_out.get("heldout_holm_p")
-    ci_null = end_ci is not None and float(end_ci[0]) <= 0.0 <= float(end_ci[1])
-    ci_adverse = end_ci is not None and (
-        (hib and float(end_ci[1]) < 0.0) or ((not hib) and float(end_ci[0]) > 0.0)
+    # Distinguish zero-centered contrast/delta CIs from raw positive loss/perplexity CIs
+    is_raw_nonneg_loss_ci = (
+        not hib
+        and end_ci is not None
+        and m_out.get("tend_gap") is None
+        and val > 0.0
+        and float(end_ci[0]) > 0.0
+        and float(end_ci[0]) - 1e-6 <= val <= float(end_ci[1]) + 1e-6
     )
+    if is_raw_nonneg_loss_ci:
+        ref_fl = m_out.get("uniform_random_floor")
+        if ref_fl is None:
+            ref_fl = m_out.get("zero_param_prior_floor")
+        ci_null = ref_fl is not None and float(end_ci[0]) <= float(ref_fl) <= float(end_ci[1])
+        ci_adverse = ref_fl is not None and float(end_ci[0]) > float(ref_fl)
+    else:
+        ci_null = end_ci is not None and float(end_ci[0]) <= 0.0 <= float(end_ci[1])
+        ci_adverse = end_ci is not None and (
+            (hib and float(end_ci[1]) < 0.0) or ((not hib) and float(end_ci[0]) > 0.0)
+        )
     p_null = end_p is not None and float(end_p) > 0.05
     if ci_adverse:
         warnings.append({
@@ -631,12 +702,34 @@ def _strip_prose_comments(prose_text: str, *, is_tex: bool | None = None) -> str
     return re.sub(r"\s+", " ", "\n".join(lines)).lower()
 
 
-def _append_pooled_macro_warning(
-    m_out: Mapping[str, Any], warnings: list[dict[str, Any]]
+def _audit_protocols_completeness(
+    protocols: Mapping[str, Any], warnings: list[dict[str, Any]]
 ) -> None:
-    """Appends a non-blocking warning if pooled and macro means have opposite signs."""
+    """Verifies each protocol declares non-empty dataset or cohort identity metadata."""
+    for pid, pmeta in sorted(protocols.items()):
+        if not isinstance(pmeta, Mapping):
+            continue
+        has_data = bool(str(pmeta.get("dataset") or pmeta.get("cohort_id") or "").strip())
+        if not pmeta or not has_data:
+            warnings.append({
+                "code": "INCOMPLETE_PROTOCOL_SPEC",
+                "target": str(pid),
+                "blocking": True,
+                "message": (
+                    f"Protocol {pid!r} lacks core identity metadata (`dataset`/`cohort_id`, "
+                    "`split`, `aggregation`); populate the protocol definition."
+                ),
+            })
+
+
+def _append_pooled_macro_warning(
+    m_out: Mapping[str, Any], paper_genre: str, warnings: list[dict[str, Any]]
+) -> None:
+    """Appends pooled-vs-macro sign reversal and LOCO single-unit flip warnings."""
     dec = m_out.get("decomposition")
-    if dec and dec["pooled_vs_macro_sign_flip"]:
+    if not dec:
+        return
+    if dec["pooled_vs_macro_sign_flip"]:
         warnings.append({
             "code": "POOLED_VS_MACRO_SIGN_REVERSAL",
             "target": str(m_out["id"]),
@@ -644,6 +737,17 @@ def _append_pooled_macro_warning(
             "message": (
                 f"Pooled ({dec['pooled_weighted']:.4f}) and macro ({dec['macro_mean']:.4f}) "
                 f"have opposite signs (weight covariance shift = {dec['weight_covariance_shift']:+.4f})."
+            ),
+        })
+    if dec["loco_sign_flip"]:
+        is_presc_prim = paper_genre == "prescriptive_method" and bool(m_out["primary_benchmark"])
+        warnings.append({
+            "code": "LOCO_SINGLE_UNIT_SIGN_FLIP",
+            "target": str(m_out["id"]),
+            "blocking": is_presc_prim,
+            "message": (
+                f"Leave-one-unit-out bounds [{dec['loco_min_pooled']:.4f}, {dec['loco_max_pooled']:.4f}] "
+                f"cross zero for metric {m_out['id']!r}; single-unit outlier drives aggregate sign."
             ),
         })
 
@@ -670,12 +774,13 @@ def compile_registry(
     clean_tex_lower = _strip_prose_comments(tex_text, is_tex=tex_is_latex) if tex_text else ""
     resolved_metrics: dict[str, dict[str, Any]] = {}
     warnings: list[dict[str, Any]] = []
+    _audit_protocols_completeness(protocols, warnings)
     for raw_m in metrics_list:
         m_out = _evaluate_metric_entry(raw_m, protocols)
         if m_out["id"] in resolved_metrics:
             _fail_registry(f"Duplicate metric id {m_out['id']!r}.")
         resolved_metrics[m_out["id"]] = m_out
-        _append_pooled_macro_warning(m_out, warnings)
+        _append_pooled_macro_warning(m_out, paper_genre, warnings)
         _audit_floor_and_genre_gates(m_out, paper_genre, warnings)
         _audit_scale_and_construct_gates(m_out, paper_genre, clean_tex_lower, warnings)
 
@@ -794,27 +899,34 @@ def render_latex_macros(compiled: Mapping[str, Any]) -> str:
 
 def _compare_registry_metrics(
     old_metrics: Mapping[str, Any], new_metrics: Mapping[str, Any]
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """Computes value shifts and newly exposed sign flips across shared metric IDs."""
+) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Computes value shifts, protocol/cohort rebindings, and newly exposed sign flips."""
     changed_metrics: list[dict[str, Any]] = []
+    rebound_metrics: list[str] = []
     new_sign_flips: list[str] = []
     for mid, new_m in sorted(new_metrics.items()):
         old_m = old_metrics.get(mid)
         if old_m is None:
             continue
+        old_bind = (old_m["protocol_id"], old_m["cohort_id"], old_m["higher_is_better"])
+        new_bind = (new_m["protocol_id"], new_m["cohort_id"], new_m["higher_is_better"])
+        if old_bind != new_bind:
+            rebound_metrics.append(mid)
         delta = float(new_m["value"]) - float(old_m["value"])
-        if abs(delta) > 1e-12 or new_m["formatted"] != old_m["formatted"]:
+        if abs(delta) > 1e-12 or new_m["formatted"] != old_m["formatted"] or old_bind != new_bind:
             changed_metrics.append({
                 "id": mid,
                 "old_formatted": old_m["formatted"],
                 "new_formatted": new_m["formatted"],
                 "raw_shift": delta,
+                "old_protocol_id": old_m["protocol_id"],
+                "new_protocol_id": new_m["protocol_id"],
             })
         old_flip = bool(old_m["decomposition"] and old_m["decomposition"]["pooled_vs_macro_sign_flip"])
         new_flip = bool(new_m["decomposition"] and new_m["decomposition"]["pooled_vs_macro_sign_flip"])
         if new_flip and not old_flip:
             new_sign_flips.append(mid)
-    return changed_metrics, new_sign_flips
+    return changed_metrics, rebound_metrics, new_sign_flips
 
 
 def _diff_protocols(
@@ -864,7 +976,9 @@ def diff_registries(
 ) -> dict[str, Any]:
     """Compares old vs. new registries and recommends Tier-1, Tier-2, or Tier-3 revision."""
     old_c, new_c = compile_registry(old_payload), compile_registry(new_payload)
-    changed_metrics, new_sign_flips = _compare_registry_metrics(old_c["metrics"], new_c["metrics"])
+    changed_metrics, rebound_metrics, new_sign_flips = _compare_registry_metrics(
+        old_c["metrics"], new_c["metrics"]
+    )
     old_mids, new_mids = set(old_c["metrics"]), set(new_c["metrics"])
     added_metrics, removed_metrics = sorted(new_mids - old_mids), sorted(old_mids - new_mids)
     modified_protocols = _diff_protocols(old_payload["protocols"], new_payload["protocols"])
@@ -874,7 +988,7 @@ def diff_registries(
     genre_changed = old_c["paper_genre"] != new_c["paper_genre"]
     structural_change = bool(
         added_metrics or removed_metrics or added_claims or removed_claims
-        or modified_claims or modified_protocols or genre_changed
+        or modified_claims or modified_protocols or rebound_metrics or genre_changed
     )
     same_sha = (
         old_c["provenance_git_sha"] == new_c["provenance_git_sha"]
@@ -884,7 +998,8 @@ def diff_registries(
     )
     if (
         flipped_claims or removed_claims or modified_claims or removed_metrics
-        or modified_protocols or genre_changed or new_sign_flips or not new_c["clean"]
+        or modified_protocols or rebound_metrics or genre_changed
+        or new_sign_flips or not new_c["clean"]
     ):
         tier = "TIER_3_HOLISTIC_RECONSTRUCTION"
     elif added_metrics or added_claims:
@@ -896,6 +1011,7 @@ def diff_registries(
         "new_git_sha": new_c["provenance_git_sha"],
         "identical_stale_snapshot_warning": same_sha,
         "modified_protocols": modified_protocols,
+        "rebound_metrics": rebound_metrics,
         "changed_metrics": changed_metrics,
         "added_metrics": added_metrics,
         "removed_metrics": removed_metrics,
@@ -908,30 +1024,33 @@ def diff_registries(
     }
 
 
-def check_grim_mean(mean_str: str, sample_n: int) -> dict[str, Any]:
+def check_grim_mean(mean_str: str, sample_n: int, items: int = 1) -> dict[str, Any]:
     """Tests exact rational GRIM granularity reachability for an integer-sum mean.
 
     Args:
         mean_str: Formatted decimal string of the sample mean (e.g. `'3.45'`).
         sample_n: Positive integer sample size `N >= 1`.
+        items: Number of summed integer items per observation (e.g. `4` for a 4-item Likert scale).
 
     Returns:
         Dictionary with `applicable`, `reachable`, and nearest integer sums.
 
     Raises:
-        ValueError: If `sample_n < 1` or `mean_str` is non-numeric.
+        ValueError: If `sample_n < 1`, `items < 1`, or `mean_str` is non-numeric.
     """
-    if sample_n < 1:
-        raise ValueError(f"sample_n must be >= 1, got {sample_n}.")
+    if sample_n < 1 or items < 1:
+        raise ValueError(f"sample_n and items must be >= 1, got sample_n={sample_n}, items={items}.")
     clean = mean_str.strip()
     dec = len(clean.split(".")[1]) if "." in clean else 0
-    if dec == 0 or sample_n > (10**dec):
-        return {"applicable": False, "reachable": True, "decimals": dec, "sample_n": sample_n}
+    eff_n = sample_n * items
+    if dec == 0 or eff_n > (10**dec):
+        return {"applicable": False, "reachable": True, "decimals": dec, "sample_n": sample_n, "items": items}
     target = fractions.Fraction(clean)
     half_ulp = fractions.Fraction(1, 2 * (10**dec))
-    lo_sum = math.floor(float(target * sample_n))
+    prod = target * eff_n
+    lo_sum = prod.numerator // prod.denominator
     reachable = any(
-        abs(fractions.Fraction(cand_s, sample_n) - target) <= half_ulp
+        abs(fractions.Fraction(cand_s, eff_n) - target) <= half_ulp
         for cand_s in (lo_sum, lo_sum + 1)
     )
     return {
@@ -939,6 +1058,7 @@ def check_grim_mean(mean_str: str, sample_n: int) -> dict[str, Any]:
         "reachable": reachable,
         "decimals": dec,
         "sample_n": sample_n,
+        "items": items,
         "nearest_integer_sums": [lo_sum, lo_sum + 1],
     }
 
@@ -1049,9 +1169,22 @@ def recompute_two_sided_p(
     if kind == "t":
         if not df1 > 0.0:
             raise ValueError(f"t-test requires df1 > 0, got {df1}.")
-        if df1 > 100000.0:
-            return math.erfc(abs(stat_val) / math.sqrt(2.0))
-        x = df1 / (df1 + stat_val * stat_val)
+        t2 = stat_val * stat_val
+        if t2 == 0.0:
+            return 1.0
+        if df1 > 50000.0:
+            # Hill (1970) ACM Algorithm 395 asymptotic Student-t transformation (<1e-13 rel error)
+            c = df1 - 0.5
+            b = 48.0 * c * c
+            z0 = math.sqrt(c * math.log1p(t2 / df1))
+            z_corr = (
+                z0
+                + (z0**3 + 3.0 * z0) / b
+                - (4.0 * z0**7 + 33.0 * z0**5 + 240.0 * z0**3 + 855.0 * z0)
+                / (10.0 * b * b + 80.0 * b * z0**4 + 100.0 * b * z0**2)
+            )
+            return math.erfc(z_corr / math.sqrt(2.0))
+        x = df1 / (df1 + t2)
         return _reg_inc_beta(0.5 * df1, 0.5, x)
     if kind == "r":
         if not (df1 > 0.0 and -1.0 <= stat_val <= 1.0):
@@ -1081,10 +1214,10 @@ def recompute_two_sided_p(
 
 _STAT_TUPLE_RE = re.compile(
     r"(?:\b(t|F|r)\s*\(\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*([+-]?\d+(?:\.\d+)?))?\s*\)|"
-    r"(?:chi2|χ²)\s*\(\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*[nN]\s*=\s*\d+)?\s*\)|"
+    r"(?:chi2|χ²)\s*\(\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*[nN]\s*=\s*[\d,]+)?\s*\)|"
     r"\b(z)\b)"
-    r"\s*=\s*([+-]?(?:\d+\.\d+|\.\d+|\d+))\s*[,;]\s*p\s*(<=|>=|<|>|=|≤|≥)\s*"
-    r"((?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?)",
+    r"\s*=\s*([+-]?(?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?)\s*[,;]\s*p\s*(<=|>=|<|>|=|≤|≥)\s*"
+    r"([+-]?(?:\d+\.\d+|\.\d+|\d+)(?:[eE][+-]?\d+)?)",
     flags=re.IGNORECASE,
 )
 _GRIM_INLINE_RE = re.compile(
@@ -1092,27 +1225,39 @@ _GRIM_INLINE_RE = re.compile(
     r"\b[nN]\s*=\s*(\d+)\s*[,;]\s*(?:M|mean)\s*=\s*([+-]?\d+\.\d+)\b)"
 )
 _CONTINUOUS_UNIT_RE = re.compile(
-    r"\b(?:loss|r2|rmse|mse|mae|ndcg|auc|auroc|latency|ms|sec|mg|ml|mm|cm|kg|hz|khz|db|bits|nats|fold|folds|concentration|voltage|temperature)\b",
+    r"\b(?:loss|r2|rmse|mse|mae|ndcg|auc|auroc|latency|reaction\s+time|time|seconds?|secs?|ms|"
+    r"minutes?|hours?|meters?|grams?|mg|ml|mm|cm|kg|hz|khz|db|bits|nats|fold|folds|concentration|voltage|temperature)\b",
     flags=re.IGNORECASE,
 )
 _INTEGER_SCALE_HINT_RE = re.compile(
     r"\b(?:likert|item|items|count|counts|integer|discrete|ordinal|rating|ratings|survey|questionnaire)\b",
     flags=re.IGNORECASE,
 )
+_MULTI_ITEM_SCALE_RE = re.compile(r"\b(\d+)\s*[- ]\s*items?\b", flags=re.IGNORECASE)
 
 
 def _normalize_stat_prose(text: str, *, is_tex: bool | None = None) -> str:
     """Normalizes LaTeX math wrappers, operators, scientific notation, and TeX comments."""
     tex_mode = bool(_LATEX_PROSE_HINT_RE.search(text)) if is_tex is None else is_tex
     if tex_mode:
-        no_comments = "\n".join(
-            re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", ln) for ln in text.splitlines()
-        )
+        url_re = re.compile(r"\\(?:url|href)\{[^{}]*\}")
+        out_lines: list[str] = []
+        for ln in text.splitlines():
+            stash: list[str] = []
+            masked = url_re.sub(lambda m, b=stash: (b.append(m.group(0)) or f"@@U{len(b)-1}@@"), ln)
+            stripped = re.sub(r"(?<!\\)((?:\\\\)*)%.*$", r"\1", masked)
+            for idx_u, orig_u in enumerate(stash):
+                stripped = stripped.replace(f"@@U{idx_u}@@", orig_u)
+            out_lines.append(stripped)
+        no_comments = "\n".join(out_lines)
     else:
         no_comments = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
     norm = no_comments.replace("$", " ")
-    norm = re.sub(r"\\(?:text|mathrm|textit|textbf)\{([^{}]*)\}", r"\1", norm)
+    for _ in range(2):
+        norm = re.sub(r"\\(?:text|mathrm|textit|textbf|emph|mathit|mathbf)\{([^{}]*)\}", r"\1", norm)
+    norm = re.sub(r"\\chi\s*\^\s*\{?\s*2\s*\}?\s*_\s*\{?\s*(\d+(?:\.\d+)?)\s*\}?", r"chi2(\1)", norm)
     norm = re.sub(r"\\chi\s*\^\s*\{?\s*2\s*\}?", "chi2", norm)
+    norm = re.sub(r"\bchi2\s*_\s*\{?\s*(\d+(?:\.\d+)?)\s*\}?", r"chi2(\1)", norm)
     norm = re.sub(r"\b([tFr])\s*_\s*\{\s*([0-9.,\s]+)\s*\}", r"\1(\2)", norm)
     norm = re.sub(r"\b([tr])\s*_\s*(\d+)\b", r"\1(\2)", norm)
     norm = re.sub(r"\\(?:leq|le)\b", "≤", norm)
@@ -1122,17 +1267,20 @@ def _normalize_stat_prose(text: str, *, is_tex: bool | None = None) -> str:
         r"\1e\2",
         norm,
     )
+    norm = re.sub(r"(?<![0-9.])10\s*\^\s*\{?\s*([+-]?\d+)\s*\}?", r"1e\1", norm)
     return norm.replace("\u2212", "-")
 
 
 def _half_ulp_for_p_string(rep_str: str) -> float:
-    """Computes exact half-last-place rounding tolerance for decimal or scientific strings."""
-    s = rep_str.strip().lower()
+    """Computes exact half-last-place rounding tolerance (0.0 for integer `0`/`1`)."""
+    s = rep_str.strip().lower().lstrip("+-")
     if "e" in s:
         mant, exp_s = s.split("e", 1)
         m_dec = len(mant.split(".")[1]) if "." in mant else 0
         return 0.5 * (10.0 ** (int(exp_s) - m_dec))
-    dec = len(s.split(".")[1]) if "." in s else 0
+    if "." not in s:
+        return 0.0
+    dec = len(s.split(".")[1])
     return 0.5 * (10.0 ** (-dec))
 
 
@@ -1160,7 +1308,7 @@ def _eval_reported_p_match(
     half_ulp = _half_ulp_for_p_string(rep_str)
     rel_eps = 1e-14 * max(abs(rep_p), abs(true_p))
     if op == "<":
-        consistent = p_min < rep_p
+        consistent = (true_p < 1.0 - 1e-12) if rep_p >= 1.0 else (p_min < rep_p)
         rep_sig = rep_p <= 0.05 + 1e-12
     elif op in {"<=", "≤"}:
         consistent = p_min <= rep_p + rel_eps
@@ -1172,7 +1320,11 @@ def _eval_reported_p_match(
         consistent = p_max >= rep_p - rel_eps
         rep_sig = False
     else:
-        consistent = (p_min <= rep_p + half_ulp + rel_eps) and (p_max >= rep_p - half_ulp - rel_eps)
+        consistent = (
+            rep_p > 0.0 or true_p <= half_ulp + rel_eps
+        ) and (p_min <= rep_p + half_ulp + rel_eps) and (p_max >= rep_p - half_ulp - rel_eps)
+        if rep_p == 0.0 and half_ulp == 0.0:
+            consistent = true_p == 0.0
         rep_sig = rep_p < 0.05
     true_sig = (p_min < 0.05) if rep_sig else (p_max < 0.05)
     decision_error = rep_sig != true_sig
@@ -1196,7 +1348,9 @@ def _scan_inline_grim_issues(clean: str) -> list[dict[str, Any]]:
         ctx = clean[max(0, gm.start() - 55) : min(len(clean), gm.end() + 45)]
         if _CONTINUOUS_UNIT_RE.search(ctx) and not _INTEGER_SCALE_HINT_RE.search(ctx):
             continue
-        grep = check_grim_mean(mean_s, n_val)
+        item_m = _MULTI_ITEM_SCALE_RE.search(ctx)
+        n_items = int(item_m.group(1)) if item_m and int(item_m.group(1)) >= 1 else 1
+        grep = check_grim_mean(mean_s, n_val, items=n_items)
         if grep["applicable"] and not grep["reachable"]:
             grim_issues.append({
                 "code": "GRIM_GRANULARITY_IMPOSSIBLE",
@@ -1226,7 +1380,9 @@ def audit_statistical_prose(
             issues.append({"code": "STATCHECK_MALFORMED_DF", "expr": expr, "message": f"{low_tf} expects one df `{low_tf}(df)`."})
             continue
         stat_val, rep_p = float(val_s), float(p_s)
-        invalid_ineq_p = op in {"<", "<=", "≤", ">", ">=", "≥"} and not 0.0 < rep_p < 1.0
+        invalid_ineq_p = (op == "<" and not 0.0 < rep_p <= 1.0) or (
+            op == ">" and not 0.0 <= rep_p < 1.0
+        )
         if not 0.0 <= rep_p <= 1.0 or invalid_ineq_p:
             issues.append({"code": "STATCHECK_INVALID_P_RANGE", "expr": expr, "reported_p": rep_p})
             continue
@@ -1275,7 +1431,7 @@ _STARTER_TEMPLATE: Mapping[str, Any] = {
             "mask": "train-fold ncsnr >= 0.1",
             "feature_rank": 4096,
             "split": "shared1000 held-out",
-            "aggregation": "equal-subject macro mean vs trial-weighted pooled",
+            "aggregation": "equal-subject macro mean vs SST-weighted pooled delta R2",
             "seeds_n": 5,
             "uncertainty": "paired subject bootstrap 95% CI",
             "source_artifact": "results/nsd_v4_encoding_summary.json",
@@ -1292,7 +1448,7 @@ _STARTER_TEMPLATE: Mapping[str, Any] = {
             "zero_param_prior_floor": 0.0,
             "holm_p_vs_floor": 0.0012,
             "unit_deltas": [0.024, 0.019, 0.015, 0.021, 0.011, 0.018, 0.016, 0.020],
-            "unit_weights": [1000, 1000, 950, 1000, 750, 1000, 750, 1000],
+            "unit_weights": [248.5, 251.2, 236.0, 249.8, 188.4, 252.1, 186.9, 247.3],
             "ci95_lo": 0.0142,
             "ci95_hi": 0.0218,
         }

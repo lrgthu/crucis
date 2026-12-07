@@ -19,21 +19,17 @@ Data ──► Information ──► Knowledge ──► Understanding (──�
 - **Application** *(Public, Clinical, Engineering, & Policy)*: Concrete real-world decisions or capabilities unlocked by that understanding.
 
 ### Bottom-Up Discovery, Top-Down Telling
-1. **Never impose `PLOT` on your characters**: Listen objectively to both primary trends and quiet outliers/anomalies before choosing a thesis.
-2. **Elaborate wildly, then slash with Occam's Razor (Singularity / "Power of One")**: Explore alternative mechanisms thoroughly, then pare away every tangent to tell **one singular core story** from the top down. Engagement does not sum linearly across 10 parallel sub-claims—piling on multiple competing storylines dilutes reader retention toward zero.
-3. **The Dobzhansky Core-Theme Template & Avoiding "Chaos in the Brickyard" (Olson Ch. 6)**:
-   - Crystallize your singular unifying theme with the **Dobzhansky Template**:
-     > **`"Nothing in [system / dataset / anomalies] makes sense except in the light of [core unifying mechanism / governing variable]."`**
-   - Without that unifying light, a manuscript or talk degenerates into *"a pile of sundry facts—some of them interesting or curious, but making no meaningful picture as a whole"* (or Bernard Forscher's *"Chaos in the Brickyard"*: obsessively manufacturing fact-bricks/ablations while forgetting how to assemble an explanatory edifice). Passing the Dobzhansky test directly answers the grant panelist's and editor's `#1` question: **`"Why should we care?"`**
-4. **Novelty Audit**:
-   - Answering an *old question* in a *new dataset* or with a *new architecture* = **Information** (incremental).
-   - High-impact venues look for **new questions** (where/why established dogma breaks down, hidden laws) that advance **Knowledge** and **Understanding**.
-5. **Epistemic Integrity (`Agon`) & Reframing Null / Boundary Results (`Archplot` vs. `Miniplot`, Olson Ch. 11–12, 14)**:
-   - **Cure Storyphobia Without Hype**: Narrative structure is value-free logical contest (Greek **`agon`**—testing opposing hypotheses in search of truth), *never* embellishing or concealing evidence. Guard vigilantly against confirmation bias and the temptation to stretch noisy data into a false-positive **`Archplot`** (linear causality, single driver, closed ending).
-   - **Reframing Honest Null, Negative, or Open-Ended Boundary Results (`Miniplot`)**: While positive breakthroughs naturally fit `Archplot`, rigorous **null results** (`"popular Heuristic X yields zero gain"`) and **complex regime-dependent boundaries** naturally resemble **`Miniplot`** (conditional causality, open endings), suffering severe file-drawer/reviewer bias when reported as a flat `AAA` `"We tested X and found no significant difference (p = 0.42)."`
-   - **Actionable Fix — Assumption-Refutation or Precedent-Contrast `ABT`**: Anchor honest null/boundary data inside an active problem-solving `ABT` *without* inflating numbers:
-     - *Assumption-Refutation `ABT`*: `"Standard alignment pipelines assume reward-margin scaling monotonically improves reasoning [AND], BUT controlled sweeps across four model families show zero accuracy gain (<0.2% Δ) once KL drift exceeds 0.15 nats [BUT], THEREFORE compute budgets must shift from margin amplification to reference-policy regularization [THEREFORE]."`
-     - *Precedent-Contrast `ABT`*: `"Mechanism M solved bottleneck X cleanly in dense vision backbones [AND], BUT collapses under sparse autoregressive routing [BUT], raising a fundamental mechanistic question: why does sparsity invert gradient flow, and how can stability be restored? [THEREFORE]"`
+1. **Never impose `PLOT` on your characters**: Listen to both primary trends and anomalies before choosing a thesis.
+2. **Singularity ("Power of One")**: Explore alternative mechanisms thoroughly, then pare away tangents to tell **one singular core story** top-down. Reader retention collapses when papers juggle competing storylines.
+3. **The Dobzhansky Core-Theme Template (Olson Ch. 6)**:
+   > **`"Nothing in [system / dataset / anomalies] makes sense except in the light of [core unifying mechanism / governing variable]."`**
+   Passing this test prevents Bernard Forscher's *"Chaos in the Brickyard"* (piling ablation bricks without an explanatory edifice) and answers the reviewer's `#1` question: **`"Why should we care?"`**
+4. **Novelty Audit**: Old question + new dataset/architecture = **Information** (incremental); new question exposing *where/why* dogma breaks = **Knowledge & Understanding**.
+5. **Epistemic Integrity (`Agon`) & Reframing Null / Boundary Results (`Archplot` vs. `Miniplot`, Olson Ch. 11–14)**:
+   - Narrative is value-free logical contest (Greek **`agon`**), never embellishing noisy data into a false-positive **`Archplot`**.
+   - Rigorous **null results** and **regime-dependent boundaries** (`Miniplot`) suffer file-drawer bias only when written as flat `AAA` (`"We tested X and found p = 0.42"`). Anchor them in an active **Assumption-Refutation** or **Precedent-Contrast `ABT`**:
+     - *Assumption-Refutation*: `"Alignment pipelines assume reward-margin scaling monotonically improves reasoning [AND], BUT sweeps across four model families show <0.2% Δ once KL drift exceeds 0.15 nats [BUT], THEREFORE compute must shift to reference-policy regularization [THEREFORE]."`
+     - *Precedent-Contrast*: `"Mechanism M solved bottleneck X in dense vision backbones [AND], BUT collapses under sparse autoregressive routing [BUT], THEREFORE we isolate how sparsity inverts gradient flow [THEREFORE]."`
 
 ---
 
@@ -78,17 +74,12 @@ Place every draft abstract, introduction, section, or talk script on the **Narra
 
 ### C. Goldilocks 3-Step `ABT` Calibration (`iABT → cABT → kABT`, Olson Ch. 7)
 
-Use this analytical 3-step compression whenever crafting **Abstracts, Specific Aims Pitches, Paper Contributions, or Elevator Pitches**:
-1. **`iABT` (Informational ABT — Maximize Substance)**: Write a single unconstrained `AND / BUT / THEREFORE` sentence packing in all key methods, regimes, and findings without worrying about length.
-2. **`cABT` (Conversational ABT — Strip 100% of Jargon to Test Bare Logic & Relatability)**: Remove *every* technical noun and metric until only universal human problem-solving logic remains.
-   - *Diagnostic Gate*: If you cannot write a sensible `cABT`, your story lacks a coherent logical core!
-   - *Narrative Relatability*: Opening interdisciplinary talks or broad proposals with `cABT`-level logic creates instant common ground before specialist terms arrive.
-3. **`kABT` (Keeper ABT — Optimal Concise + Compelling Balance)**: Add back *only* the indispensable domain specifics (~`250–350` characters for a 1-sentence pitch; prepare a jargon-light `kABT` for broad panels and a precision `kABT` for specialist peers).
-
-#### Clean-Room Calibration Example (Long-Context LLM Inference)
-- **`iABT` (Raw Full-Detail Draft)**: *Autoregressive transformers cache key-value states across tokens to avoid recomputation AND uniform cache eviction heuristics drop low-attention tokens to bound memory, BUT high-frequency retrieval heads dynamically attend to tokens that had near-zero initial attention scores, causing catastrophic recall collapse beyond 64k context, THEREFORE we project keys into a low-rank spectral sketch that preserves dormant high-frequency retrieval cues within a fixed 16% memory budget.*
-- **`cABT` (Jargon-Free Core Logic Check)**: *We store past records to work fast AND usually throw away items nobody looked at early on, BUT crucial clues often look unimportant until much later, THEREFORE we keep a compact summary of every item's distinguishing signature instead of discarding items permanently.*
-- **`kABT` (Polished Specialist Pitch)**: *Standard KV-cache eviction bounds LLM memory by dropping tokens with low initial attention, **but** dormant retrieval cues routinely reactivate tens of thousands of tokens later; **consequently**, our spectral key sketching retains full 128k recall within a 16% cache budget instead of permanently pruning tokens.*
+1. **`iABT` (Informational — All Facts)**: One unconstrained `AND / BUT / THEREFORE` sentence packing methods, regimes, and findings.
+2. **`cABT` (Conversational — Jargon-Free Logic Test)**: Strip 100% of technical nouns/metrics until bare problem-solving logic remains (if no sensible `cABT` exists, the story lacks a coherent core!).
+3. **`kABT` (Keeper — ~`250–350` Chars)**: Add back *only* indispensable domain specifics:
+   - *`iABT`*: *Transformers cache KV states AND eviction drops low-attention tokens, BUT retrieval heads dynamically attend to tokens with near-zero early attention, collapsing recall past 64k, THEREFORE we project keys into a low-rank spectral sketch within a 16% budget.*
+   - *`cABT`*: *We keep past records to work fast AND usually discard items ignored early on, BUT crucial clues often look unimportant until much later, THEREFORE we retain a compact distinguishing signature of every item instead of discarding it.*
+   - *`kABT`*: *Standard KV eviction drops low-initial-attention tokens, **but** dormant retrieval cues routinely reactivate tens of thousands of tokens later; **consequently**, spectral key sketching preserves full 128k recall within a 16% cache budget.*
 
 ### D. Selecting Macro Structure by Audience Patience
 
@@ -160,17 +151,10 @@ An Introduction is **not** a literature review:
 - **Nested `ABT` Results & Inculcation (Not Repetition)**:
   - Strictly separate **Data** (first) → **Inference** (direct logical deduction from data) → **Interpretation** (broader synthesis).
   - Avoid turning Results into an `AAA` chronological lab log (`"Next we ran ablation 2, and next we tested dataset 3"`). Structure each subsection as a **nested mini-`ABT`** (`Expectation/Question [AND] → Critical Observation/Contrast [BUT] → Mechanistic Takeaway [THEREFORE]`) that illuminates your Dobzhansky core theme from an orthogonal angle (**inculcation** $\neq$ monotonous repetition).
-- **Selecting & Presenting Data ("Murder Your Darlings" + The 8 Laws of Prose ⇄ Figure/Table Symbiosis)**:
-  1. **Visuals as Story Spine, Not Illustrations**: Every figure and table must answer **one** specific sub-question in `Challenge → Action → Resolution`. A reader skimming *only* figures + captions in order must reconstruct the entire paper's argument; demote redundant/covarying visuals to the Appendix.
-  2. **Medium Triage & Ban on Triple-Reporting**: $\le 3\text{–}4$ isolated numbers → inline prose; exact multi-metric decimal lookup → **Table**; trends, scaling laws, distributions, and interactions → **Figure**. **Never** report identical data as both a main-text table and a main-text plot.
-  3. **Division of Labor — Prose Synthesizes Takeaways, Visuals Hold Raw Evidence (Zero Table-Echoing)**:
-     - **BAN**: *"Table 1 shows test accuracy. On Dataset A our method gets 84.2%, on Dataset B 79.1%, and on Dataset C 91.5%, whereas Baseline X gets 80.1%, 75.0%, and 88.3%."*
-     - **WRITE (`LD` Point-First + Salient Effect Size)**: *"Spectral gating improved accuracy across all three benchmarks by 3.2–4.1 percentage points over the strongest linear baseline, with the largest gain on long-horizon retrieval (91.5% vs. 88.3%; Table 1)."*
-  4. **Phenomenon in Topic Position — Ban `"Figure X shows..."` Pointer Metadiscourse**: Put the **scientific phenomenon/actor** in the Topic and anchor the visual callout in parentheses at closure: *"Cortical rank collapsed within 40 ms of stimulus onset (Fig. 2b)."* *(Reserve `"Figure 1 illustrates..."` solely for introducing conceptual pipeline/architecture schematics.)*
-  5. **100% Callout Coverage & Strict Sequential Ordering**: Cite **every** figure, table, and sub-panel (`Fig. 3b`) in prose **strictly in appearance order** (`Fig. 1 → Fig. 2 → Fig. 3`, `Table 1 → Table 2`), audited via `scripts/lint_manuscript_visuals.py`.
-  6. **Self-Contained Declarative Takeaway Captions**: Open empirical figure captions with a **bold verb-driven finding** (`"Spectral gating preserves constant validation loss up to 128k tokens while fixed-rank baselines diverge beyond 16k..."`, never `"Validation loss versus context length"`), followed by panel/unit/sample-size/$n$/CI keys. Table captions sit **ABOVE** tables; figure captions sit **BELOW** figures.
-  7. **Left-to-Right Tabular & Panel Expectations**: Place **familiar context, independent variables, or baselines on the LEFT** and **new discoveries/$\Delta$s on the RIGHT**.
-  8. **100% Terminology & Symbol Lock**: Identical method names, acronyms, math symbols ($\beta$, $\lambda_{\text{KL}}$), units, and category colors across prose, equations, axes, legends, captions, and table headers (ban leaked run names like `Ours-v2` when prose names the method `SGA`).
+- **Prose ⇄ Visual Symbiosis** (full 5-Gate rules in [`figure-table-assertion-evidence-audit.md`](../../scientific-figures/references/figure-table-assertion-evidence-audit.md)):
+  1. **Zero Table-Echoing**: Synthesize point-first effect sizes (`"Spectral gating improved accuracy by 3.2–4.1 pp across all three benchmarks (Table 1)"`) instead of reciting cells row-by-row.
+  2. **Finding in Topic**: Write `"Cortical rank collapsed within 40 ms of onset (Fig. 2b)"`—ban `"Figure 2 shows..."` on empirical results (*reserve `"Figure 1 illustrates..."` strictly for conceptual architecture/pipeline schematics*).
+  3. **Order & Symbol Lock**: Cite 100% of figures, sub-panels, and tables in appearance order (`lint_manuscript_visuals.py`), placing baselines/context on the **left** and new discoveries/$\Delta$s on the **right**, with identical symbols across prose, equations, legends, and headers.
 - **Statistics and Stories (Effect Size > $p$-Value)**:
   - Lead with **effect sizes, magnitudes, and variance explained ($R^2$, fold-change, $\Delta$)**; use $p$-values/CIs for credibility. **Never** write bare `"significantly increased (p < 0.05)"` or Type-II-blind `"no effect (p > 0.05)"`:
     - *Strong & clear*: `"Thermal annealing increased carrier mobility 3.4-fold (95% CI [2.9, 3.9], p = 0.002)."`
@@ -225,33 +209,19 @@ Pair the **Message Box** with your **`kABT`** to crystallize any proposal, abstr
 
 ## 7. Peer Review & Author Rebuttal Architecture (Conferences & Journals)
 
-In ML/AI conferences (NeurIPS, ICML, ICLR, CVPR, ACL — strict character caps and hurried Area Chairs) and journal revisions, your primary reader is the **Area Chair / Action Editor** judging whether concerns are resolved without re-reading 30 pages:
-
-1. **Top-Level AC / Editor Executive Summary (`LD` Structure First)**:
-   - Open with a 1-paragraph synthesis: **(a) Shared Strengths** across reviewers, **(b) Cross-Cutting Concerns Resolved** (grouped into 2–3 themes with headline new metrics upfront!), and **(c) Manuscript Revision Map**.
-2. **Point-by-Point Response Formula (`LD` per Reviewer Concern)**:
-   - Structure every reply `W1 / Q1` without defensive throat-clearing:
-     1. **Direct Point-First Answer (`Sentence 1`)**: State the concrete resolution immediately (*"Yes—evaluating at 70B scale on Dataset D confirms..."* or *"Clarified in Sec. 3.2: Assumption A holds whenever..."*).
-     2. **Concrete Evidence / Effect Size**: Compact Booktabs markdown table or exact $\Delta$ metric (never vague `"we observed similar trends"`).
-     3. **Exact Manuscript Diff Pointer**: Point to the revised section/table (`"Updated Sec. 4.3 & Appendix C, Table 6"`—ensuring manuscript updates obey **Anti-Patchwork Triage** rather than bolting `"Moreover..."` addenda onto the main text!).
-3. **Empirical Rebuttal Persuasion Laws & 3-Way Revision Package Lock**:
-   - **Ban Empty Edit Promises & Future-Work Punts**: OpenReview outcome statistics show that bare promises (*"We will revise the text to clarify..."* without showing the exact new evidence/wording right now) and punting critiques to *"future work"* ($d \approx -0.80$) strongly correlate with **failed** rebuttals. Deliver concrete numbers/edits immediately, and against low-openness harsh reviewers prioritize **`1` minimal decisive experiment** over multi-page verbal debate.
-   - **Persuasion-Blind Self-Check & Goalpost Guard**: Audit `old.tex` vs. `revised.tex` *without* reading your own Rebuttal Letter first—verify the manuscript stands on its own (`lint_manuscript_visuals.py main.tex --response-tex response.tex --marked-tex marked.tex` checks verbatim `\RevisedExcerpt{...}` quotes, `clean == strip(marked)`, and equal comment/response counts; tag PDF margins with `\marginpar{\revision{R1.W1}}` when permitted).
-4. **Handling Reviewer-Suggested "Missing Citations" (`research-literature` Bridge)**:
-   - Run `scholarly-graph-audit` (`scholarly_graph.py bib-verify` + `citation-audit`, plus `audit_review_and_hedging.py verify-review` when `llm-review-triage` is installed) on every reviewer-suggested reference first to catch hallucinated reviewer DOIs or papers you already cited, then weave verified references into the proper **mechanistic camp** in `Related Work`.
-5. **Calibrated Tone & `"But, Yes"` Concessions**:
-   - Zero combative phrasing; concede genuine external scope boundaries upfront (`"But"`), bound their impact quantitatively, and reaffirm the core validated contribution (`"Yes"`).
+Your primary reader is the **Area Chair / Action Editor** judging resolution without re-reading 30 pages:
+1. **Top-Level AC Executive Summary (`LD`)**: 1-paragraph synthesis covering **(a) Shared Strengths**, **(b) Cross-Cutting Concerns Resolved** (2–3 themes with headline new metrics upfront), and **(c) Revision Map**.
+2. **Point-by-Point Reply (`LD` per `W1/Q1`)**: **(1) Direct Sentence-1 Answer** $\to$ **(2) Compact Booktabs table or exact $\Delta$** $\to$ **(3) Manuscript Section/Table Diff Pointer** (obeying Anti-Patchwork Triage).
+3. **No Empty Promises + 3-Way Revision Lock**: Never punt to *"we will clarify in camera-ready"* or *"future work"* ($d \approx -0.80$); run 1 decisive minimal control over multi-page debate, and verify `lint_manuscript_visuals.py main.tex --response-tex response.tex --marked-tex marked.tex` (verbatim `\RevisedExcerpt{...}` quotes, `clean == strip(marked)`, equal comment/response counts).
+4. **Reviewer-Suggested Citations**: Verify every suggested reference via `scholarly_graph.py bib-verify` (+ `audit_review_and_hedging.py verify-review` on AI reviews) before weaving verified works into the proper **mechanistic camp**.
+5. **Calibrated `"But, Yes"` Tone**: Concede external boundaries cleanly (`"But"`), bound them quantitatively, and reaffirm the validated core (`"Yes"`).
 
 ---
 
 ## 8. Oral Research Talks, Keynotes, & Elevator Pitches (Olson Ch. 7, 10, 13)
 
-1. **Kill the Biographical / Lab-Log `"And Then"` Deck (`AAA`)**:
-   - Never sequence a talk as `"I worked on X, and then we tried Y, and here is Graph 1, and here is Graph 2..."`.
-   - Anchor the entire talk in **1 Dobzhansky Core Word/Theme**, **1 Master `kABT`**, and **`2–3` Nested Pillar `ABT`s** (`Setup/Expectation Slide [AND] → Anomaly/Bottleneck Slide [BUT] → New Mechanism/Breakthrough Slide [THEREFORE]`). Because human memory is wired for causal `ABT` arcs, this structure eliminates robotic note-reading for the speaker and maximizes retention for the audience.
-2. **"Arouse and Fulfill" + The Power of Specifics**:
-   - **Lead with Relatability & One Ultra-Specific Hook (*Arouse*)**: Before showing dense equations or 10-row tables, open with `cABT` relatability and **one concrete specific**—a vivid single failure case, a paradoxical outlier, or the exact turning-point moment an assumption broke.
-   - **Fulfill with Highs-and-Lows Pacing & Alley's Assertion-Evidence Slides**: Once audience curiosity is lit, deliver rigorous technical validation (*Fulfill*), cutting flat transitional chronology to contrast **decisive highs and lows**. Build every content slide natively using **Michael Alley's Assertion-Evidence architecture**: a **`1–2` line (`8–14` word) full-sentence Assertion headline** stating the slide's takeaway claim (never topic titles like `"Results"` or `"Methodology"`), paired exclusively with **visual evidence** (**zero bullet-point lists**, rebuilt per `scientific-figures` Slide Mode—never copy-paste paper figures!).
-   - **Authentic Discovery Candor (Talks & Outreach Only)**: In oral talks or outreach essays, briefly sharing an honest initial misconception or experimental surprise (*"We initially assumed X, until one failed run revealed..."*) humanizes the research without undermining technical rigor (*never* invent artificial drama in formal manuscripts).
-3. **Inculcation vs. Monotonous Repetition**:
-   - Reinforce your central Dobzhansky theme across **3–5 orthogonal angles** (e.g., theoretical bound → synthetic stress test → real-world scaling), advancing the narrative at every step rather than repeating the same point identically.
+1. **Kill the Lab-Log `"And Then"` Deck (`AAA`)**: Anchor the talk in **1 Dobzhansky Theme**, **1 Master `kABT`**, and **`2–3` Nested Pillar `ABT`s** (`Setup [AND] → Bottleneck [BUT] → Breakthrough [THEREFORE]`).
+2. **"Arouse and Fulfill" + Alley's Assertion-Evidence Slides**:
+   - **Arouse**: Open with `cABT` relatability and **one concrete failure case or paradoxical outlier** before showing equations.
+   - **Fulfill**: Build every slide on a **`1–2` line (`8–14` word) full-sentence Assertion headline** + rebuilt `16:9` visual evidence (**zero bullet lists**, never copy-paste paper plots!). Brief candor about an initial experimental surprise is welcome in talks (*never* invent artificial drama in manuscripts).
+3. **Inculcation $\ne$ Repetition**: Reinforce the Dobzhansky theme across **3–5 orthogonal angles** (theory → synthetic oracle → real-world scale).

@@ -59,13 +59,13 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 - [ ] **Narrative Spectrum (`AAA ↔ ABT ↔ DHY`)**: Do the Abstract and Introduction establish `1–2` `AND` setup statements → **one** clear `BUT` contradiction/gap → `THEREFORE` action/resolution (free of `AAA` fact-piling, Sentence-1 bare `However` or uncontextualized `We measured...` starts, and `3+` consecutive `Despite... However... Yet...` `DHY` zig-zags)?
 - [ ] Macro structure matches audience patience (`OCAR`, Telegraphed `OCAR`, `ABDCE`, `LDR`, `LD`, or Talk `Arouse & Fulfill`), and **Hourglass width** matches (`Opening == Resolution`).
 - [ ] Introduction builds a **Funnel** to a concrete Knowledge Gap (free of `"little is known"`, Bizzwidget pitches, and `"Smith found X"` lists), ending in **`"To learn/determine X, we did Y"`**.
-- [ ] **5-Gate Assertion-Evidence Visual Storyboard Audit (Doumont · Alley · Frankel & DePace · Cargill/Schimel)**: Does every Figure, Sub-panel (`Fig. 2a–c`), and Table pass **(1) Deletion Counterfactual & Medium Necessity** (zero duplicate table+plot, zero $\le 4$-number floats), **(2) One-Sentence Verb-Driven Assertion** (no noun-phrase topic headers like `"Ablation study"`), **(3) Unique `OCAR`/`ABT` Slot & Sub-Panel Unity** (no Chimera grab-bag panels), and **(4) Unbroken Visual Inference Bridge** (shared baselines, CIs/$\Delta$, zero overclaiming vs. error bars)? Cite **100% of visuals in strict appearance order**, placing **familiar context on the left** and **new discoveries on the right**.
+- [ ] **Visual Storyboard Pass**: Every Figure, Sub-panel, and Table passes the 5-Gate Audit ([`figure-table-assertion-evidence-audit.md`](../../scientific-figures/references/figure-table-assertion-evidence-audit.md)) and is cited 100% in appearance order (`lint_manuscript_visuals.py`).
 
 ### Pass 2: `C` — Clarity, Visual Symbiosis & Hidden Logic Debugging
 - [ ] **Subject–Verb Syntactic Resolution**: Every Subject is followed **immediately** by its Verb (zero 15+ word interruptions hiding key facts).
 - [ ] **Stress = Syntactic Closure**: New, emphasis-worthy information lands at syntactic closure (`.`, `;`, `:`, `both...and`, or announced lists), free of imposter trailing filler.
 - [ ] **Gopen–Swan Length Law**: Every sentence has *at least as many Stress positions as viable Stress candidates*; long sentences use medial closures (`;`/`:`) or Right-Opening (`LD`) structure.
-- [ ] **Prose ⇄ Visual Division of Labor & Terminology Lock**: Prose states **synthesized conclusions and key effect sizes** without reciting table numbers cell-by-cell; phenomena sit in the Topic (`"(Fig. 2b)"` at end, **zero `"Figure 2 shows..."` Topic waste**); captions are **self-contained with declarative takeaway titles**; and method names/math symbols/units match **100%** between prose and figure/table labels.
+- [ ] **Prose ⇄ Visual Division of Labor**: Prose synthesizes conclusions and effect sizes without cell-by-cell table-echoing; findings sit in Topic (`"(Fig. 2b)"` at closure; `"Figure 1 illustrates..."` reserved for conceptual schematics only); symbols and units match visuals 100%.
 - [ ] **Power of Specifics, Stats, & Logical Bridges**: Concrete specifics replace vague generalities; Data precede Inference; effect sizes and fit ($R^2$, fold-change, $\Delta$) lead over $p$-values; **any hidden logical leap exposed between adjacent sentences is explicitly bridged**.
 
 ### Pass 3: `F` — Flow (Topic-String Audit & Janus Relay)
@@ -79,8 +79,8 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 - [ ] **Delete-Key Condensing & `"But, Yes"`**: Redundancies, obvious statements, empty amplifiers (*very, dramatically, highly*), and metadiscourse (*"In this study, we found..."*) are pruned; limitations use early **`"But, yes"`**, and the Resolution has zero `"more research is needed"`.
 
 ### Pass 5: Cycle Back to `S`, Cross-Artifact Consistency Lock & Read Out Loud
-- [ ] **5-Matrix Cross-Artifact Consistency Audit** ([cross-artifact-consistency-audit.md](./cross-artifact-consistency-audit.md)): Verify **(1)** Abstract/Intro/Results/Conclusions share identical numbers & `pp` vs. `%` arithmetic, **(2)** Main & Appendix tables agree to the last decimal digit on every shared `(Protocol, Dataset, Subset, Baseline)` cell (zero silent macro-vs-micro aggregation drift; distinct ranks/masks explicitly badged `Protocol P1` vs. `P2`), and **(3)** Figure panels, captions, and stratified tables have **zero directional/sign inversions** (never projecting pooled `A > B` onto subgroups where `A < B`).
-- [ ] Check whether scaffolding conjunctions (`and / but / therefore`) or an opening Pawn-push sentence can now be streamlined, and read out loud by ear to verify rhythm and effortless comprehension.
+- [ ] **5-Matrix Cross-Artifact Consistency Audit**: Execute [`cross-artifact-consistency-audit.md`](./cross-artifact-consistency-audit.md) + `compile_manuscript_metrics.py compile/statcheck --strict` + `lint_manuscript_visuals.py --strict` across Main + Supplement.
+- [ ] Streamline literal `and / but / therefore` scaffolding or opening Pawn-push sentences once structure stands, and read out loud to verify effortless rhythm.
 
 ---
 
@@ -139,17 +139,14 @@ Execute iterative passes from macro to micro (**`S → C → F → L`**), then l
 
 ---
 
-## 4. 11-Dimension Manuscript, Narrative, Visual & Consistency Scorecard
+## 4. Quick Pre-Delivery Critique Rubric (8 Orthogonal Checks)
 
-When critiquing or auditing any research manuscript, proposal, or talk, evaluate across these 11 dimensions:
-1. **Patchwork Integrity Check**: Is the work a unified organism, or does it exhibit post-experiment bolt-ons, sunk-cost clutter, and `Opening ≠ Resolution` drift requiring Tier-3 holistic reconstruction?
-2. **Singular Theme & Novelty (Dobzhansky + `Data → Understanding`)**: Can it pass the Dobzhansky Core-Theme Test and jargon-free `cABT` check, advancing *Knowledge/Understanding* rather than piling up `AAA` bricks?
-3. **Narrative Spectrum (`AAA ↔ ABT ↔ DHY`) & Honest `Agon`**: Do the Abstract, Opening, and nested section/slide arcs hit clean `ABT` balance without `AAA` boredom, `DHY` multi-turn confusion, or overstated false-positive `Archplot` hype (with null/boundary results reframed via Assumption-Refutation `ABT`)?
-4. **Macro Structure & Hourglass Symmetry**: Does structure (`OCAR` / Telegraphed `OCAR` / `ABDCE` / `LDR` / `Arouse & Fulfill`) match audience patience, with `Opening` width matching `Resolution` width?
-5. **Opening, Funnel, & Challenge**: Concrete Knowledge Gap (no `"little is known"`, Bizzwidget pitch, or `"Smith found X"` wall) leading to `"To learn X, we did Y"`?
-6. **5-Gate Assertion-Evidence Visual Audit & Prose ⇄ Visual Symbiosis**: Does every figure, sub-panel, and table pass Necessity (breaks story if cut; right medium; zero duplicate table+plot), state a **1-sentence verb-driven Assertion** (Doumont/Alley), occupy a unique `OCAR`/`ABT` slot, provide an unbroken visual inference bridge (Frankel & DePace), get cited **100% in sequential order** (`(Fig. 2b)` at closure, zero `"Figure 2 shows..."` Topic waste), avoid prose table-echoing and symbol drift, and lead with effect sizes/$R^2$ over bare $p$-values?
-7. **Cross-Artifact Numeric, Protocol & Directional Consistency**: Do Abstract, Main Text, Main Tables, Appendix Tables, and Figures/Captions agree to the last decimal digit on every shared `(Protocol, Dataset, Subset, Baseline, Metric)` cell (zero silent macro-vs-micro aggregation drift, explicit `Protocol P1/P2` badging for modified ranks/masks, exact `pp` vs. `%` arithmetic, and zero pooled-vs-stratified directional sign inversions)?
-8. **Left-to-Right Visual & Tabular Design**: Familiar context/baselines on the left, discoveries on the right, clean Booktabs rules?
-9. **Reader-Expectation Sentence Mechanics**: Immediate Subject–Verb resolution, `Old` + story character in Topic, `New` emphasis at syntactic closure (Stress), and Stress candidates $\le$ Stress positions?
-10. **Hidden Logical Gaps & Verb Energy**: Do `Topic → Stress` chains and the Verb-List Audit reveal any unstated mechanistic leaps or static/nominalized verbs?
-11. **`"But, Yes"` Limitations & Resolution**: Caveats handled early and honestly, closing the spiral strongly with zero `"more research is needed"`?
+When critiquing a draft manuscript, proposal, or talk, score each axis (`Pass` / `Tier-2 Fix` / `Tier-3 Rebuild`):
+1. **Organic Unity vs. Patchwork**: Zero post-experiment bolt-ons, sunk-cost clutter, or `Opening ≠ Resolution` drift.
+2. **Dobzhansky & `ABT` Spine**: Passes `cABT` logic test without `AAA` fact-piling, `DHY` zig-zags, or false-positive `Archplot` hype.
+3. **Funnel & Challenge**: Concrete Knowledge Gap (no `"little is known"` or Bizzwidgets) ending in `"To determine X, we evaluated Y"`.
+4. **Visual Spine**: Passes 5-Gate Audit (`figure-table-assertion-evidence-audit.md`) with 100% sequential callouts and left-to-right baseline-to-discovery layout.
+5. **Cross-Artifact & Floor Lock**: Passes 5-Matrix Audit (`cross-artifact-consistency-audit.md`), Random/0-Param floors, `t=0` scale symmetry, and protocol badging (`P1`/`P2`).
+6. **Sentence Mechanics**: Immediate Subject–Verb resolution, `Old` Topic $\to$ `New` Stress closure, and zero unbridged logical leaps.
+7. **Verb Energy & `De-Slop`**: Concrete action verbs; zero nominalizations or LLM vocabulary tells.
+8. **`"But, Yes"` & Resolution**: Caveats contained in one dedicated locus; final paragraph closes the Hourglass cleanly.

@@ -23,10 +23,11 @@ import math
 import pathlib
 import re
 import sys
-from collections.abc import Sequence
+import types
+from collections.abc import Mapping, Sequence
 from typing import Any, NoReturn
 
-LATEX_ESCAPE_MAP = {
+LATEX_ESCAPE_MAP: Mapping[str, str] = types.MappingProxyType({
     "\\": r"\textbackslash{}",
     "&": r"\&",
     "%": r"\%",
@@ -37,9 +38,9 @@ LATEX_ESCAPE_MAP = {
     "}": r"\}",
     "~": r"\textasciitilde{}",
     "^": r"\textasciicircum{}",
-}
+})
 
-UNICODE_MATH_MAP = {
+UNICODE_MATH_MAP: Mapping[str, str] = types.MappingProxyType({
     "Δ": r"$\Delta$",
     "±": r"$\pm$",
     "×": r"$\times$",
@@ -56,16 +57,34 @@ UNICODE_MATH_MAP = {
     "λ": r"$\lambda$",
     "μ": r"$\mu$",
     "σ": r"$\sigma$",
-}
+})
 
-# Matches non-currency inline math $...$, safe formatting macros, or \cite...{...}
-PRESERVED_LATEX_TOKEN_RE = re.compile(
-    r"(\$(?!\d+(?:[.,]\d+)?(?:\s*[-–—]?\s*\$|\s*(?:\(|vs\b|to\b|and\b|or\b|off\b|USD\b|EUR\b)))(?:\\.|[^$%\n]){1,120}(?<!\s)\$|"
-    r"\\(?:citeauthor|Citeauthor|citealp|Citealp|citealt|Citealt|citet|Citet|citep|Citep|"
-    r"autocite|Autocite|autocites|parencite|Parencite|textcite|Textcite|footcite|cite|Cite)\*?(?:\[[^\]]*\])*\{[^{}]+\}|"
-    r"\\(?:textbf|textit|emph|texttt|textrm|mathrm)\{[^{}]*\})"
+UNICODE_IN_MATH_MAP: Mapping[str, str] = types.MappingProxyType({
+    "Δ": r"\Delta ",
+    "±": r"\pm ",
+    "×": r"\times ",
+    "≤": r"\le ",
+    "≥": r"\ge ",
+    "→": r"\to ",
+    "←": r"\leftarrow ",
+    "≈": r"\approx ",
+    "≠": r"\neq ",
+    "∞": r"\infty ",
+    "α": r"\alpha ",
+    "β": r"\beta ",
+    "γ": r"\gamma ",
+    "λ": r"\lambda ",
+    "μ": r"\mu ",
+    "σ": r"\sigma ",
+    "−": "-",
+})
+
+_CITE_TOKEN_RE = re.compile(
+    r"^\\(?:citeauthor|Citeauthor|citeyear|Citeyear|citealp|Citealp|citealt|Citealt|"
+    r"citet|Citet|citep|Citep|autocites?|Autocites?|parencites?|Parencites?|"
+    r"textcites?|Textcites?|footcites?|cites?|Cite|cite)\*?(?:\[[^\]]*\])*\{[A-Za-z0-9_:,./\s-]+\}"
 )
-_TEXT_MACRO_WRAP_RE = re.compile(r"^\\(textbf|textit|emph|texttt|textrm|mathrm)\{([^{}]*)\}$")
+_WRAP_MACRO_HEAD_RE = re.compile(r"^\\(textbf|textit|emph|texttt|textrm|mathrm)\{")
 
 
 def _escape_plain_segment(seg: str) -> str:
@@ -81,27 +100,95 @@ def _escape_plain_segment(seg: str) -> str:
     return "".join(out)
 
 
+def _is_valid_inline_math(body: str) -> bool:
+    """Distinguishes genuine LaTeX inline math `$...$` from paired currency `$10 ... $50`."""
+    if not body or body[0].isspace() or body[-1].isspace():
+        return False
+    if re.search(r"(?<!\\)[&%]", body):
+        return False
+    # Reject currency opening like `$10) ...` or `$50 - ` or `$1,000 `
+    if re.match(
+        r"^\d+(?:,\d{3})*(?:\.\d+)?[kKmMbBtT]?\s*(?:[-–—)]|\b(?:to|vs|and|or|off|USD|EUR)\b)",
+        body,
+        flags=re.IGNORECASE,
+    ):
+        return False
+    p_depth = 0
+    for ch in body:
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth -= 1
+            if p_depth < 0:
+                return False
+    return p_depth == 0
+
+
+def _sanitize_inline_math_body(body: str) -> str:
+    """Normalizes UTF-8 mathematical symbols inside `$...$` into `pdflatex`-safe TeX commands."""
+    return "".join(UNICODE_IN_MATH_MAP.get(ch, ch) for ch in body)
+
+
+def _scan_latex_tokens(s: str) -> str:
+    """Tokenizes and escapes `s`, supporting nested `\\textbf{$...$}`, long math, and currency `$`."""
+    out: list[str] = []
+    i, n = 0, len(s)
+    while i < n:
+        if s[i : i + 2] == r"\$":
+            out.append(r"\$")
+            i += 2
+            continue
+        if s[i] == "\\":
+            mc = _CITE_TOKEN_RE.match(s[i:])
+            if mc:
+                out.append(mc.group(0))
+                i += mc.end()
+                continue
+            mw = _WRAP_MACRO_HEAD_RE.match(s[i:])
+            if mw:
+                cmd = mw.group(1)
+                j, depth = i + mw.end(), 1
+                while j < n and depth > 0:
+                    if s[j] == "\\" and j + 1 < n:
+                        j += 2
+                        continue
+                    depth += (1 if s[j] == "{" else (-1 if s[j] == "}" else 0))
+                    j += 1
+                if depth == 0:
+                    inner = s[i + mw.end() : j - 1]
+                    body_esc = _sanitize_inline_math_body(inner) if cmd == "mathrm" else _scan_latex_tokens(inner)
+                    out.append(f"\\{cmd}{{{body_esc}}}")
+                    i = j
+                    continue
+        if s[i] == "$":
+            j = i + 1
+            close_idx = -1
+            while j < n:
+                if s[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if s[j] == "$":
+                    close_idx = j
+                    break
+                j += 1
+            if close_idx != -1 and _is_valid_inline_math(s[i + 1 : close_idx]):
+                out.append(f"${_sanitize_inline_math_body(s[i + 1 : close_idx])}$")
+                i = close_idx + 1
+                continue
+            out.append(r"\$")
+            i += 1
+            continue
+        out.append(_escape_plain_segment(s[i]))
+        i += 1
+    return "".join(out)
+
+
 def latex_escape(val: Any, *, protect_leading_bracket: bool = False) -> str:
     """Escapes a cell value for Booktabs LaTeX while preserving inline math and citations."""
     s = re.sub(r"\s+", " ", str(val if val is not None else "---")).strip()
     if s in {"", "—"}:
         return "---"
-    parts = PRESERVED_LATEX_TOKEN_RE.split(s)
-    rendered: list[str] = []
-    for idx, part in enumerate(parts):
-        if idx % 2 == 1:
-            wm = _TEXT_MACRO_WRAP_RE.match(part)
-            if wm:
-                cmd, inner = wm.group(1), wm.group(2)
-                if cmd == "mathrm":
-                    rendered.append(part)
-                else:
-                    rendered.append(f"\\{cmd}{{{_escape_plain_segment(inner)}}}")
-            else:
-                rendered.append(part)
-        else:
-            rendered.append(_escape_plain_segment(part))
-    joined = "".join(rendered)
+    joined = _scan_latex_tokens(s)
     if protect_leading_bracket and joined.startswith("["):
         return "{}" + joined
     return joined
@@ -130,19 +217,22 @@ def column_tex_spec(rows: Sequence[dict[str, Any]], col: str, header: str) -> st
     return "l" if max_len <= 28 else r">{\raggedright\arraybackslash}X"
 
 
-DEFAULT_COLUMNS = [
+DEFAULT_COLUMNS: tuple[tuple[str, str], ...] = (
     ("citation_label", "Study"),
     ("method_family", "Method Family"),
     ("problem_regime", "Regime / Setting"),
     ("core_mechanism", "Core Mechanism"),
     ("key_assumptions", "Key Assumptions"),
     ("datasets_and_scale", "Datasets & Scale"),
+    ("underlying_cohort_id", "Cohort / Dataset ID"),
+    ("intervention_axis", "Intervention Axis"),
+    ("split_and_inference_unit", "Split & Inference Unit"),
     ("primary_metric_delta", "Reported Effect / Δ"),
     ("primary_metric_and_delta", "Reported Effect / Δ"),
     ("compute_or_complexity", "Compute / Complexity"),
     ("complexity_or_scale", "Compute / Complexity"),
     ("verified_limitation", "Verified Limitation"),
-]
+)
 
 
 _META_NON_TABLE_KEYS = frozenset({
@@ -278,8 +368,10 @@ def _write_booktabs_tex(
     )
     safe_label = re.sub(r"[^A-Za-z0-9_:.-]", "_", label.strip()) or "tab:literature_comparison"
     header_cells = [
-        f"\\multicolumn{{1}}{{r}}{{{latex_escape(h)}}}" if sp == "r" else latex_escape(h)
-        for (_, h), sp in zip(cols, specs)
+        f"\\multicolumn{{1}}{{r}}{{{latex_escape(h)}}}"
+        if sp == "r"
+        else latex_escape(h, protect_leading_bracket=(c_idx == 0))
+        for c_idx, ((_, h), sp) in enumerate(zip(cols, specs))
     ]
     tex_lines = [
         "% Requires \\usepackage{booktabs,tabularx,array} in preamble",
@@ -310,30 +402,56 @@ def _fail_extraction(msg: str) -> NoReturn:
     raise ValueError(msg)
 
 
-def _validate_extraction_rows(raw: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Validates extraction records strictly before touching filesystem outputs."""
+_VALID_PROVENANCE_TIERS = frozenset({"latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only"})
+
+
+def _validate_extraction_rows(
+    raw: Any, manifest_tiers: Mapping[str, str] | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Validates extraction records strictly (enforcing string types and manifest provenance tiers)."""
     rows_raw = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
     if not isinstance(rows_raw, list):
         _fail_extraction("Extractions payload must be a JSON array or an object with a 'rows' array.")
     validated: list[dict[str, Any]] = []
     included: list[dict[str, Any]] = []
-    for idx, item in enumerate(rows_raw):
-        if not isinstance(item, dict):
-            _fail_extraction(f"Row {idx} must be a JSON object, got {type(item).__name__}.")
+    for idx, orig_item in enumerate(rows_raw):
+        if not isinstance(orig_item, dict):
+            _fail_extraction(f"Row {idx} must be a JSON object, got {type(orig_item).__name__}.")
+        item = dict(orig_item)
         inc = item.get("included")
         if not isinstance(inc, bool):
             _fail_extraction(
                 f"Row {idx} must declare boolean 'included' (true/false), got {inc!r}."
             )
-        study_id = str(item.get("citation_label") or item.get("title") or "").strip()
-        if not study_id:
-            raise ValueError(f"Row {idx} lacks a non-empty 'citation_label' or 'title'.")
-        if inc:
-            anchor = str(item.get("provenance_anchor") or item.get("section_or_table") or "").strip()
-            if not anchor:
-                raise ValueError(
-                    f"Included row {idx} ({study_id!r}) lacks a 'provenance_anchor' (or 'section_or_table')."
+        raw_label = item.get("citation_label") if item.get("citation_label") is not None else item.get("title")
+        if not isinstance(raw_label, str) or not raw_label.strip():
+            _fail_extraction(f"Row {idx} must declare a non-empty string 'citation_label' or 'title'.")
+        study_id = raw_label.strip()
+        cid = item.get("canonical_id") or item.get("paper_id")
+        if manifest_tiers is not None and isinstance(cid, str) and cid in manifest_tiers:
+            auth_tier = manifest_tiers[cid]
+            claimed_tier = item.get("provenance_tier")
+            if isinstance(claimed_tier, str) and claimed_tier and claimed_tier != auth_tier:
+                _fail_extraction(
+                    f"Row {idx} ({study_id!r}) claimed provenance_tier={claimed_tier!r} "
+                    f"disagrees with manifest tier {auth_tier!r}."
                 )
+            item["provenance_tier"] = auth_tier
+        if inc:
+            raw_anchor = item.get("provenance_anchor") if item.get("provenance_anchor") is not None else item.get("section_or_table")
+            if not isinstance(raw_anchor, str) or not raw_anchor.strip():
+                _fail_extraction(
+                    f"Included row {idx} ({study_id!r}) lacks a non-empty string 'provenance_anchor'."
+                )
+            raw_tier = item.get("provenance_tier")
+            if raw_tier is not None and (not isinstance(raw_tier, str) or raw_tier not in _VALID_PROVENANCE_TIERS):
+                _fail_extraction(
+                    f"Included row {idx} ({study_id!r}) has invalid provenance_tier={raw_tier!r}; "
+                    f"expected one of {sorted(_VALID_PROVENANCE_TIERS)}."
+                )
+            raw_quote = item.get("verbatim_quote")
+            if raw_quote is not None and not isinstance(raw_quote, str):
+                _fail_extraction(f"Included row {idx} ({study_id!r}) 'verbatim_quote' must be a string.")
             included.append(item)
         validated.append(item)
     return validated, included
@@ -354,15 +472,32 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Booktabs table caption (placed ABOVE table)",
     )
     parser.add_argument("--label", default="tab:literature_comparison", help="LaTeX table label")
+    parser.add_argument("--manifest", help="Optional corpus_manifest.json to enforce authoritative provenance_tier per canonical_id")
     args = parser.parse_args(argv)
 
     src_path = pathlib.Path(args.extractions_json).expanduser()
     if not src_path.is_file():
         sys.stderr.write(f"Extractions JSON not found: {src_path}\n")
         return 2
+    manifest_tiers: dict[str, str] | None = None
+    if args.manifest:
+        m_path = pathlib.Path(args.manifest).expanduser()
+        if not m_path.is_file():
+            sys.stderr.write(f"Corpus manifest JSON not found: {m_path}\n")
+            return 2
+        try:
+            m_data = json.loads(m_path.read_text(encoding="utf-8"))
+            manifest_tiers = {
+                str(p.get("canonical_id") or p.get("paper_id")): str(p["provenance_tier"])
+                for p in (m_data.get("papers") or [])
+                if isinstance(p, dict) and (p.get("canonical_id") or p.get("paper_id")) and p.get("provenance_tier")
+            }
+        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+            sys.stderr.write(f"Invalid corpus manifest JSON {m_path}: {exc}\n")
+            return 2
     try:
         raw = json.loads(src_path.read_text(encoding="utf-8"))
-        rows, included_rows = _validate_extraction_rows(raw)
+        rows, included_rows = _validate_extraction_rows(raw, manifest_tiers=manifest_tiers)
     except (json.JSONDecodeError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2

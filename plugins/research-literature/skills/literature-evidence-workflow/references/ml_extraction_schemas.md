@@ -1,6 +1,6 @@
 # Structured Evidence Matrix Extraction Schemas (Elicit++ Pattern)
 
-Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTION_SCHEMA)` calls so every parallel paper-reading subagent outputs uniform, provenance-anchored fields without hallucinating missing metrics.
+Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(..., schema=EXTRACTION_SCHEMA)` calls (`./evidence_matrix_workflow_template.py`) so every parallel paper-reading worker outputs uniform, provenance-anchored fields without hallucinating missing metrics. Pass `--manifest corpus_manifest.json` to `compile_evidence_matrix.py` so `provenance_tier` is locked from the unpacked corpus manifest.
 
 ---
 
@@ -11,12 +11,16 @@ Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTIO
   "type": "object",
   "required": [
     "included",
+    "exclusion_reason",
     "citation_label",
     "method_family",
     "problem_regime",
     "core_mechanism",
     "key_assumptions",
     "datasets_and_scale",
+    "underlying_cohort_id",
+    "intervention_axis",
+    "split_and_inference_unit",
     "primary_metric_delta",
     "compute_or_complexity",
     "verified_limitation",
@@ -31,7 +35,7 @@ Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTIO
     },
     "exclusion_reason": {
       "type": "string",
-      "description": "Concise reason if included is false; empty string otherwise."
+      "description": "Required non-empty reason when included is false; empty string '' when included is true."
     },
     "citation_label": {
       "type": "string",
@@ -87,11 +91,11 @@ Use these strict JSON schemas inside `run_workflow` `agent(..., schema=EXTRACTIO
     },
     "provenance_anchor": {
       "type": "string",
-      "description": "Exact section/table/equation/page anchor, e.g. 'Sec. 4.2, Table 2' or '[Page 6]'."
+      "description": "Required non-empty section/table/equation/page anchor when included is true (e.g. 'Sec. 4.2, Table 2' or '[Page 6]'); may be '' when included is false."
     },
     "verbatim_quote": {
       "type": "string",
-      "description": "1-2 verbatim sentences from the source text grounding the primary claim or limitation."
+      "description": "Required 1-2 verbatim sentences from source text when included is true; may be '' when included is false."
     }
   }
 }

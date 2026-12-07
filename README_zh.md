@@ -32,8 +32,8 @@
  │
  ├──► [2. scientific-computing]  （Stage 2：可复现科学计算工程与 Google 规范科研 Python）
  │     └── scientific-computing:
- │          • 标准目录与数据洁癖（`data/raw/` 严格只读 -> `src/` 核心算法库 -> `scripts/` 驱动脚本 -> `results/`）
- │          • Tidy Data 规范、语义化文件命名（禁 `fig3a.png`/`result1.csv`）与实验溯源 JSON（`scaffold_research_project.py`）
+ │          • 标准目录与数据洁癖（`data/raw/` 不可变 `0444` 文件 + 只读纪律 -> `src/` 核心算法库 -> `scripts/` 驱动脚本 -> `results/`）
+ │          • Tidy Data 规范、配置哈希语义化命名（禁 `fig3a.png`/`result1.csv`）与实验溯源 JSON（`scaffold_research_project.py`）
  │          • 面向 NumPy/SciPy/PyTorch/JAX 适配的 Google Python Style（防 `NaN` 漏检区间校验、`.size` 判空、§3.16.5 论文公式命名豁免）
  │          • 解析极限/守恒律测试预言机、独立 `default_rng(seed)` 随机流与 AST 静态审计器（`audit_scientific_python.py`）
  │
@@ -52,7 +52,7 @@
             • 视觉感知与标度铁律（Wilke 第 1–29 章 + Rougier《十诫》+ Hero-Panel 主次权重 + `adjustText` 防碰撞标注）
             • Okabe–Ito 色觉安全配色、期刊精确栏宽预设与无竖线 Booktabs 三线表规范
 
- [独立按需插件: llm-review-triage] （零常驻规则开销 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
+ [独立按需插件: llm-review-triage] （插件自身 0 常驻规则文件 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
   └── llm-review-triage:
        • Pre-Gate -1 附表反证掀桌预检 + 灵魂锚点锁死 + 诚实外部局限回旋镖免疫（严禁拿附表免责声明掩盖主线自相矛盾）
        • 多轮收敛门禁（Round 1 实质采纳 -> Round 2 仅限客观 Bug -> Round >= 3 硬停损，保留致命证伪熔断豁免）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
@@ -72,10 +72,41 @@
 
 ---
 
+## 仓库目录结构
+
+```text
+scientific-research-skills/
+├── .claude-plugin/marketplace.json      # Claude Code 插件市场清单
+├── rules/GLOBAL_RESEARCH_ROUTER.md      # 可选全局常驻 Stage 0–3 科研路由 (--pin-global)
+├── scripts/install.sh                   # 跨宿主安装脚本 (antigravity | claude | codex | gemini | cursor | all)
+└── plugins/
+    ├── scientific-ideation/             # Plugin 0: 选题品味、强推论与帕累托筛选
+    │   ├── plugin.json · rules/AGENTS.md
+    │   └── skills/scientific-ideation/{SKILL.md, references/*, scripts/lint_research_ideas.py}
+    ├── research-literature/             # Plugin 1: 学术引文图谱、撤稿审计与源码证据矩阵
+    │   ├── plugin.json · rules/AGENTS.md
+    │   └── skills/
+    │       ├── scholarly-graph-audit/{SKILL.md, scripts/{scholarly_graph.py, render_citation_map.py}}
+    │       └── literature-evidence-workflow/{SKILL.md, references/*, scripts/{unpack_paper_corpus.py, compile_evidence_matrix.py}}
+    ├── scientific-computing/            # Plugin 2: 可复现科学计算与 Google 规范 Python
+    │   ├── plugin.json · rules/AGENTS.md
+    │   └── skills/scientific-computing/{SKILL.md, references/*, scripts/{scaffold_research_project.py, audit_scientific_python.py}}
+    ├── scientific-writing/              # Plugin 3: 学术论文架构重构与出版级图表工程
+    │   ├── plugin.json · rules/AGENTS.md
+    │   └── skills/
+    │       ├── scientific-writing/{SKILL.md, references/*, scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}}
+    │       └── scientific-figures/{SKILL.md, references/*, resources/publication_rcparams.py, scripts/figure_asset_atlas.py}
+    └── llm-review-triage/               # 独立按需插件: AI 外审意见 Area-Chair 分诊与护魂盾
+        ├── plugin.json                  # (无 rules/AGENTS.md -> 插件自身 0 常驻规则文件)
+        └── skills/llm-review-triage/{SKILL.md, references/*, scripts/audit_review_and_hedging.py}
+```
+
+---
+
 ## 安装方式
 
 ### 前置依赖：`uv`
-所有 Python 脚本均采用 [PEP 723](https://peps.python.org/pep-0723/) 内联依赖声明，通过 `uv` 自动隔离运行，无需手动建虚拟环境或 `pip install`：
+所有 11 个独立 Python CLI 脚本均采用 [PEP 723](https://peps.python.org/pep-0723/) 内联依赖声明，通过 `uv` 自动隔离运行，无需手动建虚拟环境或 `pip install`（`evidence_matrix_workflow_template.py` 专供支持 `run_workflow` 的宿主并行编排调用）：
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
@@ -109,7 +140,7 @@ cd scientific-research-skills
 
 ## 命令行快速上手（无需任何 API Key）
 
-`research-literature` 内置 `~/.cache/research-literature/http_cache.sqlite3` 本地持久化缓存；当 Semantic Scholar 公共匿名池触发限流时，会自动无缝回退至 **OpenAlex + Crossref + arXiv LaTeX 源码引擎**。
+`research-literature` 内置 `~/.cache/research-literature/http_cache.sqlite3` 本地持久化缓存（传 `--no-cache` 可纯内存零落盘运行）；当 Semantic Scholar 公共匿名池触发限流时，会自动无缝回退至 **OpenAlex → Crossref (DOI) → arXiv LaTeX 源码 → OpenReview API v2**。
 
 ```bash
 GRAPH_CLI="plugins/research-literature/skills/scholarly-graph-audit/scripts"
@@ -128,6 +159,8 @@ uv run "$GRAPH_CLI/render_citation_map.py" ./literature/dpo_lineage.json \
 # 2. 审计论文被后续文献如何引用（含自动 arXiv .tex 源码 \cite{} 回退）及撤稿检查
 uv run "$GRAPH_CLI/scholarly_graph.py" citation-audit "arXiv:2305.18290" \
   --output ./literature/dpo_audit.json
+uv run "$GRAPH_CLI/scholarly_graph.py" tex-context \
+  --arxiv "2305.18290" --query "ouyang" --output ./literature/dpo_tex_cites.json
 
 # 3. 核验 references.bib 与 LaTeX 稿件：拦截幻觉/错配、检查撤稿、扫除 [?] 漏引、升级 arXiv/OpenReview 正式版
 uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
@@ -136,9 +169,9 @@ uv run "$GRAPH_CLI/scholarly_graph.py" bib-verify \
   --output-bib references_verified.bib \
   --report ./literature/bib_report.json
 
-# 4. 批量解包候选论文 arXiv LaTeX 源码，经结构化 JSON 抽取（子智能体或 evidence_matrix_workflow_template.py）后编译 Booktabs 对比表
+# 4. 批量解包候选论文 arXiv LaTeX 源码，经结构化 JSON 抽取后按 manifest 锁死证据等级并编译 Booktabs 对比表
 uv run "$WF_CLI/unpack_paper_corpus.py" --from-json ./literature/dpo_lineage.json --out-dir ./literature/corpus
-uv run "$WF_CLI/compile_evidence_matrix.py" ./literature/extractions.json --out-dir ./literature/matrix
+uv run "$WF_CLI/compile_evidence_matrix.py" ./literature/extractions.json --manifest ./literature/corpus/corpus_manifest.json --out-dir ./literature/matrix
 
 # 5. 一键初始化可复现科研 Python 仓库 + 静态审计数值隐患与 Google 风格违规
 SCICOMP_CLI="plugins/scientific-computing/skills/scientific-computing/scripts"
@@ -167,6 +200,8 @@ uv run "$METRICS_CLI" statcheck ./manuscript --check-grim --strict
 uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json
 uv run "$FIG_CLI" route --task "画一张猕猴 V4 Utah array 与人类 7T fMRI 脑编码对比的 Figure 1 范式主图"
 uv run "$FIG_CLI" fig1 --query "sparse routing" --tier oral,spotlight --include-rivals --limit 5
+uv run "$FIG_CLI" tikz --query "attention" --limit 5
+uv run "$FIG_CLI" bioicons --query "macaque cortex" --free-only
 uv run "$FIG_CLI" audit-palette --mode qualitative
 uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
 uv run "$LINT_CLI" ./manuscript --pdf ./manuscript/main.pdf --tex-log ./manuscript/main.log --stage-blind-pdf-pack ./scratch/blind_pdf_pack --strict
@@ -180,18 +215,18 @@ uv run "$LINT_CLI" ./manuscript --pdf ./manuscript/main.pdf --tex-log ./manuscri
 
 当环境中同时安装了领域知识库或 Google Antigravity 官方科学插件时，`GLOBAL_RESEARCH_ROUTER.md` 与各 `SKILL.md` 会自动执行无重叠分工路由：
 - **`neuroscience-datasets`（神经科学数据集知识库）**：在 Stage 0 证伪实验设计、Stage 1 数据集引文核验、Stage 2 数据加载器编写及 Stage 3 脑科学绘图中自动调用 `query_kb.py`，锁死样本量、标准留出划分（如 `NSD shared1000`、`TVSD`、`FALCON`）、防混淆/防预训练泄漏红线与噪声上限（Noise Ceiling）口径。
-- **`scientific-literature`（官方文献套件与交互侧边栏）**：arXiv 论文优先由 `unpack_paper_corpus.py` 解包 `.tex` 源码，常规 `.bib`/OpenReview 核验走零成本的 `scholarly_graph.py bib-verify`；遇到非 arXiv 期刊 PDF、高清配图或 `.xlsx`/`.csv` 补充材料拆解时串联 `paper-finder` + `paper-processing`，生物医学检索联查 `pubmed-database` / `literature-search-biorxiv` / `europepmc`，需要全文 PDF 逐句证据高亮核查或交互式数据表导出时联动 `citation-checker`（`citation-check-viewer` 侧边栏）与 `dataset-curator`（`curated-dataset-viewer` 侧边栏）。
-- **`genomics` · `chemistry` · `structural-biology`**：按领域自动分流基因组变异（`alphagenome-*`、`gnomad`、`clinvar`）、化学信息学（`chembl`、`pubchem`、`rdkit`、`cheminformatics-*`）及三维生物大分子交互可视化（优先调用 `biomolecular-structure-viewer` Mol\* 侧边栏）。
+- **`scientific-literature`（官方文献套件与交互视图）**：arXiv 论文优先由 `unpack_paper_corpus.py` 解包 `.tex` 源码，常规 `.bib`/OpenReview 核验走零成本的 `scholarly_graph.py bib-verify`；遇到非 arXiv 期刊 PDF、高清配图或 `.xlsx`/`.csv` 补充材料拆解时串联 `paper-finder` + `paper-processing`，生物医学检索联查 `pubmed-database` / `literature-search-biorxiv` / `literature-search-europepmc`，需要全文 PDF 逐句证据核查或交互式数据表导出时联动 `citation-checker`（支持宿主下打开 `citation-check-viewer`）与 `dataset-curator`（支持宿主下打开 `curated-dataset-viewer`）。
+- **`genomics` · `chemistry` · `structural-biology`**：按领域自动分流基因组变异（`alphagenome-*`、`gnomad`、`clinvar`）、化学信息学（`chembl`、`pubchem`、`rdkit`、`cheminformatics-*`）及三维生物大分子可视化（支持宿主下优先调用 `biomolecular-structure-viewer` Mol\* 交互视图，`pymol` 作静态出图回退）。
 
 ---
 
 ## 方法论致谢与开源协议
 
 本套件中的规则、工作流与代码均为 Clean-Room 原创工程实现，方法论体系致谢以下经典著作与开放学术基础设施：
-- **选题品味、强推论与科研构思（Stage 0）**：John R. Platt, *"Strong Inference"* (*Science*, 1964)；Richard W. Hamming, *"You and Your Research"* (1986)；Uri Alon, *"How To Choose a Good Scientific Problem"* (*Molecular Cell*, 2009)；Zachary C. Lipton & Jacob Steinhardt, *"Troubling Trends in Machine Learning Scholarship"* (*ACM Queue*, 2019, `arXiv:1807.03341`)；Chenglei Si, Diyi Yang & Tatsunori Hashimoto, *"Can LLMs Generate Novel Research Ideas?"* (*ICLR*, 2025, `arXiv:2409.04109`)。
+- **选题品味、强推论与科研构思（Stage 0）**：John R. Platt, *"Strong Inference"* (*Science*, 1964)；Richard W. Hamming, *"You and Your Research"* (1986)；Uri Alon, *"How To Choose a Good Scientific Problem"* (*Molecular Cell*, 2009)；Zachary C. Lipton & Jacob Steinhardt, *"Troubling Trends in Machine Learning Scholarship"* (*ICML Debates*, 2018 / *ACM Queue*, 2019, `arXiv:1807.03341`)；Chenglei Si, Diyi Yang & Tatsunori Hashimoto, *"Can LLMs Generate Novel Research Ideas?"* (*ICLR*, 2025, `arXiv:2409.04109`)。
 - **科学计算工程与 Python 编码规范**：Greg Wilson et al., *"Best Practices for Scientific Computing"* (*PLOS Biology*, 2014, `arXiv:1210.0530`, CC BY)；Greg Wilson et al., *"Good Enough Practices in Scientific Computing"* (*PLOS Computational Biology*, 2017, `arXiv:1609.00037`, CC BY)；Google, *[Google Python Style Guide](https://google.github.io/styleguide/pyguide.html)* (CC BY 3.0)。
 - **学术叙事与句法结构**：Joshua Schimel, *Writing Science* (2012)；Margaret Cargill & Patrick O'Connor, *Writing Scientific Research Articles* (3rd ed., 2021)；Randy Olson, *Houston, We Have a Narrative: Why Science Needs Story* (2015)；George D. Gopen & Judith A. Swan, *"The Science of Scientific Writing"* (1990)。
 - **图表论证检视、可视化与制表规范**：Jean-luc Doumont, *Trees, Maps, and Theorems* (2009)；Michael Alley, *The Craft of Scientific Writing* / *Presentations* (Assertion-Evidence)；Felice C. Frankel & Angela H. DePace, *Visual Strategies* (2012)；Claus O. Wilke, *Fundamentals of Data Visualization* (2019)；Nicolas P. Rougier et al., *"Ten Simple Rules for Better Figures"* (*PLOS Computational Biology*, 2014, CC BY 4.0)；Okabe & Ito 色觉安全调色板。
-- **开放学术数据源**：Semantic Scholar (AI2 / SPECTER2)、OpenAlex、Crossref (Retraction Watch) 与 arXiv（请遵守各平台 API 服务条款及所检索论文自身的版权许可）。
+- **开放学术数据源**：Semantic Scholar (AI2 / SPECTER2)、OpenAlex、Crossref (Retraction Watch)、OpenReview API v2 与 arXiv（请遵守各平台 API 服务条款及所检索论文自身的版权许可）。
 
 本项目基于 [MIT License](./LICENSE) 开源发布。

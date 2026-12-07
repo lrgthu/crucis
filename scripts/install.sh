@@ -14,6 +14,16 @@ MODE="install"
 PIN_GLOBAL="false"
 FORCE_OVERWRITE="false"
 
+STAGE_TRACKER=()
+cleanup_staging() {
+  if [[ "${#STAGE_TRACKER[@]}" -gt 0 ]]; then
+    for d in "${STAGE_TRACKER[@]}"; do
+      [[ -n "$d" && -e "$d" ]] && rm -rf "$d" || true
+    done
+  fi
+}
+trap cleanup_staging EXIT INT TERM
+
 PLUGINS=(
   "scientific-ideation"
   "research-literature"
@@ -86,28 +96,63 @@ upsert_router_block() {
   local label="$1"
   local rule_file="$2"
   local max_bytes="$3"
+  local is_mdc="${4:-false}"
 
   mkdir -p "$(dirname "$rule_file")"
-  python3 - "$label" "$rule_file" "$ROUTER_BLOCK_FILE" "$max_bytes" <<'PY'
+  python3 - "$label" "$rule_file" "$ROUTER_BLOCK_FILE" "$max_bytes" "$is_mdc" <<'PY'
 import os
 import pathlib
+import re
 import stat
 import sys
 import tempfile
 
 START_TAG = "<!-- scientific-research-skills:start -->"
 END_TAG = "<!-- scientific-research-skills:end -->"
+MDC_FRONTMATTER = (
+    "---\n"
+    "description: Unified Global Scientific Research Operating Protocol (Stages 0-3)\n"
+    "globs:\n"
+    "alwaysApply: true\n"
+    "---\n\n"
+)
 
-label, rule_path_s, block_path_s, max_bytes_s = sys.argv[1:5]
+label, rule_path_s, block_path_s, max_bytes_s, is_mdc_s = sys.argv[1:6]
+is_mdc = is_mdc_s == "true"
 raw_path = pathlib.Path(rule_path_s)
-target_path = raw_path.resolve() if raw_path.is_symlink() and raw_path.exists() else raw_path
-target_path.parent.mkdir(parents=True, exist_ok=True)
+if raw_path.is_symlink():
+    resolved_target = pathlib.Path(os.path.realpath(raw_path))
+    if not resolved_target.parent.is_dir():
+        sys.stderr.write(
+            f"[{label}] ERROR: Refusing to clobber dangling symlink {raw_path} -> {resolved_target} (target parent missing).\n"
+        )
+        raise SystemExit(1)
+    target_path = resolved_target
+else:
+    target_path = raw_path
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
 block = pathlib.Path(block_path_s).read_text(encoding="utf-8").strip()
 max_bytes = int(max_bytes_s)
 
 existed = target_path.exists()
 orig_mode = stat.S_IMODE(target_path.stat().st_mode) if existed else None
 existing = target_path.read_text(encoding="utf-8") if existed else ""
+
+if is_mdc:
+    fm_match = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n*", existing, flags=re.DOTALL)
+    if fm_match:
+        fm_body = fm_match.group(1)
+        rest_body = existing[fm_match.end():]
+        if re.search(r"(?m)^\s*alwaysApply\s*:", fm_body):
+            fm_body = re.sub(r"(?m)^\s*alwaysApply\s*:.*$", "alwaysApply: true", fm_body)
+        else:
+            fm_body = fm_body.rstrip() + "\nalwaysApply: true"
+        existing = f"---\n{fm_body}\n---\n\n" + rest_body
+    elif existing.strip():
+        existing = MDC_FRONTMATTER + existing.lstrip()
+    else:
+        existing = MDC_FRONTMATTER
 
 n_start = existing.count(START_TAG)
 n_end = existing.count(END_TAG)
@@ -125,8 +170,11 @@ if n_start == 1:
     had_pin = True
     updated = existing[:s_idx] + block + existing[e_idx + len(END_TAG):]
 else:
-    sep = "\n\n---\n\n" if existing.strip() else ""
-    updated = existing.rstrip() + sep + block + "\n"
+    body_check = re.sub(r"^---\r?\n.*?\r?\n---\r?\n*", "", existing, flags=re.DOTALL) if is_mdc else existing
+    if body_check.strip():
+        updated = existing.rstrip() + "\n\n---\n\n" + block + "\n"
+    else:
+        updated = (existing if is_mdc else "") + block + "\n"
 
 encoded_len = len(updated.encode("utf-8"))
 old_len = len(existing.encode("utf-8"))
@@ -152,20 +200,6 @@ print(f"[{label}] Pinned global research router -> {raw_path} ({encoded_len} byt
 PY
 }
 
-write_cursor_mdc() {
-  local mdc_file="$HOME/.cursor/rules/scientific-research-skills.mdc"
-  mkdir -p "$(dirname "$mdc_file")"
-  {
-    printf '%s\n' "---"
-    printf '%s\n' "description: Unified Global Scientific Research Operating Protocol (Stages 0-3)"
-    printf '%s\n' "globs:"
-    printf '%s\n' "alwaysApply: true"
-    printf '%s\n\n' "---"
-    cat "$ROUTER_BLOCK_FILE"
-  } > "$mdc_file"
-  echo "[cursor] Wrote global router rule -> $mdc_file"
-}
-
 skill_signature_script() {
   case "$1" in
     scientific-ideation) echo "scripts/lint_research_ideas.py" ;;
@@ -182,24 +216,53 @@ skill_signature_script() {
 is_known_existing_dir() {
   local dir_path="$1"
   local expected_name="$2"
+  local src_dir="$3"
   if [[ -L "$dir_path" ]]; then
     return 1
   fi
   if [[ -f "$dir_path/$MANAGED_MARKER" ]] && grep -q "^scientific-research-skills$" "$dir_path/$MANAGED_MARKER"; then
     return 0
   fi
-  # Legacy pre-v2.7 upgrade path: verify our exact repository URL or bundled signature script
-  if [[ -f "$dir_path/plugin.json" ]] && grep -Fq "\"$REPO_CANONICAL_URL\"" "$dir_path/plugin.json"; then
-    return 0
-  fi
-  local sig_script
-  sig_script="$(skill_signature_script "$expected_name")"
-  if [[ -n "$sig_script" && -f "$dir_path/SKILL.md" && -f "$dir_path/$sig_script" ]]; then
-    if grep -q "^name:[[:space:]]*$expected_name[[:space:]]*$" "$dir_path/SKILL.md"; then
-      return 0
-    fi
-  fi
-  return 1
+  # Legacy pre-v2.7 upgrade path: verify exact canonical identity AND ensure zero unknown user files exist!
+  python3 - "$dir_path" "$expected_name" "$src_dir" "$REPO_CANONICAL_URL" <<'PY'
+import json
+import pathlib
+import sys
+
+dir_p = pathlib.Path(sys.argv[1])
+expected_name = sys.argv[2]
+src_p = pathlib.Path(sys.argv[3])
+repo_url = sys.argv[4]
+
+src_rels = {
+    str(p.relative_to(src_p))
+    for p in src_p.rglob("*")
+    if p.is_file() and "__pycache__" not in p.parts
+}
+dest_rels = {
+    str(p.relative_to(dir_p))
+    for p in dir_p.rglob("*")
+    if p.is_file() and "__pycache__" not in p.parts and p.name != ".DS_Store"
+}
+# Refuse to auto-wipe if ANY extra user file exists outside our known repo tree
+if not dest_rels or not dest_rels.issubset(src_rels):
+    raise SystemExit(1)
+
+pjson = dir_p / "plugin.json"
+if pjson.is_file():
+    try:
+        meta = json.loads(pjson.read_text(encoding="utf-8"))
+    except Exception:
+        raise SystemExit(1)
+    if meta.get("name") == expected_name and meta.get("repository") == repo_url:
+        raise SystemExit(0)
+    raise SystemExit(1)
+
+skill_md = dir_p / "SKILL.md"
+if skill_md.is_file() and f"name: {expected_name}" in skill_md.read_text(encoding="utf-8", errors="ignore"):
+    raise SystemExit(0)
+raise SystemExit(1)
+PY
 }
 
 atomic_sync_dir() {
@@ -211,14 +274,15 @@ atomic_sync_dir() {
 
   mkdir -p "$dest_parent"
   if [[ ( -e "$final_dir" || -L "$final_dir" ) && "$FORCE_OVERWRITE" != "true" ]]; then
-    if ! is_known_existing_dir "$final_dir" "$item_name"; then
-      echo "[$label] ERROR: Refusing to overwrite unmanaged or symlinked path: $final_dir (pass --force to replace)" >&2
+    if ! is_known_existing_dir "$final_dir" "$item_name" "$src_dir"; then
+      echo "[$label] ERROR: Refusing to overwrite unmanaged, modified, or symlinked path: $final_dir (pass --force to replace)" >&2
       exit 1
     fi
   fi
 
   local stage_dir="$dest_parent/.srs_stage_${item_name}_$$"
   local backup_dir="$dest_parent/.srs_prev_${item_name}_$$"
+  STAGE_TRACKER+=("$stage_dir" "$backup_dir")
   rm -rf "$stage_dir" "$backup_dir"
   cp -R "$src_dir" "$stage_dir"
   find "$stage_dir" -name "__pycache__" -type d -prune -exec rm -rf {} +
@@ -247,14 +311,15 @@ check_flat_runtime() {
   local present=0
 
   for rel in "${FLAT_SKILL_REL_PATHS[@]}"; do
-    local sname
+    local sname sig
     sname="$(basename "$rel")"
-    if [[ -f "$base_dir/$sname/SKILL.md" ]]; then
+    sig="$(skill_signature_script "$sname")"
+    if [[ -s "$base_dir/$sname/SKILL.md" && -n "$sig" && -s "$base_dir/$sname/$sig" ]]; then
       echo "  [PRESENT] $base_dir/$sname"
       present=$((present + 1))
     else
       if [[ "$required" == "true" ]]; then
-        echo "  [MISSING] $base_dir/$sname"
+        echo "  [MISSING/INCOMPLETE] $base_dir/$sname"
       fi
       missing=$((missing + 1))
     fi
@@ -263,7 +328,7 @@ check_flat_runtime() {
   if [[ "$required" == "true" && "$missing" -gt 0 ]]; then
     return 1
   fi
-  if [[ "$present" -gt 0 && "$missing" -gt 0 ]]; then
+  if [[ "$TARGET_EXPLICIT" == "false" && "$present" -gt 0 && "$missing" -gt 0 ]]; then
     echo "  [INCOMPLETE] $label has $present/7 skills ($missing missing)"
     return 1
   fi
@@ -276,42 +341,75 @@ verify_pin_file() {
   local max_bytes="${3:-0}"
   python3 - "$rf" "$required" "$ROUTER_BLOCK_FILE" "$max_bytes" <<'PY'
 import pathlib
+import re
 import sys
 
 START_TAG = "<!-- scientific-research-skills:start -->"
 END_TAG = "<!-- scientific-research-skills:end -->"
 p = pathlib.Path(sys.argv[1])
 req = sys.argv[2] == "true"
-block_len = len(pathlib.Path(sys.argv[3]).read_text(encoding="utf-8").strip().encode("utf-8"))
+expected_block = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8").strip()
 max_bytes = int(sys.argv[4])
+
 if not p.is_file():
     if req:
         print(f"  [MISSING PIN] {p}")
         raise SystemExit(1)
     raise SystemExit(0)
+
 txt = p.read_text(encoding="utf-8", errors="ignore")
 ns, ne = txt.count(START_TAG), txt.count(END_TAG)
 if ns == 0 and ne == 0:
-    if max_bytes > 0 and (len(txt.encode("utf-8")) + block_len + 8) > max_bytes:
-        print(f"  [SKIPPED BY CAP] {p} (exceeds {max_bytes} B cap)")
+    sep = "\n\n---\n\n" if txt.strip() else ""
+    projected_len = len((txt.rstrip() + sep + expected_block + "\n").encode("utf-8"))
+    if max_bytes > 0 and projected_len > max_bytes:
+        print(f"  [SKIPPED BY CAP] {p} (projected {projected_len} B > {max_bytes} B cap)")
         raise SystemExit(0)
     if req:
         print(f"  [MISSING PIN] {p}")
         raise SystemExit(1)
     raise SystemExit(0)
+
 if ns != 1 or ne != 1 or txt.index(END_TAG) < txt.index(START_TAG):
     print(f"  [CORRUPT PIN] {p} (start={ns}, end={ne})")
     raise SystemExit(1)
-if p.suffix == ".mdc" and "alwaysApply: true" not in txt:
-    print(f"  [CORRUPT MDC] {p} (missing alwaysApply: true frontmatter)")
+
+s_idx = txt.index(START_TAG)
+e_idx = txt.index(END_TAG) + len(END_TAG)
+actual_block = txt[s_idx:e_idx].strip()
+if actual_block != expected_block:
+    print(f"  [STALE OR MODIFIED PIN] {p}")
     raise SystemExit(1)
+
+if p.suffix == ".mdc":
+    fm = re.match(r"^---\r?\n(.*?)\r?\n---\r?\n", txt, flags=re.DOTALL)
+    if not fm or not re.search(r"(?m)^\s*alwaysApply\s*:\s*true\s*$", fm.group(1)):
+        print(f"  [CORRUPT MDC] {p} (missing YAML frontmatter `alwaysApply: true`)")
+        raise SystemExit(1)
 print(f"  [PINNED] {p}")
 PY
 }
 
+check_antigravity_plugin_integrity() {
+  local pd="$1"
+  local pname="$2"
+  [[ -s "$pd/plugin.json" ]] || return 1
+  local skill_count=0
+  for sdir in "$REPO_ROOT/plugins/$pname/skills/"*; do
+    [[ -d "$sdir" ]] || continue
+    local sname sig
+    sname="$(basename "$sdir")"
+    sig="$(skill_signature_script "$sname")"
+    if [[ ! -s "$pd/skills/$sname/SKILL.md" || -z "$sig" || ! -s "$pd/skills/$sname/$sig" ]]; then
+      return 1
+    fi
+    skill_count=$((skill_count + 1))
+  done
+  [[ "$skill_count" -gt 0 ]]
+}
+
 run_health_check() {
   local failures=0
-  local any_runtime_present=0
 
   echo "=== Prerequisites ==="
   if command -v uv >/dev/null 2>&1; then
@@ -333,67 +431,60 @@ run_health_check() {
       all) req_anty="true"; req_gem="true"; req_claude="true"; req_codex="true"; req_cursor="true" ;;
       *) echo "Unsupported target: $TARGET" >&2; exit 1 ;;
     esac
+  else
+    req_anty="true"
   fi
 
   local anty_present=0 anty_missing=0
   for p in "${PLUGINS[@]}"; do
     local pd="$HOME/.gemini/config/plugins/$p"
-    if [[ -f "$pd/plugin.json" ]]; then
+    if check_antigravity_plugin_integrity "$pd" "$p"; then
       echo "  [PRESENT] $pd"
       anty_present=$((anty_present + 1))
     else
-      [[ "$req_anty" == "true" ]] && echo "  [MISSING] $pd"
+      [[ "$req_anty" == "true" ]] && echo "  [MISSING/INCOMPLETE] $pd"
       anty_missing=$((anty_missing + 1))
     fi
   done
-  [[ "$anty_present" -eq "${#PLUGINS[@]}" ]] && any_runtime_present=1
-  if [[ "$req_anty" == "true" && "$anty_missing" -gt 0 ]] || [[ "$anty_present" -gt 0 && "$anty_missing" -gt 0 ]]; then
+  if [[ "$req_anty" == "true" && "$anty_missing" -gt 0 ]]; then
+    failures=$((failures + 1))
+  elif [[ "$TARGET_EXPLICIT" == "false" && "$anty_present" -gt 0 && "$anty_missing" -gt 0 ]]; then
     failures=$((failures + 1))
   fi
 
-  if ! check_flat_runtime "gemini" "$HOME/.gemini/skills" "$req_gem"; then
-    failures=$((failures + 1))
-  elif [[ -f "$HOME/.gemini/skills/scientific-ideation/SKILL.md" ]]; then
-    any_runtime_present=1
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_gem" == "true" ]]; then
+    check_flat_runtime "gemini" "$HOME/.gemini/skills" "$req_gem" || failures=$((failures + 1))
   fi
-
-  if ! check_flat_runtime "claude" "$HOME/.claude/skills" "$req_claude"; then
-    failures=$((failures + 1))
-  elif [[ -f "$HOME/.claude/skills/scientific-ideation/SKILL.md" ]]; then
-    any_runtime_present=1
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_claude" == "true" ]]; then
+    check_flat_runtime "claude" "$HOME/.claude/skills" "$req_claude" || failures=$((failures + 1))
   fi
-
-  if ! check_flat_runtime "codex" "$HOME/.codex/skills" "$req_codex"; then
-    failures=$((failures + 1))
-  elif [[ -f "$HOME/.codex/skills/scientific-ideation/SKILL.md" ]]; then
-    any_runtime_present=1
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_codex" == "true" ]]; then
+    check_flat_runtime "codex" "$HOME/.codex/skills" "$req_codex" || failures=$((failures + 1))
   fi
-
-  if ! check_flat_runtime "cursor" "$HOME/.cursor/skills" "$req_cursor"; then
-    failures=$((failures + 1))
-  elif [[ -f "$HOME/.cursor/skills/scientific-ideation/SKILL.md" ]]; then
-    any_runtime_present=1
-  fi
-
-  if [[ "$TARGET_EXPLICIT" == "false" && "$any_runtime_present" -eq 0 ]]; then
-    echo "  [MISSING] Zero complete skill runtimes installed"
-    failures=$((failures + 1))
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_cursor" == "true" ]]; then
+    check_flat_runtime "cursor" "$HOME/.cursor/skills" "$req_cursor" || failures=$((failures + 1))
   fi
 
   echo "=== Global Always-On Router Pin State ==="
   local pin_anty="false" pin_gem="false" pin_claude="false" pin_codex="false" pin_cursor="false"
   if [[ "$PIN_GLOBAL" == "true" ]]; then
-    if [[ "$TARGET_EXPLICIT" == "true" ]]; then
-      pin_anty="$req_anty"; pin_gem="$req_gem"; pin_claude="$req_claude"; pin_codex="$req_codex"; pin_cursor="$req_cursor"
-    else
-      pin_anty="true"
-    fi
+    pin_anty="$req_anty"; pin_gem="$req_gem"; pin_claude="$req_claude"; pin_codex="$req_codex"; pin_cursor="$req_cursor"
   fi
-  verify_pin_file "$HOME/.gemini/config/rules/AGENTS.md" "$pin_anty" 24000 || failures=$((failures + 1))
-  verify_pin_file "$HOME/.gemini/GEMINI.md" "$pin_gem" 0 || failures=$((failures + 1))
-  verify_pin_file "$HOME/.claude/CLAUDE.md" "$pin_claude" 0 || failures=$((failures + 1))
-  verify_pin_file "$HOME/.codex/AGENTS.md" "$pin_codex" 32768 || failures=$((failures + 1))
-  verify_pin_file "$HOME/.cursor/rules/scientific-research-skills.mdc" "$pin_cursor" 0 || failures=$((failures + 1))
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_anty" == "true" ]]; then
+    verify_pin_file "$HOME/.gemini/config/rules/AGENTS.md" "$pin_anty" 24000 || failures=$((failures + 1))
+  fi
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_gem" == "true" ]]; then
+    verify_pin_file "$HOME/.gemini/GEMINI.md" "$pin_gem" 0 || failures=$((failures + 1))
+  fi
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_claude" == "true" ]]; then
+    verify_pin_file "$HOME/.claude/CLAUDE.md" "$pin_claude" 0 || failures=$((failures + 1))
+  fi
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_codex" == "true" ]]; then
+    verify_pin_file "$HOME/.codex/AGENTS.md" "$pin_codex" 32768 || failures=$((failures + 1))
+  fi
+  if [[ "$TARGET_EXPLICIT" == "false" || "$req_cursor" == "true" ]]; then
+    verify_pin_file "$HOME/.cursor/rules/scientific-research-skills.mdc" "$pin_cursor" 0 || failures=$((failures + 1))
+  fi
 
   if [[ "$failures" -gt 0 ]]; then
     exit 1
@@ -412,7 +503,7 @@ install_antigravity() {
     echo "[antigravity] Synced plugin -> $dest/$p"
   done
   if [[ "$PIN_GLOBAL" == "true" ]]; then
-    upsert_router_block "antigravity" "$HOME/.gemini/config/rules/AGENTS.md" 24000
+    upsert_router_block "antigravity" "$HOME/.gemini/config/rules/AGENTS.md" 24000 "false"
   fi
 }
 
@@ -434,44 +525,44 @@ case "$TARGET" in
   gemini)
     install_flat_skills "gemini" "$HOME/.gemini/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0
+      upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0 "false"
     fi
     ;;
   claude)
     install_flat_skills "claude" "$HOME/.claude/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0
+      upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0 "false"
     fi
     ;;
   codex)
     install_flat_skills "codex" "$HOME/.codex/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "codex" "$HOME/.codex/AGENTS.md" 32768
+      upsert_router_block "codex" "$HOME/.codex/AGENTS.md" 32768 "false"
     fi
     ;;
   cursor)
     install_flat_skills "cursor" "$HOME/.cursor/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      write_cursor_mdc
+      upsert_router_block "cursor" "$HOME/.cursor/rules/scientific-research-skills.mdc" 0 "true"
     fi
     ;;
   all)
     install_antigravity
     install_flat_skills "gemini" "$HOME/.gemini/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0
+      upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0 "false"
     fi
     install_flat_skills "claude" "$HOME/.claude/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0
+      upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0 "false"
     fi
     install_flat_skills "codex" "$HOME/.codex/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      upsert_router_block "codex" "$HOME/.codex/AGENTS.md" 32768
+      upsert_router_block "codex" "$HOME/.codex/AGENTS.md" 32768 "false"
     fi
     install_flat_skills "cursor" "$HOME/.cursor/skills"
     if [[ "$PIN_GLOBAL" == "true" ]]; then
-      write_cursor_mdc
+      upsert_router_block "cursor" "$HOME/.cursor/rules/scientific-research-skills.mdc" 0 "true"
     fi
     ;;
   *)

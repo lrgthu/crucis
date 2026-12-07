@@ -12,7 +12,7 @@ description: >-
 
 Replaces chunked PDF RAG with a **source-level, provenance-anchored literature pipeline**:
 - Set `WORKFLOW_DIR="<SKILL_DIR>"` and `GRAPH_SCRIPTS="<SKILL_DIR>/../scholarly-graph-audit/scripts"`.
-- Save all outputs inside workspace subdirectories or `<Artifact Directory Path>/scratch/` (**never `/tmp`**).
+- Save all outputs inside workspace subdirectories or your session scratch directory (**never `/tmp`**).
 
 ---
 
@@ -40,24 +40,25 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
   --out-dir ./literature/corpus
 ```
 *(Or pass explicit IDs/PDFs via `--papers "arXiv:2305.18290" "10.1038/..." "/path/to/paper.pdf"`.)*
-- Writes `corpus_manifest.json` (`latex_source`, `oa_pdf_fulltext`, `abstract_only`, `metadata_only`) plus flattened, path-safe `fulltext.tex` + `tables.tex` (arXiv) or page-stamped `fulltext.txt` (OA PDF).
-- **Non-arXiv PDFs, Figures & Supplements (`paper-finder` + `paper-processing`, when installed)**: For journals without arXiv `.tex` source or papers needing 300-PPI figures and `.xlsx`/`.csv` supplement parsing, download via `paper-finder` (`get_papers.py`) and decompose via `paper-processing` (`process_paper.py`) instead of settling for `[abstract-only]`.
+- Writes `corpus_manifest.json` (`latex_source`, `oa_pdf_fulltext`, `abstract_only`, `metadata_only`) plus clean, path-safe `fulltext.tex` + `tables.tex` (arXiv `.tar.gz` or single-file `.tex`) or page-stamped `fulltext.txt` (OA PDF), clearing stale files on re-unpack.
+- **Non-arXiv PDFs, Figures & Supplements (`paper-finder` + `paper-processing`, when installed)**: For journals without arXiv `.tex` source or papers needing 300-PPI figures and `.xlsx`/`.csv` supplement parsing, download via `paper-finder` (`get_papers.py`) and decompose via `paper-processing` (`process_paper.py`) instead of settling for `[abstract-only]` / `[metadata-only]`.
 
 ### Step 2.2 — Structured Screening & Extraction ([ml_extraction_schemas.md](./references/ml_extraction_schemas.md))
-- **$\le 4$ Core Papers**: Read `fulltext.tex` / `tables.tex` directly and run **Whiteboard X-Ray Decomposition**: label each component `Load-bearing` (ablation-proven primary driver), `Contributing` (minor gain), `Decoration` (un-ablated ornament), or `Unestablished` (never guess internal flaws on `[abstract-only]` items!), and trace 1 small-number micro-example per core equation.
-- **$5\text{–}30+$ Papers**: Fan out one subagent per manifest entry (or adapt [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) in Antigravity `run_workflow`) using the JSON schema in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md), recording exact `provenance_anchor` + `verbatim_quote` per row. Surface borderline exclusions for researcher sign-off.
+- **$\le 4$ Core Papers**: Read `fulltext.tex` / `tables.tex` directly and run **Whiteboard X-Ray Decomposition**: label each component `Load-bearing` (ablation-proven primary driver), `Contributing` (minor gain), `Decoration` (un-ablated ornament), or `Unestablished` (never guess internal flaws on `[abstract-only]` / `[metadata-only]` items!), and trace 1 small-number micro-example per core equation.
+- **$5\text{–}30+$ Papers**: Fan out one subagent per manifest entry (or run [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) in hosts supporting `run_workflow` with `Args={"manifest_path", "research_question", "inclusion_rubric", "output_json_path", "batch_size"}`) using the exact JSON schema in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md), paginating `>800`-line `fulltext.tex` files and recording exact `provenance_anchor` + `verbatim_quote` per included row.
 
 ### Step 2.3 — Compile CSV, Markdown & Booktabs LaTeX (`compile_evidence_matrix.py`)
 ```bash
 uv run "$WORKFLOW_DIR/scripts/compile_evidence_matrix.py" \
   ./literature/extractions.json \
+  --manifest ./literature/corpus/corpus_manifest.json \
   --out-dir ./literature/matrix \
   --columns "citation_label:Study,problem_regime:Regime,core_mechanism:Mechanism,key_assumptions:Assumptions,primary_metric_delta:Headline Result,verified_limitation:Limitation" \
   --caption "Comparison of prior approaches across problem regimes, mechanisms, and verified limitations." \
   --label "tab:related_work"
 ```
-- Emits `evidence_matrix.csv`, `evidence_matrix.md` (table + provenance audit + exclusion log), and `comparison_table.tex` (`booktabs` + `tabularx`, right-aligned numeric headers, caption above). Omit `--columns` to render all schema/custom columns automatically.
-- **Interactive Quantitative Sidecar (`dataset-curator` + `curated-dataset-viewer`, when installed)**: When curating multi-paper numerical measurement tables requiring interactive filtering, quote inspection, and `.xlsx` export, pair with `dataset-curator` and open `curated-dataset-viewer` (`sidecar://`).
+- `--manifest` locks each paper's authoritative `provenance_tier` from `corpus_manifest.json` so downstream extractors cannot self-upgrade `metadata_only`/`abstract_only` records. Emits `evidence_matrix.csv`, `evidence_matrix.md`, and `comparison_table.tex` (`booktabs` + `tabularx`).
+- **Interactive Quantitative Tables (`dataset-curator` + `curated-dataset-viewer`, when installed)**: When curating multi-paper numerical measurement tables requiring interactive filtering, quote inspection, and `.xlsx` export, pair with `dataset-curator` (+ `curated-dataset-viewer` when supported by host IDE).
 
 ---
 

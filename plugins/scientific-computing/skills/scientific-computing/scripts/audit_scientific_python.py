@@ -37,10 +37,9 @@ SKIP_DIRS = frozenset({
     ".pytest_cache",
     ".ruff_cache",
     ".mypy_cache",
-    "build",
-    "dist",
     "node_modules",
 })
+ROOT_ONLY_SKIP_DIRS = frozenset({"build", "dist"})
 
 IMMUTABLE_CALL_DEFAULTS = frozenset({
     "tuple",
@@ -643,6 +642,20 @@ def _check_function_body_invariants(
     return out
 
 
+def _is_float_annotation(ann: ast.AST | None) -> bool:
+    """Returns True for `float`, `float | None`, or `Optional[float]` annotations."""
+    if ann is None:
+        return False
+    if dotted_name(ann) == "float":
+        return True
+    if isinstance(ann, ast.BinOp) and isinstance(ann.op, ast.BitOr):
+        return _is_float_annotation(ann.left) or _is_float_annotation(ann.right)
+    if isinstance(ann, ast.Subscript) and (dotted_name(ann.value) or "").endswith(("Optional", "Union")):
+        elts = ann.slice.elts if isinstance(ann.slice, ast.Tuple) else [ann.slice]
+        return any(_is_float_annotation(e) for e in elts)
+    return False
+
+
 def _check_unclosed_figures_and_float_bounds(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     user_args: Sequence[ast.arg],
@@ -653,17 +666,15 @@ def _check_unclosed_figures_and_float_bounds(
     if is_test:
         return []
     out: list[Finding] = []
-    float_params = {
-        a.arg for a in user_args if dotted_name(a.annotation) == "float" if a.annotation is not None
-    }
+    float_params = {a.arg for a in user_args if _is_float_annotation(a.annotation)}
     checked_finite: set[str] = set()
     fig_open_lines: list[int] = []
     has_plt_close = False
-    has_return_val = False
+    returns_non_constant = False
 
     for sub in ast.walk(fn):
-        if isinstance(sub, ast.Return) and sub.value is not None:
-            has_return_val = True
+        if isinstance(sub, ast.Return) and sub.value is not None and not isinstance(sub.value, ast.Constant):
+            returns_non_constant = True
         elif isinstance(sub, ast.Call):
             cname = dotted_name(sub.func) or ""
             if cname.endswith(("isnan", "isfinite")):
@@ -676,14 +687,14 @@ def _check_unclosed_figures_and_float_bounds(
             elif cname in {"plt.close", "pyplot.close"}:
                 has_plt_close = True
 
-    if fig_open_lines and not has_plt_close and not has_return_val:
+    if fig_open_lines and not has_plt_close and not returns_non_constant:
         out.append(
             Finding(
                 rel_file,
                 fig_open_lines[0],
                 "WARNING",
                 "unclosed_matplotlib_figure",
-                f"Function `{fn.name}` creates a Matplotlib figure without calling `plt.close(fig)` or returning it.",
+                f"Function `{fn.name}` creates a Matplotlib figure without calling `plt.close(fig)` or returning the figure.",
             )
         )
 
@@ -830,21 +841,22 @@ def _audit_except_and_bounds(node: ast.AST, rel_file: str) -> list[Finding]:
                     rel_file, node.lineno, "WARNING", "swallowed_broad_except",
                     "Broad `except Exception:` without logging or re-raising silently masks numerical/data corruption (Google §2.4).",
                 ))
-    elif (
-        isinstance(node, ast.If)
-        and isinstance(node.test, ast.BoolOp)
-        and isinstance(node.test.op, ast.Or)
-        and len(node.test.values) == 2
-    ):
-        b0, b1 = node.test.values
-        if isinstance(b0, ast.Compare) and isinstance(b1, ast.Compare):
-            v0, v1 = _extract_var_in_simple_bound(b0), _extract_var_in_simple_bound(b1)
-            raises = any(isinstance(s, ast.Raise) for s in node.body)
-            if raises and v0 and v1 and v0[0] == v1[0] and {v0[1], v1[1]} == {"low", "high"}:
-                out.append(Finding(
-                    rel_file, node.lineno, "WARNING", "nan_unsafe_range_check",
-                    f"Range check on `{v0[0]}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v0[0]} <= hi:` (Google §3.10.2).",
-                ))
+    elif isinstance(node, ast.If) and any(isinstance(s, ast.Raise) for s in node.body):
+        for sub_t in ast.walk(node.test):
+            if (
+                isinstance(sub_t, ast.BoolOp)
+                and isinstance(sub_t.op, ast.Or)
+                and len(sub_t.values) == 2
+                and isinstance(sub_t.values[0], ast.Compare)
+                and isinstance(sub_t.values[1], ast.Compare)
+            ):
+                v0 = _extract_var_in_simple_bound(sub_t.values[0])
+                v1 = _extract_var_in_simple_bound(sub_t.values[1])
+                if v0 and v1 and v0[0] == v1[0] and {v0[1], v1[1]} == {"low", "high"}:
+                    out.append(Finding(
+                        rel_file, node.lineno, "WARNING", "nan_unsafe_range_check",
+                        f"Range check on `{v0[0]}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v0[0]} <= hi:` (Google §3.10.2).",
+                    ))
     return out
 
 
@@ -1007,8 +1019,10 @@ def check_exceptions_numerics_and_resources(
 
 
 def iter_python_files(target: pathlib.Path) -> Iterable[pathlib.Path]:
-    """Yields Python files under `target`, checking `SKIP_DIRS` strictly on relative subpaths."""
-    if target.is_file() or target.is_symlink():
+    """Yields Python files under `target`, following symlinked directories safely."""
+    if not target.exists():
+        return
+    if target.is_file():
         if target.suffix == ".py":
             yield target
         return
@@ -1016,11 +1030,13 @@ def iter_python_files(target: pathlib.Path) -> Iterable[pathlib.Path]:
         rel_parts = item.relative_to(target).parts
         if any(part in SKIP_DIRS for part in rel_parts):
             continue
+        if rel_parts and rel_parts[0] in ROOT_ONLY_SKIP_DIRS:
+            continue
         yield item
 
 
 def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
-    """Runs all AST and token checks on a single Python file."""
+    """Runs all AST, bytecode-compile, and token checks on a single Python file."""
     rel = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
     try:
         source = path.read_text(encoding="utf-8")
@@ -1034,8 +1050,12 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
                 f"Cannot read UTF-8 Python source file: {exc}",
             )
         ]
+    suppressed = extract_suppressed_lines(source)
+    allow_top_await = "workflow_template" in path.name or ("*" in suppressed.get(0, set()))
+    compile_flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT if allow_top_await else 0
     try:
         tree = ast.parse(source, filename=rel)
+        compile(source, rel, "exec", flags=compile_flags)
     except SyntaxError as exc:
         return [
             Finding(
@@ -1046,8 +1066,6 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
                 f"Python syntax error: {exc.msg}",
             )
         ]
-
-    suppressed = extract_suppressed_lines(source)
     is_test = is_test_path(path, root)
     raw_findings: list[Finding] = []
     raw_findings.extend(check_imports(tree, rel))
@@ -1065,7 +1083,7 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
 
 def audit_target(target: pathlib.Path) -> dict[str, Any]:
     """Audits a file or directory and returns a structured JSON-ready report."""
-    resolved = target if target.is_symlink() else target.resolve()
+    resolved = target.resolve() if target.exists() else target
     root = resolved if (resolved.exists() and resolved.is_dir()) else resolved.parent
     files = list(iter_python_files(resolved))
     all_findings: list[Finding] = []

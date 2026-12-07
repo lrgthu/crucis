@@ -1,7 +1,7 @@
 {
   "name": "research-literature",
   "displayName": "Research Literature Intelligence",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), multi-hop deep recall & parallel arXiv LaTeX/full-text evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",

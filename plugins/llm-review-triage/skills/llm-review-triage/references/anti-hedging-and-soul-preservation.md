@@ -66,10 +66,15 @@ Frontier formalist critics often attack intuitive geometric or physical analogie
 
 ---
 
-## Rule 5: Pre-Commit vs. Post-Edit Soul Check (`diff-audit`)
+## Rule 5: Pre-Commit vs. Post-Edit Soul Check (`diff-audit` + Manual Read-Through)
 
-Before accepting any review-driven manuscript edit, verify four invariants (automated via `scripts/audit_review_and_hedging.py diff-audit --lock-invariants --strict`):
-1. **Did `combined_hedge_density_per_100_units` (plus `en_hedge_density_per_100_words` and `zh_hedge_density_per_100_chars`) stay flat or decrease?** (On texts with $\ge 80$ combined lexical units, any delta $> +0.40$ hedges / 100 units triggers `HEDGE_DENSITY_SURGE`.)
-2. **Zero `STACKED_HEDGE_CHAIN`s and zero `APOLOGETIC_SCAR_TISSUE` matches** in added/modified lines.
-3. **Did mean sentence length in the Abstract & Introduction stay $\le 28\text{–}32$ words?** (Defensive clause-stuffing bloats sentences past Gopen–Swan syntactic closure.)
-4. **Read the Abstract & Conclusion aloud**: Does it still sound like a confident human scientist sharing a sharp discovery, rather than a committee of lawyers?
+Before accepting any review-driven manuscript edit, pass both the **automated CLI gate** and **2-step human read-through**:
+
+### A. Automated CLI Checks (`scripts/audit_review_and_hedging.py diff-audit --lock-invariants --strict`)
+1. **Hedge-Density Stability**: Verifies `combined_hedge_density_per_100_units_before/after` (`hedge_density_delta_per_100_units <= +0.40` on texts with $\ge 80$ combined lexical units; otherwise `HEDGE_DENSITY_SURGE`), alongside `en_hedge_density_per_100_words_before/after` and `zh_hedge_density_per_100_chars_before/after`.
+2. **Zero Clause-Level Stacking or Scar Tissue**: Flags `STACKED_HEDGE_CHAIN` (across line-wrapped sentences) and `APOLOGETIC_SCAR_TISSUE` in added/modified text, plus `EXCESSIVE_LENGTH_BLOAT` (`>20%` growth).
+3. **Hard Invariant Token Lock (`--lock-invariants`)**: Verifies zero dropped `\cite`/`\parencites` keys, `\ref`/`\label` tags, `\Metric{...}` macros, unit-attached numbers (`23\%` $\ne$ `23`), or inline/display math operators (`$...$`, `\[...\]`, `equation`/`align`).
+
+### B. Manual Editorial Checks
+1. **Sentence-Length Discipline**: Keep mean sentence length in the Abstract & Introduction $\le 28\text{–}32$ words (defensive clause-stuffing bloats sentences past Gopen–Swan syntactic closure).
+2. **Read the Abstract & Conclusion Aloud**: Confirm it still sounds like a confident human scientist sharing a sharp discovery rather than a committee of lawyers.
