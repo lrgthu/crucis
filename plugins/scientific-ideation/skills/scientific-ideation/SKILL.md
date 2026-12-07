@@ -69,7 +69,7 @@ Run every candidate through 5 ruthless filters—discard or rewrite any candidat
    - *Which idea has fewer hidden oracle assumptions?*
    - *Which idea's kill test yields cleaner scientific information even if $H_1$ is falsified?*
    - *What is the #1 lethal review weakness a skeptical Area Chair will write, and how does the experimental design preempt it?*
-3. **Pre-Register Alon's Cloud Pivot ($A \to \text{Cloud} \to C$)**: Explicitly state what publishable diagnostic/boundary law ($C$) you still learn if the primary hypothesis ($B$) is refuted.
+3. **Pre-Register Alon's Cloud Pivot & Floor-Inversion Trigger ($A \to \text{Cloud} \to C$)**: Explicitly state what publishable diagnostic/boundary law ($C$) you still learn if the primary hypothesis ($B$) is refuted. **Hard Genre-Meltdown Rule**: If benchmark evaluation reveals that trained SOTA models + your proposed operator fail to significantly beat **Exact Uniform Random** or **0-Parameter Priors** (e.g., due to Berkson/collider selection inversion on curated slates or clamped strata), **immediately pivot** from `"prescriptive_method"` to `"diagnostic_refutation"` (*Benchmark-Validity & Selection-Inversion Audit*)—never force a positive method narrative against a losing floor!
 
 ### Phase 5: 1–4 Hour Crucial Experiment Handoff (`Stage 0 → Stage 2 Bridge`)
 

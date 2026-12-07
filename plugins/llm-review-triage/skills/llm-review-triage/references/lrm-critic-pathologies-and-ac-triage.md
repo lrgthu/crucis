@@ -27,7 +27,9 @@ Before **any** comment is allowed into solution/response planning, interrogate i
 ### P1. Adversarial Limitation Weaponization (`LIMITATION_BOOMERANG`)
 - **Mechanism**: When prompted to *"critique this paper like a strict top-tier reviewer,"* a reasoning model searches its context window for claims that are **provably vulnerable**. An author's own honest `Limitations` or `Scope` paragraph is a goldmine for the model's chain-of-thought: because *you* already admitted *"our exact equivalence assumes stationary noise / we evaluate up to 14B models,"* the model knows with 100% certainty that attacking non-stationary noise or 70B models cannot be factually wrong! It then elaborates a multi-paragraph technical indictment around the exact boundary you transparently reported.
 - **Why Obeying It Is Toxic**: If reporting an honest limitation causes you either to run months of out-of-scope experiments or to litter the main text with apologetic disclaimers, you punish scientific honesty and turn a focused paper into an unfocused sprawl.
-- **Area-Chair Rule**: **Honest, upfront scope disclosure is a shield, not an admission of guilt.** If the draft already states boundary $B$ clearly and your claims in the Abstract/Intro do not falsely claim $\neg B$, **reject the demand (`0` edits needed)**.
+- **Area-Chair Rule**: **Honest external scope disclosure is a shield; internal self-contradiction NEVER is.**
+  - **Valid Shield (External Scope)**: Draft claims 99% recall on 7B–14B text decoders and states in `Limitations` that 70B multimodal video LLMs are future work $\rightarrow$ **reject** demands for 70B video LLMs (`0` edits needed).
+  - **Illegal Boomerang (`ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION`)**: Draft's Abstract claims a positive prescriptive method gain, while a caption/appendix table quietly admits worse-than-random / 0-parameter ties, `p_Holm = 1.00` on the primary endpoint, unstandardized `t=0` temperature asymmetry, or inverted target metrics (`I{r >= 1}`). A footnote confessing a fatal flaw does **not** rescue a falsified Abstract—accept as `DO_NOW_SUBSTANCE` or `PIVOT_GENRE_OR_THESIS`!
 
 ### P2. Test-Time Overthinking & Confounder Inflation (`OVERTHINKING_NITPICK`)
 - **Mechanism**: Reasoning models trained with reinforcement learning allocate deep CoT budgets to "find flaws" and suffer from **inability to stop early on clean inputs** (*harmful overthinking*). When no first-order flaw exists, the model keeps digging into second- and third-order hypotheticals:
@@ -58,9 +60,9 @@ Before **any** comment is allowed into solution/response planning, interrogate i
   - **Round 1** catches 85%+ of real mathematical typos, missing baseline controls, and genuine clarity gaps.
   - **Round 2** catches minor residual inconsistencies from Round-1 edits, while starting to nitpick stylistic edges.
   - **Round 3+** enters **contractive drift**: because the real flaws are gone, the fresh stateless critic attacks your remaining bold hooks, demands caveats on the caveats you added in Round 2, and nudges your terminology toward generic LLM-preferred phrasing.
-- **Hard Stopping Protocol**:
-  - Cap proactive full-manuscript AI review at **1 substantive round + 1 bug-check pass**.
-  - On `Round >= 2`, freeze narrative structure, claims, and experimental scope; accept **only** verifiable objective bugs (broken equations, code bugs, numeric mismatches, undefined symbols).
+- **Hard Stopping & Anti-Monoculture Protocol**:
+  - Cap proactive full-manuscript AI review at **1 substantive round + 1 cold-start cross-family pure-PDF blind review (`--stage-blind-pdf-pack`) + 1 deterministic CLI pass**—never run 5–20 rounds of a single model family reading full source + JSON macros (which induces decimal-auditor tunnel vision and shared blind spots).
+  - On `Round >= 2`, freeze stylistic/hedging prose; accept **only** verifiable objective bugs (`objective_bug = true`) or fatal empirical self-falsifications (`fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
 
 ---
 

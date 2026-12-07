@@ -42,6 +42,8 @@ VALID_PREDICATES = frozenset({
     "abs_le_threshold",
 })
 
+VALID_GENRES = frozenset({"prescriptive_method", "diagnostic_refutation"})
+
 SAFE_METRIC_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_:-]{0,63}$")
 
 
@@ -188,6 +190,59 @@ def _classify_decomposition(
     return "UNIFORM_DIRECTIONAL_SIGN"
 
 
+def _opt_float(entry: Mapping[str, Any], key: str, mid: str) -> float | None:
+    """Extracts an optional finite float field from a metric dictionary."""
+    if entry.get(key) is None:
+        return None
+    return _require_finite_float(entry[key], f"metrics[{mid}].{key}")
+
+
+def _extract_floor_and_scale_meta(
+    entry: Mapping[str, Any], mid: str
+) -> dict[str, Any]:
+    """Extracts and validates optional floor, scale-symmetry, and construct fields."""
+    feat_iqr = _opt_float(entry, "feature_iqr", mid)
+    if feat_iqr is not None and not feat_iqr >= 0.0:
+        raise ValueError(f"metrics[{mid}].feature_iqr must be >= 0, got {feat_iqr}.")
+    holm_p = _opt_float(entry, "holm_p_vs_floor", mid)
+    if holm_p is not None and not 0.0 <= holm_p <= 1.0:
+        raise ValueError(f"metrics[{mid}].holm_p_vs_floor must be in [0, 1].")
+    end_p = _opt_float(entry, "heldout_holm_p", mid)
+    if end_p is not None and not 0.0 <= end_p <= 1.0:
+        raise ValueError(f"metrics[{mid}].heldout_holm_p must be in [0, 1].")
+
+    raw_end_ci = entry.get("heldout_endpoint_ci95")
+    end_ci: tuple[float, float] | None = None
+    if raw_end_ci is not None:
+        if not isinstance(raw_end_ci, Sequence) or len(raw_end_ci) != 2:
+            raise ValueError(f"metrics[{mid}].heldout_endpoint_ci95 must have length 2.")
+        lo = _require_finite_float(raw_end_ci[0], f"metrics[{mid}].heldout_endpoint_ci95[0]")
+        hi = _require_finite_float(raw_end_ci[1], f"metrics[{mid}].heldout_endpoint_ci95[1]")
+        if not lo <= hi:
+            raise ValueError(f"metrics[{mid}].heldout_endpoint_ci95 lo > hi ({lo} > {hi}).")
+        end_ci = (lo, hi)
+
+    forb_raw = entry.get("forbidden_prose_terms") or []
+    forb = [str(t).strip() for t in forb_raw if str(t).strip()]
+    return {
+        "primary_benchmark": bool(entry.get("primary_benchmark", False)),
+        "higher_is_better": bool(entry.get("higher_is_better", True)),
+        "uniform_random_floor": _opt_float(entry, "uniform_random_floor", mid),
+        "zero_param_prior_floor": _opt_float(entry, "zero_param_prior_floor", mid),
+        "holm_p_vs_floor": holm_p,
+        "feature_iqr": feat_iqr,
+        "t0_gap": _opt_float(entry, "t0_gap", mid),
+        "tend_gap": _opt_float(entry, "tend_gap", mid),
+        "unstandardized_shared_temperature": bool(
+            entry.get("unstandardized_shared_temperature", False)
+        ),
+        "heldout_endpoint_ci95": list(end_ci) if end_ci is not None else None,
+        "heldout_holm_p": end_p,
+        "math_formula": str(entry.get("math_formula") or "").strip(),
+        "forbidden_prose_terms": forb,
+    }
+
+
 def _evaluate_metric_entry(
     entry: Mapping[str, Any], protocols: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -218,16 +273,6 @@ def _evaluate_metric_entry(
     else:
         primary = _require_finite_float(entry.get("value"), f"metrics[{mid}].value")
 
-    ci_lo = (
-        _require_finite_float(entry["ci95_lo"], f"metrics[{mid}].ci95_lo")
-        if entry.get("ci95_lo") is not None
-        else None
-    )
-    ci_hi = (
-        _require_finite_float(entry["ci95_hi"], f"metrics[{mid}].ci95_hi")
-        if entry.get("ci95_hi") is not None
-        else None
-    )
     return {
         "id": mid,
         "protocol_id": pid,
@@ -235,10 +280,11 @@ def _evaluate_metric_entry(
         "digits": digits,
         "formatted": f"{primary:.{digits}f}",
         "value": primary,
-        "ci95_lo": ci_lo,
-        "ci95_hi": ci_hi,
+        "ci95_lo": _opt_float(entry, "ci95_lo", mid),
+        "ci95_hi": _opt_float(entry, "ci95_hi", mid),
         "unit_deltas": [float(x) for x in raw_units] if raw_units is not None else None,
         "decomposition": dataclasses.asdict(decomp) if decomp is not None else None,
+        **_extract_floor_and_scale_meta(entry, mid),
     }
 
 
@@ -306,19 +352,146 @@ def _eval_predicate_bool(
     return sum(1 for u in units if u > thresh) > (len(units) / 2.0)
 
 
-def compile_registry(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _audit_floor_and_genre_gates(
+    m_out: Mapping[str, Any], paper_genre: str, warnings: list[dict[str, Any]]
+) -> None:
+    """Checks analytical random / 0-param floors and degenerate constant-feature strata."""
+    mid = str(m_out["id"])
+    val = float(m_out["value"])
+    hib = bool(m_out["higher_is_better"])
+    is_presc = paper_genre == "prescriptive_method"
+    is_prim = bool(m_out["primary_benchmark"])
+
+    iqr = m_out.get("feature_iqr")
+    if iqr is not None and iqr <= 1e-12:
+        warnings.append({
+            "code": "DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE",
+            "target": mid,
+            "blocking": is_presc and is_prim,
+            "message": (
+                f"Metric {mid!r} lies in a zero-IQR stratum (feature_iqr={iqr:.4g}); "
+                "clamped features yield constant ties equal to Exact Uniform Random expectation."
+            ),
+        })
+
+    failures: list[str] = []
+    for label, key in (
+        ("Uniform Random", "uniform_random_floor"),
+        ("0-Param Prior", "zero_param_prior_floor"),
+    ):
+        fl = m_out.get(key)
+        if fl is None:
+            continue
+        fval = float(fl)
+        beats = (val > fval + 1e-12) if hib else (val < fval - 1e-12)
+        if not beats:
+            failures.append(f"fails to beat {label} ({val:.4f} vs {fval:.4f})")
+
+    hp = m_out.get("holm_p_vs_floor")
+    if hp is not None and float(hp) > 0.05:
+        failures.append(f"non-significant vs floor (holm_p={float(hp):.4g} > 0.05)")
+
+    if is_prim and is_presc and failures:
+        warnings.append({
+            "code": "GENRE_MELTDOWN_TO_DIAGNOSTIC",
+            "target": mid,
+            "blocking": True,
+            "message": (
+                f"Prescriptive primary metric {mid!r} {'; '.join(failures)}. "
+                "Trigger Cloud Pivot: re-frame paper_genre as 'diagnostic_refutation'!"
+            ),
+        })
+
+
+def _audit_scale_and_construct_gates(
+    m_out: Mapping[str, Any],
+    paper_genre: str,
+    clean_tex_lower: str,
+    warnings: list[dict[str, Any]],
+) -> None:
+    """Checks t=0 scale artifacts, null held-out endpoints, and construct overclaims."""
+    mid = str(m_out["id"])
+    is_presc = paper_genre == "prescriptive_method"
+    t0 = m_out.get("t0_gap")
+    tend = m_out.get("tend_gap")
+    unstd_temp = bool(m_out["unstandardized_shared_temperature"])
+    if unstd_temp or (
+        t0 is not None
+        and tend is not None
+        and abs(float(t0)) >= 0.5 * max(abs(float(tend)), 1e-12)
+    ):
+        warnings.append({
+            "code": "PRE_EXISTING_T0_SCALE_ARTIFACT",
+            "target": mid,
+            "blocking": is_presc,
+            "message": (
+                f"Metric {mid!r} exhibits a pre-feedback t=0 scale asymmetry "
+                f"(t0_gap={t0}, tend_gap={tend}, unstandardized_temp={unstd_temp}); "
+                "standardize score dispersion or calibrate equal t=0 entropy."
+            ),
+        })
+
+    end_ci = m_out.get("heldout_endpoint_ci95")
+    end_p = m_out.get("heldout_holm_p")
+    ci_null = end_ci is not None and float(end_ci[0]) <= 0.0 <= float(end_ci[1])
+    p_null = end_p is not None and float(end_p) > 0.05
+    if is_presc and bool(m_out["primary_benchmark"]) and (ci_null or p_null):
+        warnings.append({
+            "code": "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
+            "target": mid,
+            "blocking": True,
+            "message": (
+                f"Primary metric {mid!r} has a statistically null held-out endpoint "
+                f"(ci95={end_ci}, holm_p={end_p}); do not claim closed-loop gains."
+            ),
+        })
+
+    if clean_tex_lower and m_out["forbidden_prose_terms"]:
+        hits = [
+            term
+            for term in m_out["forbidden_prose_terms"]
+            if term.lower() in clean_tex_lower
+        ]
+        if hits:
+            formula = m_out["math_formula"] or "(unspecified formula)"
+            warnings.append({
+                "code": "CONSTRUCT_NAMING_OVERCLAIM",
+                "target": mid,
+                "blocking": True,
+                "message": (
+                    f"Manuscript prose uses {hits} for metric {mid!r} whose mathematical "
+                    f"definition is {formula}; rename prose to match the exact operator."
+                ),
+            })
+
+
+def _strip_tex_comments(tex_text: str) -> str:
+    """Strips unescaped LaTeX comments and collapses whitespace for phrase matching."""
+    body = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in tex_text.splitlines())
+    return re.sub(r"\s+", " ", body).lower()
+
+
+def compile_registry(
+    payload: Mapping[str, Any], tex_text: str | None = None
+) -> dict[str, Any]:
     """Validates and compiles a complete metrics & claims registry dictionary.
 
     Args:
         payload: Parsed JSON dictionary conforming to the metrics registry schema.
+        tex_text: Optional LaTeX manuscript text to verify construct-naming bijection.
 
     Returns:
         Structured report with resolved metrics, decompositions, claim statuses,
-        cohort concentration checks, and warnings.
+        floor/scale/construct checks, and warnings.
 
     Raises:
         ValueError: If required keys or numerical preconditions fail validation.
     """
+    paper_genre = str(payload.get("paper_genre", "prescriptive_method")).strip()
+    if paper_genre not in VALID_GENRES:
+        raise ValueError(
+            f"Unsupported paper_genre {paper_genre!r}; allowed: {sorted(VALID_GENRES)}."
+        )
     protocols = payload.get("protocols")
     metrics_list = payload.get("metrics")
     if not isinstance(protocols, Mapping) or not protocols:
@@ -326,8 +499,9 @@ def compile_registry(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(metrics_list, Sequence) or not metrics_list:
         raise ValueError("Registry must define a non-empty 'metrics' list.")
 
+    clean_tex_lower = _strip_tex_comments(tex_text) if tex_text else ""
     resolved_metrics: dict[str, dict[str, Any]] = {}
-    warnings: list[dict[str, str]] = []
+    warnings: list[dict[str, Any]] = []
     for raw_m in metrics_list:
         m_out = _evaluate_metric_entry(raw_m, protocols)
         if m_out["id"] in resolved_metrics:
@@ -338,21 +512,28 @@ def compile_registry(payload: Mapping[str, Any]) -> dict[str, Any]:
             warnings.append({
                 "code": "POOLED_VS_MACRO_SIGN_REVERSAL",
                 "target": m_out["id"],
+                "blocking": False,
                 "message": (
                     f"Pooled ({dec['pooled_weighted']:.4f}) and macro ({dec['macro_mean']:.4f}) "
                     f"have opposite signs (weight covariance shift = {dec['weight_covariance_shift']:+.4f})."
                 ),
             })
+        _audit_floor_and_genre_gates(m_out, paper_genre, warnings)
+        _audit_scale_and_construct_gates(m_out, paper_genre, clean_tex_lower, warnings)
 
     claims_out = [
         _check_claim(raw_c, resolved_metrics)
         for raw_c in payload.get("claims", [])
     ]
     _append_claim_and_cohort_warnings(claims_out, warnings)
+    has_blocking = any(bool(w.get("blocking")) for w in warnings)
+    has_meltdown = any(w["code"] == "GENRE_MELTDOWN_TO_DIAGNOSTIC" for w in warnings)
     prov = payload.get("provenance", {})
     return {
         "provenance_git_sha": str(prov.get("git_sha", "unknown")),
-        "clean": not any(not c["holds"] for c in claims_out),
+        "paper_genre": paper_genre,
+        "recommended_genre_pivot": "diagnostic_refutation" if has_meltdown else None,
+        "clean": (not any(not c["holds"] for c in claims_out)) and (not has_blocking),
         "metrics": resolved_metrics,
         "claims": claims_out,
         "warnings": warnings,
@@ -360,7 +541,7 @@ def compile_registry(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _append_claim_and_cohort_warnings(
-    claims_out: Sequence[Mapping[str, Any]], warnings: list[dict[str, str]]
+    claims_out: Sequence[Mapping[str, Any]], warnings: list[dict[str, Any]]
 ) -> None:
     """Appends failed-claim, HARKing, and single-cohort concentration warnings."""
     cohorts = {str(c["cohort_id"]) for c in claims_out if c["holds"]}
@@ -418,8 +599,8 @@ def render_latex_macros(compiled: Mapping[str, Any]) -> str:
             f"\\expandafter\\def\\csname srsmetric@{mid}\\endcsname{{{mrec['formatted']}}}"
         )
         decomp = mrec.get("decomposition")
+        digits = int(mrec["digits"])
         if decomp is not None:
-            digits = int(mrec["digits"])
             lines.append(
                 f"\\expandafter\\def\\csname srsmetric@{mid}:macro\\endcsname"
                 f"{{{decomp['macro_mean']:.{digits}f}}}"
@@ -428,6 +609,15 @@ def render_latex_macros(compiled: Mapping[str, Any]) -> str:
                 f"\\expandafter\\def\\csname srsmetric@{mid}:pooled\\endcsname"
                 f"{{{decomp['pooled_weighted']:.{digits}f}}}"
             )
+        for suffix, fkey in (
+            ("random_floor", "uniform_random_floor"),
+            ("zero_param_floor", "zero_param_prior_floor"),
+        ):
+            if mrec.get(fkey) is not None:
+                lines.append(
+                    f"\\expandafter\\def\\csname srsmetric@{mid}:{suffix}\\endcsname"
+                    f"{{{float(mrec[fkey]):.{digits}f}}}"
+                )
     return "\n".join(lines) + "\n"
 
 
@@ -565,9 +755,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_comp = sub.add_parser("compile", help="Validate registry and emit LaTeX macros")
     p_comp.add_argument("registry_json", type=pathlib.Path, help="Input registry JSON")
+    p_comp.add_argument("--tex", type=pathlib.Path, default=None, help="Optional .tex file or dir for construct-naming check")
     p_comp.add_argument("--tex-macros", type=pathlib.Path, default=None, help="Output .tex macro file")
     p_comp.add_argument("--report", type=pathlib.Path, default=None, help="Optional JSON report path")
-    p_comp.add_argument("--strict", action="store_true", help="Exit 1 if any claim fails")
+    p_comp.add_argument("--strict", action="store_true", help="Exit 1 if any claim or blocking gate fails")
 
     p_diff = sub.add_parser("diff", help="Diff old vs. new registry for flipped claims")
     p_diff.add_argument("old_json", type=pathlib.Path, help="Previous registry JSON")
@@ -585,6 +776,18 @@ def _write_json(path: pathlib.Path, data: Mapping[str, Any]) -> None:
         fh.write("\n")
 
 
+def _load_tex_target(tex_path: pathlib.Path | None) -> str | None:
+    """Loads single .tex file or concatenates all .tex files under a directory."""
+    if tex_path is None:
+        return None
+    if tex_path.is_file():
+        return tex_path.read_text(encoding="utf-8", errors="ignore")
+    return "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore")
+        for p in sorted(tex_path.rglob("*.tex"))
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = build_parser().parse_args(argv)
@@ -594,7 +797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "compile":
         with args.registry_json.open("r", encoding="utf-8") as fh:
             payload = json.load(fh)
-        rep = compile_registry(payload)
+        rep = compile_registry(payload, tex_text=_load_tex_target(args.tex))
         if args.tex_macros is not None:
             args.tex_macros.parent.mkdir(parents=True, exist_ok=True)
             args.tex_macros.write_text(render_latex_macros(rep), encoding="utf-8")

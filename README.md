@@ -42,7 +42,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
        │    • Conditional Literature Bridge (Calls back to [1] for Intro/Related Work, H1->H2 Pivots & .bib Verify)
        │    • Anti-Patchwork Holistic Reconstruction Protocol (Zero Factual/LaTeX Regression)
        │    • Narrative Spectrum (`AAA/ABT/DHY`), Dobzhansky Theme, `iABT->cABT->kABT`, Null-Result Reframing & Talks
-       │    • Cross-Artifact Numeric/Protocol Consistency (`P1/P2` Lock) & LaTeX Linter (`lint_manuscript_visuals.py`)
+       │    • Cross-Artifact `P1/P2` + Random/0-Param Floor Meltdown Fuse + `t=0` Scale/Construct Lock (`compile_manuscript_metrics.py`)
+       │    • Multi-Root `Companion Table~S*` Entailment, Superior-Rival Check & Cross-Family Blind-PDF Pack (`lint_manuscript_visuals.py`)
        │    • Macro Storytelling (Schimel OCAR / Telegraphed OCAR / ABDCE / LDR / Hourglass / Rebuttals)
        │    • Reader-Expectation Mechanics (Gopen & Swan Topic -> Action Verb -> Stress + SCFL + De-Slop)
        └── scientific-figures:
@@ -53,8 +54,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
 
  [Standalone On-Demand: llm-review-triage]  (0 Always-On Rules — Invoked ONLY on External AI Reviews / `/llm-review-triage`)
   └── llm-review-triage:
-       • Soul Lock + Limitation-Boomerang Immunity + Test-Time Overthinking / Confounder-Inflation Filter
-       • Round <= 2 Contractive Drift Hard-Stop & Anti-Defensive-Writing Diff Auditor (`audit_review_and_hedging.py`)
+       • Pre-Gate -1 Self-Falsification Audit + Soul Lock + External Limitation-Boomerang Immunity (Blocks Illegal Internal-Contradiction Shields)
+       • Round <= 2 Contractive Drift Hard-Stop (with Fatal-Falsification Override) & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
 ```
 
 ---

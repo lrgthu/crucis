@@ -21,8 +21,10 @@ In scientific research, you write programs precisely because the exact answer on
    - **Single-Batch Overfit Gate (ML/Deep Learning)**: Before launching multi-hour training runs, verify in a 3-second test that the model + loss + optimizer drives loss $\to 0$ on a single fixed batch of 4 examples (catches detached computation graphs, sign-flipped losses, and misaligned masks immediately!).
 4. **High-Level Reference Prototype as Test Oracle (Wilson 2014 Practice 6.2)**:
    - Write a crystal-clear, unoptimized 15-line pure-Python/NumPy reference function first. Keep it permanently inside `tests/` and assert `np.testing.assert_allclose(fast_vectorized_or_cuda(x), reference_oracle(x), rtol=1e-5, atol=1e-7)`.
-5. **End-to-End Toy Smoke Test & Bug-to-Test Capture (Wilson 2017 2i · Wilson 2014 5.3)**:
+5. **End-to-End Toy Smoke Test, Analytical Floor Oracles, & Scale-Symmetry Gates (Wilson 2017 2i · Wilson 2014 5.3)**:
    - Ship a tiny synthetic fixture (`tests/fixtures/`, $<50\text{ KB}$) that exercises data loading → core computation → metric/figure export in $<5$ seconds so collaborators and CI verify installation across laptop, workstation, and GPU server instantly.
+   - **Mandatory Dual-Floor & Degenerate-Stratum Check**: Every benchmark evaluator must assert `IQR(feature) > 0` per stratum (preventing platform-clamped features like $d_i \equiv 60.0$ from silently collapsing heuristics onto constant ties equal to Exact Uniform Random expectation) and log **Exact Analytical Uniform Random** + **0-Parameter Prior** scores alongside trained models.
+   - **Cross-Condition Dimensionless Scale Symmetry**: When comparing objectives with distinct codomains (e.g., bounded $[0, 1]$ vs. unbounded $[0, \infty)$) under softmax/Boltzmann exploration or thresholding, standardize logits by per-model dispersion $\sigma_m$ ($z_m(x)/\tau$) or calibrate $T_m$ to match Round-0 (`t=0`) entropy—never apply a fixed raw temperature $T$ across incommensurate scales.
    - **Rule of Regression**: Every time a scientific or numerical bug is discovered, **first write a failing `pytest` test that reproduces the bug**, then fix it so the bug can never silently return.
 
 ---

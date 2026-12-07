@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim macro compilation & anti-patchwork scholarly writing, 5-gate + blind-readout publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
-    "version": "2.4.1"
+    "version": "2.5.0"
   },
   "plugins": [
     {
       "name": "scientific-ideation",
       "source": "./plugins/scientific-ideation",
       "description": "Stage-0 research problem selection, competing-hypothesis framing, anti-scoop novelty grounding, reviewer murder-board pre-mortem, and 1–4h crucial falsification experiment design synthesizing Platt (1964), Hamming (1986), Alon (2009), Lipton & Steinhardt (2018), and Si et al. (ICLR 2025).",
-      "version": "1.1.0",
+      "version": "1.2.0",
       "license": "MIT"
     },
     {
@@ -27,21 +27,21 @@
       "name": "scientific-computing",
       "source": "./plugins/scientific-computing",
       "description": "Stage-2 reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including research repository scaffolding and an AST-based scientific Python static auditor.",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "license": "MIT"
     },
     {
       "name": "scientific-writing",
       "source": "./plugins/scientific-writing",
-      "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim Macro Compilation & Weight-Covariance Decomposition, De-Slop prose cleaning, Olson ABT/Narrative Spectrum, 5-Gate + Blind-Reader Figure/Table Audit, Automatic ML & Neuroscience Visual Routing, and Wilke + Rougier figure & Booktabs engineering.",
-      "version": "2.0.1",
+      "description": "Stage-3 scholarly writing, scientific storytelling & publication figure suite: scientific-writing automatically co-invokes scientific-figures across Anti-Patchwork Holistic Reconstruction, Single-Source Metric/Claim/Floor/Construct Compilation & Weight-Covariance Decomposition, Multi-Root Companion S-Table & Blind-PDF Verification, De-Slop prose cleaning, Olson ABT/Narrative Spectrum, 5-Gate + Blind-Reader Figure/Table Audit, Automatic ML & Neuroscience Visual Routing, and Wilke + Rougier figure & Booktabs engineering.",
+      "version": "2.1.0",
       "license": "MIT"
     },
     {
       "name": "llm-review-triage",
       "source": "./plugins/llm-review-triage",
-      "description": "Standalone on-demand Area-Chair filter for external LLM / Large Reasoning Model peer reviews: enforces mandatory Stage-A item-by-item critical cross-examination (zero reflexive agreement) before Stage-B resolution planning, protecting a manuscript's soul against Limitation-Boomerangs, overthinking nitpicks, multi-round contractive drift, and defensive qualifier bloat.",
-      "version": "1.1.1",
+      "description": "Standalone on-demand Area-Chair filter for external LLM / Large Reasoning Model peer reviews: enforces Pre-Gate -1 internal thesis/floor self-falsification checks and mandatory Stage-A item-by-item critical cross-examination (zero reflexive agreement) before Stage-B resolution planning, protecting a manuscript's soul against Limitation-Boomerangs, overthinking nitpicks, multi-round contractive drift, and defensive qualifier bloat.",
+      "version": "1.2.0",
       "license": "MIT"
     }
   ]

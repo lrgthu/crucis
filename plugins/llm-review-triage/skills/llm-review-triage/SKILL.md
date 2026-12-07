@@ -34,13 +34,24 @@ description: >
 
 ## Mandatory Two-Stage Execution Workflow
 
-### Pre-Gate: Lock the Paper's Soul & Disclosed Scope First
+### Pre-Gate -1: Internal Thesis Validity & Appendix-vs-Abstract Contradiction Gate (掀桌检查门)
 
-Read the manuscript's Abstract, Introduction, equations/tables, and Discussion/Limitations **before** reading the review, and record four **Immutable Anchors**:
+**BEFORE** locking the paper's Soul/Genre, verify that the manuscript's **own Main + Supplement tables** do not empirically falsify its Abstract:
+1. **Random & 0-Param Floor Check**: Does the proposed method significantly beat **Exact Uniform Random expectation** and **all 0-parameter / trivial heuristic rows** across primary benchmarks (including degenerate `IQR = 0` strata)?
+2. **Dimensionless Scale-Symmetry & Endpoint Check**: Do longitudinal/closed-loop claims hold at `t=0` equalized entropy/dispersion (no unstandardized shared temperature $T$ across `[0,1]` vs. `[0,\infty)`), with significant held-out endpoints ($p_{\mathrm{Holm}} \le 0.05$)?
+3. **Construct & Supplement Entailment Check**: Do Abstract nouns match exact table formulas (e.g., $\mathbb{I}\{r \ge 1\}$ vs. $\mathbb{E}[\min(r,1)]$), and do `(Companion Table~S*)` callouts match actual supplement rows?
+
+> **Hard Pre-Gate -1 Verdict**: If **any** check fails on a `"prescriptive_method"` draft, **REFUSE `Soul-Lock`** (`appendix_vs_abstract_verified = false`)! Burying `p_H = 1.00`, worse-than-random rows, or `t=0` scale artifacts in footnotes/appendices is **Internal Self-Falsification, NEVER an honest boundary shield (`ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION`)**. Trigger an immediate **Tier-3 Genre Pivot** (`PIVOT_GENRE_OR_THESIS`, e.g., flipping from *"Prescriptive Method"* to *"Diagnostic / Benchmark-Invalidity Refutation"*).
+
+### Pre-Gate 0: Lock the Paper's Soul & Disclosed Scope (Only After Pre-Gate -1 Passes)
+
+Once Pre-Gate -1 passes, record four **Immutable Anchors**:
 1. **Soul & Original Value (`kABT` + Dobzhansky Spine)**: What bold insight or formulation gives this paper its life? *(Off-limits to dilution.)*
 2. **Paper Genre Contract**: Lock the paper's archetype (*Mechanism/Formulation*, *Diagnostic/Refutation*, *Exact Simplification*, *Scaling/Boundary Law*, or *Systems Kernel*).
-3. **Explicitly Disclosed Limitations Map**: Index every assumption, scale cap, and boundary already transparently stated in the draft (with exact section/line pointers).
-4. **Critique Round (`R = 1, 2, >=3`)**: `Round 1` = open to surviving high-ROI substance; `Round 2` = objective math/code/numeric bugs only; `Round >= 3` = **HARD CONVERGENCE STOP** (reject all non-bug edits to prevent contractive relaxation into legalese).
+3. **Explicitly Disclosed External Scope Map**: Index external domain boundaries (model scale cap, modality scope) transparently stated in `Limitations` (**excluding** internal failures on the paper's own tested benchmarks).
+4. **Critique Round & Heterogeneous Blind-PDF Isolation (`R = 1, 2, >=3`)**:
+   - `Round 1` = open to surviving high-ROI substance; `Round 2` = objective math/code/numeric bugs only; `Round >= 3` = **HARD CONVERGENCE STOP** on non-bug stylistic/hedging edits—**EXCEPT** `objective_bug = true` or `fatal_falsification = true` (`PIVOT_GENRE_OR_THESIS`), which **always override** Round $\ge 3$!
+   - **Anti-Monoculture Law**: Never run $>2$ rounds of full-repo review with a single model family. Pair `Track A` (deterministic CLIs) with **1 cold-start `Track B` review** in an **orthogonal model family** reading **ONLY** isolated `main.pdf + supplementary.pdf` (`lint_manuscript_visuals.py --stage-blind-pdf-pack`).
 
 ---
 
@@ -74,8 +85,9 @@ For **EVERY SINGLE comment `Ci` (`i = 1..N`, zero batch-skipping)**, execute all
 **ONLY** for comments marked `SURVIVES_CRITICAL_AUDIT = true`:
 
 1. **Assign Surviving Bucket & Design Non-Defensive Action**:
-   - **`DO_NOW_SUBSTANCE`**: Fix the verified equation/sign/code/leakage defect cleanly, or specify the bounded, high-ROI experiment/control (e.g., iso-compute simple baseline) with concrete runtime cost.
-   - **`CLARIFY_STRUCTURALLY`**: Resolve genuine reader friction via **structural placement** (define symbol at first use, add a 5-word `(Appendix B)` pointer, quarantine intuition vs. theorem cleanly, or add **at most 1 crisp sentence** in the dedicated `Limitations` locus).
+   - **`DO_NOW_SUBSTANCE`**: Fix the verified equation/sign/code/scale-symmetry defect cleanly, or specify the bounded, high-ROI experiment/control (e.g., iso-compute simple baseline) with concrete runtime cost.
+   - **`PIVOT_GENRE_OR_THESIS`**: Execute a Tier-3 Alon Cloud Pivot when internal data/appendix tables refute the prescriptive headline (e.g., reframing worse-than-random / 0-param ties as a flagship *Benchmark-Validity & Selection-Inversion Refutation* paper).
+   - **`CLARIFY_STRUCTURALLY`**: Resolve genuine reader friction via **structural placement** (define symbol at first use, fix `(Companion Table~S*)` pointers, quarantine intuition vs. theorem cleanly, or add **at most 1 crisp sentence** in `Limitations`).
 2. **Present the Two-Stage Triage Ledger & Pause for User Confirmation**:
    - Unless the user explicitly instructed *"audit and apply directly"*, **stop and present**:
      1. **Locked Soul Anchor**,

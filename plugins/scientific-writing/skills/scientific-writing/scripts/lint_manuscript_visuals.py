@@ -23,6 +23,7 @@ from collections.abc import Mapping
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 
@@ -652,7 +653,9 @@ def lint_cross_table_consistency(declared_tables: list[dict[str, Any]]) -> list[
     return conflicts
 
 
-def lint_abstract_body_numbers(clean_tex: str, has_body: bool) -> list[dict[str, str]]:
+def lint_abstract_body_numbers(
+    clean_tex: str, has_body: bool, extra_body_tex: str = ""
+) -> list[dict[str, str]]:
     if not has_body:
         return []
     m = ABSTRACT_ENV_RE.search(clean_tex)
@@ -665,6 +668,8 @@ def lint_abstract_body_numbers(clean_tex: str, has_body: bool) -> list[dict[str,
             return []
         raw_abs = extract_balanced_braces(clean_tex, r"\\abstract\s*\{")
         body_rest = clean_tex.replace(raw_abs, " ", 1)
+    if extra_body_tex:
+        body_rest = body_rest + "\n" + extra_body_tex
 
     abs_clean = re.sub(r"\\(?:cite\w*|ref|cref|Cref|label)(?:\[[^\]]*\])*\{[^}]*\}", " ", raw_abs)
     # Mask common significance thresholds & version numbers (e.g. p < 0.05, v2.1)
@@ -882,14 +887,396 @@ def lint_section_citation_overlap(
     return overlaps
 
 
+SUPP_ROOT_STEM_RE = re.compile(
+    r"^(?:supp|supplement|supplementary|appendix|companion|si)(?:[_-].*)?$",
+    flags=re.IGNORECASE,
+)
+SUPP_CALLOUT_RE = re.compile(
+    r"\b(?:Companion\s+|Supplementary\s+|Appendix\s+)?(Tables?|Tabs?\.?|Figures?|Figs?\.?)"
+    r"\s*~?\s*S(\d+)(?:\s*(?:--|-|–|to)\s*S?(\d+))?",
+    flags=re.IGNORECASE,
+)
+SUPP_EXPLICIT_CAP_RE = re.compile(
+    r"\b(?:Table|Tab\.|Figure|Fig\.)\s*~?\s*S(\d+)\b", flags=re.IGNORECASE
+)
+CALLOUT_STOPWORDS = frozenset({
+    "companion", "supplementary", "supplement", "appendix", "table", "tables",
+    "figure", "figures", "section", "sections", "show", "shows", "shown",
+    "report", "reports", "reported", "summarize", "summarizes", "summarized",
+    "present", "presents", "presented", "list", "lists", "listed", "appear",
+    "appears", "detail", "details", "detailed", "across", "every", "each",
+    "both", "remain", "remains", "remained", "positive", "negative", "higher",
+    "lower", "significant", "significantly", "consistent", "consistently",
+    "protocol", "protocols", "method", "methods", "model", "models", "baseline",
+    "baselines", "result", "results", "value", "values", "metric", "metrics",
+    "additional", "complete", "full", "breakdown", "analysis", "experiment",
+    "experiments", "evaluation", "stratum", "strata", "subset", "subsets",
+    "cohort", "cohorts", "dataset", "datasets", "benchmark", "benchmarks",
+    "with", "without", "from", "into", "under", "over", "than", "that",
+    "this", "these", "those", "where", "while", "whereas", "also", "confirm",
+    "confirms", "confirmed", "verify", "verified", "provide", "provides",
+    "within", "between", "among",
+})
+HIGHER_METRIC_COL_RE = re.compile(
+    r"(?:\\uparrow|↑|\b(?:r\s*2|r2|rsq|acc|accuracy|top\s*1|top\s*5|ndcg|mrr|map|"
+    r"auc|auroc|auprc|f1|recall|precision|corr|pearson|spearman|lift|gain|z)\b)",
+    flags=re.IGNORECASE,
+)
+LOWER_METRIC_COL_RE = re.compile(
+    r"(?:\\downarrow|↓|\b(?:loss|nll|bpb|ppl|perplexity|rmse|mse|mae|error|err|"
+    r"latency|runtime|wall\s*clock)\b)",
+    flags=re.IGNORECASE,
+)
+NON_COMPETING_ROW_RE = re.compile(
+    r"\b(?:oracle|upper\s*bound|ceiling|skyline|human|ground\s*truth|random|chance)\b",
+    flags=re.IGNORECASE,
+)
+SKIP_NON_SCORE_COL_RE = re.compile(
+    r"\b(?:p|pval|p_h|fwer|fdr|ci|dof|df|n|samples|params|voxels|sites|tau|temp|temperature|rank|idx)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def _domain_word_stems(text: str) -> set[str]:
+    """Extracts normalized >=4-char domain word stems stripped of LaTeX commands."""
+    cleaned = re.sub(r"\\[a-zA-Z]+\*?", " ", text)
+    words = re.findall(r"[A-Za-z]{4,}", cleaned.lower())
+    stems: set[str] = set()
+    for w in words:
+        if w in CALLOUT_STOPWORDS:
+            continue
+        stems.add(w[:6] if len(w) >= 7 else (w[:-1] if w.endswith("s") and len(w) >= 5 else w))
+    return stems
+
+
+def parse_supplement_floats(
+    supplement_tex: str,
+) -> tuple[dict[int, dict[str, Any]], dict[int, dict[str, Any]], list[dict[str, Any]]]:
+    """Indexes supplement figures (`S1..SK`) and tables (`S1..SM`) from flattened TeX."""
+    clean_supp = strip_comments(supplement_tex)
+    s_figs: dict[int, dict[str, Any]] = {}
+    s_tabs: dict[int, dict[str, Any]] = {}
+    all_supp_tables: list[dict[str, Any]] = []
+    fig_idx = 0
+    tab_idx = 0
+    for m in FLOAT_ENV_RE.finditer(clean_supp):
+        env_type = m.group(1).rstrip("*")
+        body = m.group(2)
+        caption = extract_balanced_caption(body)
+        labels = [lb.strip() for lb in LABEL_RE.findall(body) if lb.strip()]
+        cap_m = SUPP_EXPLICIT_CAP_RE.search(caption)
+        if env_type == "figure":
+            fig_idx += 1
+            snum = int(cap_m.group(1)) if cap_m else fig_idx
+            s_figs[snum] = {
+                "snum": snum,
+                "kind": "figure",
+                "label": labels[0] if labels else f"supp_fig_S{snum}",
+                "caption_full": caption,
+                "raw_body": body,
+                "stems": _domain_word_stems(f"{caption} {body} {' '.join(labels)}"),
+            }
+        else:
+            tab_idx += 1
+            snum = int(cap_m.group(1)) if cap_m else tab_idx
+            rec = {
+                "snum": snum,
+                "kind": "table",
+                "label": labels[0] if labels else f"supp_tab_S{snum}",
+                "all_labels": labels or [f"supp_tab_S{snum}"],
+                "section": f"Supplement S{snum}",
+                "caption_full": caption,
+                "caption_preview": caption[:200],
+                "raw_body": body,
+                "stems": _domain_word_stems(f"{caption} {body} {' '.join(labels)}"),
+            }
+            s_tabs[snum] = rec
+            all_supp_tables.append(rec)
+    return s_figs, s_tabs, all_supp_tables
+
+
+def _ubiquitous_supplement_stems(
+    index_map: Mapping[int, dict[str, Any]]
+) -> set[str]:
+    """Finds background stems appearing in >=45% of supplement floats (when >=4 exist)."""
+    if len(index_map) < 4:
+        return set()
+    df_counts: dict[str, int] = {}
+    for rec in index_map.values():
+        for st in rec["stems"]:
+            df_counts[st] = df_counts.get(st, 0) + 1
+    cutoff = max(3, int(0.45 * len(index_map)))
+    return {st for st, cnt in df_counts.items() if cnt >= cutoff}
+
+
+def lint_companion_supplement_callouts(
+    prose_only: str,
+    s_figs: Mapping[int, dict[str, Any]],
+    s_tabs: Mapping[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Verifies plain-text `(Companion Table~S10)` callouts for existence and topic match."""
+    issues: list[dict[str, Any]] = []
+    seen_sigs: set[tuple[str, str]] = set()
+    ubiq_figs = _ubiquitous_supplement_stems(s_figs)
+    ubiq_tabs = _ubiquitous_supplement_stems(s_tabs)
+    clause_split_re = re.compile(
+        r"[;:—]|,\s+(?:confirming|showing|indicating|demonstrating|while|whereas|and\b)",
+        flags=re.IGNORECASE,
+    )
+    for sent in split_prose_sentences_keep_cites(prose_only):
+        for cm in SUPP_CALLOUT_RE.finditer(sent):
+            raw_kind = cm.group(1).lower()
+            is_fig = raw_kind.startswith("fig")
+            kind_label = "Figure" if is_fig else "Table"
+            index_map = s_figs if is_fig else s_tabs
+            ubiq = ubiq_figs if is_fig else ubiq_tabs
+            s_start = int(cm.group(2))
+            s_end = int(cm.group(3)) if cm.group(3) else s_start
+            for snum in range(s_start, max(s_start, s_end) + 1):
+                target_tag = f"{kind_label} S{snum}"
+                if snum not in index_map:
+                    sig = ("GHOST", target_tag)
+                    if sig not in seen_sigs:
+                        seen_sigs.add(sig)
+                        issues.append({
+                            "code": "GHOST_SUPPLEMENT_CALLOUT",
+                            "target": target_tag,
+                            "available_count": len(index_map),
+                            "sentence": sent[:220],
+                            "message": f"Prose cites {target_tag}, which does not exist in the supplement ({len(index_map)} {kind_label.lower()}s declared).",
+                        })
+            if s_start == s_end and s_start in index_map:
+                target_rec = index_map[s_start]
+                clauses = clause_split_re.split(sent)
+                local_clause = next((cl for cl in clauses if cm.group(0) in cl), sent)
+                clause_wo_ref = re.sub(re.escape(cm.group(0)), " ", local_clause)
+                claim_stems = _domain_word_stems(clause_wo_ref) - ubiq
+                overlap = claim_stems & target_rec["stems"]
+                if len(claim_stems) >= 3 and not overlap:
+                    best_alt = None
+                    best_score = 0
+                    for alt_num, alt_rec in index_map.items():
+                        if alt_num == s_start:
+                            continue
+                        sc = len(claim_stems & alt_rec["stems"])
+                        if sc > best_score:
+                            best_score = sc
+                            best_alt = f"{kind_label} S{alt_num}"
+                    target_tag = f"{kind_label} S{s_start}"
+                    sig = ("MISMATCH", f"{target_tag}:{sent[:80]}")
+                    if sig not in seen_sigs:
+                        seen_sigs.add(sig)
+                        issues.append({
+                            "code": "SUPPLEMENT_CALLOUT_TOPIC_MISMATCH",
+                            "target": target_tag,
+                            "target_caption": target_rec["caption_full"][:160],
+                            "claim_stems": sorted(claim_stems)[:10],
+                            "suggested_supplement_float": best_alt if best_score >= 2 else None,
+                            "sentence": sent[:220],
+                            "message": (
+                                f"Prose attributes {sorted(claim_stems)[:6]} to {target_tag} "
+                                f"('{target_rec['caption_full'][:90]}'), which shares zero domain terms with the claim."
+                            ),
+                        })
+    return issues
+
+
+def lint_unexplained_superior_rows(
+    all_tables: list[dict[str, Any]], prose_only: str
+) -> list[dict[str, Any]]:
+    """Flags >=3-row directional metric columns where an undiscussed rival row beats all prose-cited/bolded rows."""
+    prose_lower = re.sub(r"\s+", " ", prose_only).lower()
+    findings: list[dict[str, Any]] = []
+    for tab in all_tables:
+        cap_lower = tab["caption_full"].lower()
+        for tm in TABULAR_ENV_RE.finditer(tab["raw_body"]):
+            tab_content = _strip_leading_tabular_args(tm.group(1), tm.group(2))
+            segments = re.split(r"\\(?:midrule|hline)\b", tab_content)
+            headers: list[str] = []
+            data_rows: list[list[str]] = []
+            for seg in segments:
+                rows = _split_tabular_rows(seg)
+                rows = [r for r in rows if any(_clean_latex_cell(c) for c in r)]
+                if not rows:
+                    continue
+                if not headers and not _row_has_decimal_metric(rows[0]):
+                    headers = _expand_header_row(rows[0])
+                    rows = rows[1:]
+                for r in rows:
+                    if _row_has_decimal_metric(r):
+                        data_rows.append(r)
+            if len(data_rows) < 3 or not headers:
+                continue
+
+            for col_idx, hdr in enumerate(headers):
+                if col_idx == 0 or SKIP_NON_SCORE_COL_RE.search(hdr):
+                    continue
+                hib: bool | None = None
+                if HIGHER_METRIC_COL_RE.search(hdr):
+                    hib = True
+                elif LOWER_METRIC_COL_RE.search(hdr):
+                    hib = False
+                if hib is None:
+                    continue
+
+                col_entries: list[dict[str, Any]] = []
+                for raw_r in data_rows:
+                    if col_idx >= len(raw_r):
+                        continue
+                    method_name = _clean_latex_cell(raw_r[0])
+                    if not method_name or NON_COMPETING_ROW_RE.search(method_name):
+                        continue
+                    raw_cell = raw_r[col_idx]
+                    clean_cell = _clean_latex_cell(raw_cell)
+                    mm = METRIC_CELL_RE.match(clean_cell)
+                    if not mm:
+                        continue
+                    val = float(mm.group(1))
+                    is_bold = r"\textbf" in raw_cell or r"\bf" in raw_cell
+                    m_low = method_name.lower()
+                    in_prose = len(m_low) >= 3 and (m_low in prose_lower or m_low in cap_lower)
+                    col_entries.append({
+                        "method": method_name,
+                        "val": val,
+                        "raw": mm.group(1),
+                        "highlighted": is_bold or in_prose,
+                        "in_prose": in_prose,
+                    })
+                if len(col_entries) < 3:
+                    continue
+                highlighted = [e for e in col_entries if e["highlighted"]]
+                if not highlighted:
+                    continue
+                best_all = max(col_entries, key=lambda e: e["val"]) if hib else min(col_entries, key=lambda e: e["val"])
+                best_hi = max(highlighted, key=lambda e: e["val"]) if hib else min(highlighted, key=lambda e: e["val"])
+                strictly_beats = (best_all["val"] > best_hi["val"] + 1e-9) if hib else (best_all["val"] < best_hi["val"] - 1e-9)
+                if strictly_beats and not best_all["in_prose"]:
+                    findings.append({
+                        "table_label": tab["label"],
+                        "column": hdr,
+                        "winning_row": best_all["method"],
+                        "winning_value": best_all["raw"],
+                        "highlighted_rival": best_hi["method"],
+                        "highlighted_value": best_hi["raw"],
+                        "message": (
+                            f"In {tab['label']} ({hdr}), undiscussed row '{best_all['method']}' ({best_all['raw']}) "
+                            f"strictly outperforms highlighted '{best_hi['method']}' ({best_hi['raw']}) without prose explanation."
+                        ),
+                    })
+    return findings
+
+
+def discover_manuscript_roots(
+    target_path: Path, supplement_override: Path | None = None
+) -> tuple[str, str | None, list[Path]]:
+    """Resolves primary manuscript TeX and optional companion supplement TeX."""
+    supp_tex: str | None = None
+    doc_roots: list[Path] = []
+    if supplement_override is not None:
+        sp = supplement_override.expanduser().resolve()
+        supp_tex = flatten_manuscript(sp)
+
+    if target_path.is_file():
+        full_tex = flatten_manuscript(target_path)
+        doc_roots.append(target_path)
+        if supp_tex is None:
+            for sib in sorted(target_path.parent.glob("*.tex")):
+                if sib.resolve() == target_path.resolve():
+                    continue
+                if SUPP_ROOT_STEM_RE.match(sib.stem):
+                    txt = sib.read_text(encoding="utf-8", errors="ignore")
+                    if "\\documentclass" in txt:
+                        supp_tex = (supp_tex + "\n" if supp_tex else "") + flatten_manuscript(sib)
+                        doc_roots.append(sib)
+        return full_tex, supp_tex, doc_roots
+
+    tex_files = sorted(target_path.rglob("*.tex"))
+    roots = [
+        t for t in tex_files if "\\documentclass" in t.read_text(encoding="utf-8", errors="ignore")
+    ]
+    if not roots:
+        return "\n".join(t.read_text(encoding="utf-8", errors="ignore") for t in tex_files), supp_tex, []
+
+    supp_roots = [r for r in roots if SUPP_ROOT_STEM_RE.match(r.stem)]
+    main_roots = [r for r in roots if not SUPP_ROOT_STEM_RE.match(r.stem)]
+    if not main_roots:
+        main_roots = [roots[0]]
+        supp_roots = roots[1:]
+    else:
+        main_roots.sort(key=lambda r: (0 if r.stem.lower() in {"main", "paper", "manuscript"} else 1, r.name))
+
+    full_tex = "\n".join(flatten_manuscript(mr, target_path) for mr in main_roots)
+    if supp_tex is None and supp_roots:
+        supp_tex = "\n".join(flatten_manuscript(sr, target_path) for sr in supp_roots)
+    return full_tex, supp_tex, [*main_roots, *supp_roots]
+
+
+def stage_blind_pdf_pack(
+    target_path: Path, out_dir: Path, doc_roots: list[Path]
+) -> dict[str, Any]:
+    """Stages ONLY compiled manuscript PDFs + a First-Principles Blind Referee brief into an isolated folder."""
+    base_dir = target_path.parent if target_path.is_file() else target_path
+    out_resolved = out_dir.expanduser().resolve()
+    out_resolved.mkdir(parents=True, exist_ok=True)
+
+    candidate_pdfs: list[Path] = []
+    for root_tex in doc_roots:
+        pdf_cand = root_tex.with_suffix(".pdf")
+        if pdf_cand.is_file() and pdf_cand not in candidate_pdfs:
+            candidate_pdfs.append(pdf_cand)
+    if not candidate_pdfs:
+        for top_pdf in sorted(base_dir.glob("*.pdf")):
+            if top_pdf.is_file():
+                candidate_pdfs.append(top_pdf)
+
+    copied_names: list[str] = []
+    for pdf_p in candidate_pdfs:
+        dest = out_resolved / pdf_p.name
+        shutil.copy2(pdf_p, dest)
+        copied_names.append(pdf_p.name)
+
+    prompt_md = (
+        "# Zero-Context Pure-PDF Adversarial Blind Referee Protocol\n\n"
+        "> **Physical Isolation Contract**: Run this review in a **different model family** from the drafting/compliance model,\n"
+        "> with `cwd` locked to this directory (`read-only`) and **zero access** to `.tex`, `.py`, `.json`, or git history.\n\n"
+        "## Mandatory 4 First-Principles Mathematical & Empirical Audits\n"
+        "1. **Degenerate Strata & Analytical Random / 0-Param Floor Audit**:\n"
+        "   - Inspect feature quantiles (`q25`, `median`, `q75`) in every cohort/stratum. If any feature is clamped/constant (`IQR = 0`), compute the analytical tie-averaged Uniform Random expectation from positive base rates and check whether trained models beat it.\n"
+        "   - Compare the paper's proposed method against **every 0-parameter / heuristic row** across both Main and Supplement tables. If it fails to significantly beat Uniform Random or 0-Param priors on primary benchmarks, recommend **Reject** as a prescriptive method and demand a **Genre Pivot to Diagnostic / Benchmark-Invalidity Refutation**.\n"
+        "2. **Cross-Protocol Dimensionless Scale Symmetry & Construct Fidelity Audit**:\n"
+        "   - Check whether shared temperatures/thresholds (`T`, `tau`, `lambda`) are applied across objectives with unequal score ranges (`[0, 1]` vs `[0, inf)`). Compare Round-0/Round-1 (`t=0`) gaps against final Round-T gaps and verify held-out `p_Holm` / 95% CIs.\n"
+        "   - Verify that prose nouns in the Abstract/Introduction (e.g., 'completion', 'calibration') match the exact mathematical indicator in table headers (`I{r >= 1}` vs `E[min(r, 1)]`).\n"
+        "3. **Same-Column Unexplained Superior Rivals & Noise-Flip Fraction**:\n"
+        "   - Scan top-to-bottom of every Main and Supplement table column for any unbolded/undiscussed row (e.g., simple binary indicator) that outperforms the highlighted method. Count how many claimed sign flips have two-sided 95% CIs excluding `0`.\n"
+        "4. **Main <-> Supplement Claim-to-Table Entailment**:\n"
+        "   - Verify every `(Companion Table S*)` / `(Supplementary Fig. S*)` callout sentence against the actual target S-table/figure rows, loss function, and statistical significance.\n"
+    )
+    prompt_path = out_resolved / "BLIND_REFEREE_PROMPT.md"
+    prompt_path.write_text(prompt_md, encoding="utf-8")
+
+    leaked = [
+        f.name
+        for f in out_resolved.iterdir()
+        if f.is_file() and f.suffix.lower() not in {".pdf"} and f.name != "BLIND_REFEREE_PROMPT.md"
+    ]
+    return {
+        "isolated_dir": str(out_resolved),
+        "staged_pdfs": copied_names,
+        "prompt_file": str(prompt_path),
+        "zero_source_leakage_verified": len(leaked) == 0,
+    }
+
+
 def lint_tex_source(
     tex_text: str,
     check_abstract: bool = True,
     check_consistency: bool = True,
     check_deslop: bool = True,
     check_priority: bool = True,
+    check_rivals: bool = True,
     bib_years: Mapping[str, int] | None = None,
     baseline_tex: str | None = None,
+    supplement_tex: str | None = None,
 ) -> dict[str, Any]:
     clean_tex = strip_comments(tex_text)
 
@@ -1030,13 +1417,34 @@ def lint_tex_source(
                 }
             )
 
-    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. De-Slop + 10. Priority, Overlap & Baseline Cites
+    # 8. Cross-Artifact Numeric & Protocol Consistency + 9. De-Slop + 10. Priority, Overlap, Supplement & Rivals
+    s_figs, s_tabs, supp_table_recs = (
+        parse_supplement_floats(supplement_tex) if supplement_tex is not None else ({}, {}, [])
+    )
+    combined_tables = [*declared_tables, *supp_table_recs]
+    clean_supp_tex = strip_comments(supplement_tex) if supplement_tex is not None else ""
+    supp_prose_only = FLOAT_ENV_RE.sub(" ", clean_supp_tex) if clean_supp_tex else ""
+
     has_body = bool(sections_index or declared_figures or declared_tables)
-    cross_table_conflicts = lint_cross_table_consistency(declared_tables) if check_consistency else []
-    abstract_unmatched_numbers = lint_abstract_body_numbers(clean_tex, has_body) if check_consistency else []
+    cross_table_conflicts = lint_cross_table_consistency(combined_tables) if check_consistency else []
+    abstract_unmatched_numbers = (
+        lint_abstract_body_numbers(clean_tex, has_body, extra_body_tex=clean_supp_tex)
+        if check_consistency
+        else []
+    )
     ai_slop_tells = lint_ai_slop_tells(prose_only) if check_deslop else []
     priority_claim_issues = lint_priority_claims(prose_only, bib_years) if check_priority else []
     section_citation_overlaps = lint_section_citation_overlap(clean_tex)
+    companion_supplement_issues = (
+        lint_companion_supplement_callouts(prose_only, s_figs, s_tabs)
+        if supplement_tex is not None
+        else []
+    )
+    unexplained_superior_rows = (
+        lint_unexplained_superior_rows(combined_tables, f"{prose_only}\n{supp_prose_only}")
+        if check_rivals
+        else []
+    )
     dropped_baseline_citations = (
         sorted(extract_tex_cited_keys(strip_comments(baseline_tex)) - extract_tex_cited_keys(clean_tex))
         if baseline_tex is not None
@@ -1047,6 +1455,8 @@ def lint_tex_source(
         "counts": {
             "declared_figures": len(declared_figures),
             "declared_tables": len(declared_tables),
+            "declared_supplement_figures": len(s_figs),
+            "declared_supplement_tables": len(s_tabs),
             "orphan_visuals": len(orphan_visuals),
             "out_of_order_callouts": len(out_of_order),
             "undefined_visual_refs": len(undefined_visual_refs),
@@ -1058,6 +1468,8 @@ def lint_tex_source(
             "ai_slop_tells": len(ai_slop_tells),
             "priority_claim_issues": len(priority_claim_issues),
             "section_citation_overlaps": len(section_citation_overlaps),
+            "companion_supplement_issues": len(companion_supplement_issues),
+            "unexplained_superior_rows": len(unexplained_superior_rows),
             "dropped_baseline_citations": len(dropped_baseline_citations),
         },
         "clean": not (
@@ -1071,6 +1483,8 @@ def lint_tex_source(
             or abstract_unmatched_numbers
             or ai_slop_tells
             or priority_claim_issues
+            or companion_supplement_issues
+            or unexplained_superior_rows
             or dropped_baseline_citations
         ),
         "visual_inventory": visual_inventory,
@@ -1079,6 +1493,8 @@ def lint_tex_source(
         "ai_slop_tells": ai_slop_tells,
         "priority_claim_issues": priority_claim_issues,
         "section_citation_overlaps": section_citation_overlaps,
+        "companion_supplement_issues": companion_supplement_issues,
+        "unexplained_superior_rows": unexplained_superior_rows,
         "dropped_baseline_citations": dropped_baseline_citations,
         "orphan_visuals": orphan_visuals,
         "out_of_order_callouts": out_of_order,
@@ -1098,6 +1514,9 @@ def main() -> None:
     parser.add_argument("--no-consistency-lint", action="store_true", help="Skip cross-table and abstract-body numeric consistency checks")
     parser.add_argument("--no-deslop-lint", action="store_true", help="Skip AI-slop prose phrase checks")
     parser.add_argument("--no-priority-lint", action="store_true", help="Skip origin-claim chronological priority checks")
+    parser.add_argument("--no-rival-lint", action="store_true", help="Skip unexplained superior table-row checks")
+    parser.add_argument("--supplement-tex", help="Optional companion supplementary.tex file to cross-verify S-table/figure callouts")
+    parser.add_argument("--stage-blind-pdf-pack", help="Optional isolated directory to copy ONLY compiled PDFs + Blind Referee prompt")
     parser.add_argument("--bib", help="Optional .bib path for resolving citation years in priority checks")
     parser.add_argument("--baseline-tex", help="Optional prior .tex file/dir to guard against silently dropped citations")
     parser.add_argument("--output", "-o", help="Optional JSON report output path")
@@ -1105,15 +1524,8 @@ def main() -> None:
 
     p = Path(args.target).expanduser().resolve()
     base_dir = p.parent if p.is_file() else p
-    if p.is_file():
-        full_tex = flatten_manuscript(p)
-    else:
-        tex_files = sorted(p.rglob("*.tex"))
-        roots = [t for t in tex_files if "\\documentclass" in t.read_text(encoding="utf-8", errors="ignore")]
-        if roots:
-            full_tex = flatten_manuscript(roots[0], p)
-        else:
-            full_tex = "\n".join(t.read_text(encoding="utf-8", errors="ignore") for t in tex_files)
+    supp_override = Path(args.supplement_tex) if args.supplement_tex else None
+    full_tex, supp_tex, doc_roots = discover_manuscript_roots(p, supp_override)
 
     bib_years: dict[str, int] = {}
     bib_files = [Path(args.bib).expanduser()] if args.bib else sorted(base_dir.glob("*.bib"))
@@ -1134,9 +1546,15 @@ def main() -> None:
         check_consistency=not args.no_consistency_lint,
         check_deslop=not args.no_deslop_lint,
         check_priority=not args.no_priority_lint,
+        check_rivals=not args.no_rival_lint,
         bib_years=bib_years,
         baseline_tex=baseline_str,
+        supplement_tex=supp_tex,
     )
+    if args.stage_blind_pdf_pack:
+        report["blind_pdf_pack"] = stage_blind_pdf_pack(
+            p, Path(args.stage_blind_pdf_pack), doc_roots
+        )
     out_str = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:
         Path(args.output).expanduser().write_text(out_str, encoding="utf-8")

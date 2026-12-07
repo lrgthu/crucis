@@ -42,7 +42,8 @@
        │    • 反向文献按需联动（写 Intro/Related Work、H1->H2 主线转向及定稿 .bib 核验时自动拉起 [1]，纯润色走零延迟快车道）
        │    • 反补丁全局复盘重写协议（新实验迭代后零数据/公式/引文退化的整体重构）
        │    • 叙事光谱诊断（Olson `AAA/ABT/DHY`）、Dobzhansky 核心母题、`iABT->cABT->kABT` 浓缩、阴性结果重构与学术报告编排
-       │    • 全文—跨图—跨表数字/聚合口径/协议（`P1/P2`）/结论方向一致性锁死协议与 LaTeX 静态审计器（`lint_manuscript_visuals.py`）
+       │    • 全文 `P1/P2` 协议、随机/零参数硬地板体裁熔断、$t=0$ 尺度对称与公式—正文概念双向锁（`compile_manuscript_metrics.py`）
+       │    • 多根 `Companion Table~S*` 跨表语义核验、同列更优基线扫描与异构纯 PDF 盲审隔离打包（`lint_manuscript_visuals.py`）
        │    • 宏观叙事结构（Schimel OCAR / 预示型 OCAR / 基金 ABDCE / Nature LDR / 沙漏对称 / Rebuttal 回复）
        │    • 读者预期句法力学（Gopen & Swan Topic -> 强动作动词 -> Stress 闭合 + SCFL + De-Slop 去 AI 腔）
        └── scientific-figures:
@@ -53,8 +54,8 @@
 
  [独立按需插件: llm-review-triage] （零常驻规则开销 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
   └── llm-review-triage:
-       • 灵魂锚点锁死 + 诚实局限回旋镖免疫 + 推理模型过度推演（Overthinking）找茬过滤
-       • 多轮收敛硬停损（Round <= 2）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
+       • Pre-Gate -1 附表反证掀桌预检 + 灵魂锚点锁死 + 诚实外部局限回旋镖免疫（严禁拿附表免责声明掩盖主线自相矛盾）
+       • 多轮收敛硬停损（Round <= 2，保留致命证伪熔断豁免）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
 ```
 
 ---

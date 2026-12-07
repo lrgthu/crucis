@@ -65,8 +65,11 @@ Load the reference module(s) matching your task, and use the bundled scripts in 
 
 Before trusting any scientific output or claiming a task complete:
 1. Run `pytest` covering **(a) closed-form analytical toy cases**, **(b) conservation/equivariance/shape/finiteness invariants** (`assert_allclose` with explicit `rtol`/`atol`, never `==` on floats), and **(c) an `<5s` end-to-end smoke test on tiny synthetic data** (plus single-batch overfit for ML models).
-2. Convert every discovered bug into a permanent `pytest` regression test before fixing it.
-3. Run `uv run "<SKILL_DIR>/scripts/audit_scientific_python.py" <target_path>` (and `ruff check` if installed) and resolve any flagged defects.
+2. **Enforce Analytical Random / 0-Parameter Floors, Non-Degenerate Strata, & Dimensionless Scale Symmetry**:
+   - Compute and emit **Exact Uniform Random expectation** (tie-averaged analytical formula) and **0-parameter empirical priors** in every benchmark evaluation JSON; verify feature non-degeneracy (`IQR > 0` per stratum so clamped features cannot silently turn rules into constant-score random ties).
+   - Never share an unstandardized temperature, threshold, or penalty (`T`, `tau`, `lambda`) across objectives with distinct value ranges (`[0, 1]` bounded vs. `[0, \infty)` unbounded)—normalize by score dispersion $\sigma_m$ or calibrate equal `t=0` initial entropy, and name JSON metric keys after their **exact mathematical operator** (`mean_clipped_ratio`, never marketing overclaims like `completion_lift` for $\mathbb{E}[\min(r,1)]$).
+3. Convert every discovered bug into a permanent `pytest` regression test before fixing it.
+4. Run `uv run "<SKILL_DIR>/scripts/audit_scientific_python.py" <target_path>` (and `ruff check` if installed) and resolve any flagged defects.
 
 ### Phase 5: Profile Before Optimizing & Bridge to Downstream Figures/Manuscript (`Wilson 2014 §6`)
 

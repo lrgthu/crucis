@@ -30,11 +30,16 @@ from typing import Any
 VALID_BUCKETS = frozenset({
     "DO_NOW_SUBSTANCE",
     "CLARIFY_STRUCTURALLY",
+    "PIVOT_GENRE_OR_THESIS",
     "IGNORE_LIMITATION_BOOMERANG",
     "IGNORE_OVERTHINKING_OR_HEDGE",
 })
 
-ACCEPTED_BUCKETS = frozenset({"DO_NOW_SUBSTANCE", "CLARIFY_STRUCTURALLY"})
+ACCEPTED_BUCKETS = frozenset({
+    "DO_NOW_SUBSTANCE",
+    "CLARIFY_STRUCTURALLY",
+    "PIVOT_GENRE_OR_THESIS",
+})
 NO_OP_PLANS = frozenset({
     "",
     "none",
@@ -85,6 +90,18 @@ SYCOPHANCY_RE = re.compile(
     re.IGNORECASE,
 )
 
+FATAL_SELF_FALSIFICATION_RE = re.compile(
+    r"(?:\bworse\s+than\s+(?:uniform\s+|pure\s+)?random\b|"
+    r"\bzero[- ]param(?:eter)?\s+prior\s+(?:ties\s+or\s+)?beats?\b|"
+    r"\bexact\s+random\s+expectation\b|"
+    r"\bpre[- ]existing\s+(?:round[- ]?[01]|t\s*=\s*0)\s+(?:entropy|scale)\b|"
+    r"\bunstandardized\s+(?:shared\s+|fixed\s+)?temperature\b|"
+    r"\bp(?:_h|_holm|_fwer)?\s*=\s*1\.00\b|"
+    r"\bghost\s+(?:supplement|companion)\s+table\b|"
+    r"差于(?:均匀|纯)?随机|零参数(?:先验)?(?:追平或)?击败|未标准化(?:固定)?温度|幽灵(?:附表|引用))",
+    re.IGNORECASE,
+)
+
 ABSTRACT_TEX_RE = re.compile(
     r"\\begin\{abstract\}(.*?)\\end\{abstract\}", re.DOTALL | re.IGNORECASE
 )
@@ -101,6 +118,7 @@ _STARTER_LEDGER: dict[str, Any] = {
             "streaming rank-r residual sketching recovers 99% recall at fixed memory [THEREFORE]."
         ),
         "paper_archetype": "algorithmic_mechanism",
+        "appendix_vs_abstract_verified": True,
         "disclosed_limitations": [
             "Section 6 (Limitations): Evaluated on 7B-14B causal decoders up to 128k tokens; multimodal vision-language KV caches are left to future work."
         ],
@@ -422,6 +440,24 @@ def _audit_single_comment(
         by_bucket[bucket] += 1
 
     plan = str(item.get("planned_action") or "")
+    crit = item.get("critical_audit") if isinstance(item.get("critical_audit"), Mapping) else {}
+    summary_and_fact = f"{item.get('summary', '')} {crit.get('manuscript_fact_check', '')}"
+    is_fatal = bool(item.get("fatal_falsification")) or bool(
+        FATAL_SELF_FALSIFICATION_RE.search(summary_and_fact)
+    )
+
+    if bucket == "IGNORE_LIMITATION_BOOMERANG" and is_fatal:
+        issues.append({
+            "severity": "ERROR",
+            "code": "ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION",
+            "message": (
+                f"Comment `{cid}` exposes internal thesis self-falsification (worse-than-random floor, "
+                "t=0 scale artifact, null primary p=1.00, or ghost S-table) yet was dismissed via "
+                "`IGNORE_LIMITATION_BOOMERANG`. Footnote/appendix disclosures do NOT shield an "
+                "empirically contradicted Abstract—promote to `DO_NOW_SUBSTANCE` or `PIVOT_GENRE_OR_THESIS`!"
+            ),
+        })
+
     if bucket in ACCEPTED_BUCKETS and DEFENSIVE_PLAN_RE.search(plan):
         issues.append({
             "severity": "ERROR",
@@ -431,12 +467,14 @@ def _audit_single_comment(
     if (
         round_idx >= 3
         and bucket in ACCEPTED_BUCKETS
+        and bucket != "PIVOT_GENRE_OR_THESIS"
         and not bool(item.get("objective_bug"))
+        and not bool(item.get("fatal_falsification"))
     ):
         issues.append({
             "severity": "WARNING",
             "code": "ROUND_3_DRIFT_RISK",
-            "message": f"Comment `{cid}` accepted in Round {round_idx} without `objective_bug=true`; halt recursive non-bug edits after Round 2.",
+            "message": f"Comment `{cid}` accepted in Round {round_idx} without `objective_bug=true` or `fatal_falsification=true`; halt recursive non-bug edits after Round 2.",
         })
     return issues
 
@@ -451,6 +489,16 @@ def summarize_triage_ledger(payload: Mapping[str, Any]) -> dict[str, Any]:
             "severity": "ERROR",
             "code": "MISSING_SOUL_ANCHOR",
             "message": "`soul_anchor.core_thesis_kabt` must be locked before triaging comments.",
+        })
+    if soul.get("appendix_vs_abstract_verified") is False:
+        issues.append({
+            "severity": "ERROR",
+            "code": "UNVERIFIED_SOUL_LOCK_AGAINST_APPENDIX",
+            "message": (
+                "`soul_anchor.appendix_vs_abstract_verified` is false; run Pre-Gate -1 "
+                "(verify Main/Supplement floors, t=0 scale symmetry, and S-table entailment) "
+                "before locking the manuscript's thesis or rejecting critiques."
+            ),
         })
 
     round_idx = int(soul.get("round_index") or 1)

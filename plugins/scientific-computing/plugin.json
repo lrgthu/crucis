@@ -1,7 +1,7 @@
 {
   "name": "scientific-computing",
   "displayName": "Scientific Computing & Python Engineering",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including project scaffolding and an AST-based scientific Python linter.",

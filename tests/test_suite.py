@@ -645,6 +645,81 @@ class TestProseVisualSymbiosisLinter(unittest.TestCase):
         self.assertEqual(rep["section_citation_overlaps"][0]["shared_count"], 8)
         self.assertEqual(rep["dropped_baseline_citations"], ["barker1985tms"])
 
+    def test_multi_root_companion_supplement_mismatch_rivals_and_blind_pdf_pack(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "manuscript"
+            pdir.mkdir()
+            main_tex = (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "\\section{Results}\n"
+                "Capped-Ratio improves ranking slightly (Table~\\ref{tab:ranking}).\n"
+                "Within-item fixed-effects endorsement slopes remain positive across cohorts (Companion Table~S2).\n"
+                "Additional diagnostics appear in Companion Table~S5.\n"
+                "\\begin{table}[t]\n"
+                "  \\caption{Slate ranking z-scores across methods.}\n"
+                "  \\label{tab:ranking}\n"
+                "  \\begin{tabular}{lr}\n"
+                "    \\toprule\n"
+                "    Method & Ranking z \\\\\n"
+                "    \\midrule\n"
+                "    Uncapped-MSE & 1.12 \\\\\n"
+                "    Capped-Ratio & \\textbf{1.90} \\\\\n"
+                "    Binary-Overplay & 3.55 \\\\\n"
+                "    \\bottomrule\n"
+                "  \\end{tabular}\n"
+                "\\end{table}\n"
+                "\\end{document}\n"
+            )
+            supp_tex = (
+                "\\documentclass{article}\n"
+                "\\begin{document}\n"
+                "\\begin{table}[t]\n"
+                "  \\caption{Cohort sample sizes and duration quantiles.}\n"
+                "  \\label{tab:s1_cohorts}\n"
+                "\\end{table}\n"
+                "\\begin{table}[t]\n"
+                "  \\caption{Exposure-slot and rank-inflation scale localization.}\n"
+                "  \\label{tab:s2_scale_loc}\n"
+                "  \\begin{tabular}{lr}\n"
+                "    \\toprule\n"
+                "    Diagnostic & Value \\\\\n"
+                "    \\midrule\n"
+                "    Slot exposure inflation & 0.42 \\\\\n"
+                "    \\bottomrule\n"
+                "  \\end{tabular}\n"
+                "\\end{table}\n"
+                "\\end{document}\n"
+            )
+            (pdir / "main.tex").write_text(main_tex, encoding="utf-8")
+            (pdir / "supplementary.tex").write_text(supp_tex, encoding="utf-8")
+            (pdir / "main.pdf").write_bytes(b"%PDF-1.4 mock main")
+            (pdir / "supplementary.pdf").write_bytes(b"%PDF-1.4 mock supp")
+            (pdir / "metrics.json").write_text("{}", encoding="utf-8")
+
+            full_t, supp_t, roots = lmv.discover_manuscript_roots(pdir)
+            self.assertIsNotNone(supp_t)
+            rep = lmv.lint_tex_source(full_t, check_abstract=False, supplement_tex=supp_t)
+            self.assertFalse(rep["clean"])
+            supp_codes = {it["code"] for it in rep["companion_supplement_issues"]}
+            self.assertEqual(
+                supp_codes,
+                {"GHOST_SUPPLEMENT_CALLOUT", "SUPPLEMENT_CALLOUT_TOPIC_MISMATCH"},
+                msg=json.dumps(rep["companion_supplement_issues"], indent=2),
+            )
+            # Undiscussed Binary-Overplay (3.55) strictly beats bolded/discussed Capped-Ratio (1.90)!
+            self.assertEqual(len(rep["unexplained_superior_rows"]), 1)
+            self.assertEqual(rep["unexplained_superior_rows"][0]["winning_row"], "Binary-Overplay")
+
+            # Physical zero-source Blind PDF Packager copies ONLY main.pdf + supplementary.pdf + prompt
+            pack_dir = Path(tmp) / "isolated_blind_pack"
+            pack_rep = lmv.stage_blind_pdf_pack(pdir, pack_dir, roots)
+            self.assertTrue(pack_rep["zero_source_leakage_verified"])
+            self.assertEqual(sorted(pack_rep["staged_pdfs"]), ["main.pdf", "supplementary.pdf"])
+            self.assertFalse((pack_dir / "main.tex").exists())
+            self.assertFalse((pack_dir / "metrics.json").exists())
+            self.assertTrue((pack_dir / "BLIND_REFEREE_PROMPT.md").is_file())
+
 
 class TestScientificComputingTools(unittest.TestCase):
     def test_scaffold_project_passes_strict_audit_and_rejects_bad_names(self) -> None:
@@ -968,6 +1043,54 @@ class TestLLMReviewTriageTools(unittest.TestCase):
         self.assertIn("APOLOGETIC_SCAR_TISSUE", codes)
         self.assertIn("ABSTRACT_HOOK_HEDGED", codes)
 
+    def test_pre_gate_blocks_illegal_boomerang_on_self_falsification_and_allows_round4_pivot(self) -> None:
+        falsified_ledger = {
+            "manuscript_title": "Prescriptive Method Contradicted by Supplement",
+            "soul_anchor": {
+                "core_thesis_kabt": "Bounded surrogate fixes ranking bias [BUT]; three operators lift NDCG [THEREFORE].",
+                "paper_archetype": "algorithmic_mechanism",
+                "appendix_vs_abstract_verified": False,
+                "disclosed_limitations": ["Caption notes p_H = 1.00 on unseen items."],
+                "round_index": 4,
+            },
+            "comments": [
+                {
+                    "id": "C1_worse_than_random",
+                    "summary": "Table S11 shows trained models are worse than uniform random expectation (0.2478 vs 0.2678) on clamped strata.",
+                    "critical_audit": {
+                        "manuscript_fact_check": "Verified Table S11: zero-parameter prior beats all 22 trained models and p_H = 1.00.",
+                        "premise_validity_challenge": "Caption already noted constant duration tie.",
+                        "first_order_impact": "Dismissed as already disclosed.",
+                        "survives_scrutiny": False,
+                    },
+                    "bucket": "IGNORE_LIMITATION_BOOMERANG",
+                    "objective_bug": False,
+                    "planned_action": "None (0 edits).",
+                },
+                {
+                    "id": "C2_genre_pivot",
+                    "summary": "Reframe paper as a diagnostic benchmark-invalidity refutation.",
+                    "critical_audit": {
+                        "manuscript_fact_check": "Confirmed collider selection inversion across all logged slates.",
+                        "premise_validity_challenge": "Mathematically sound: clamped strata equal analytical uniform random tie.",
+                        "first_order_impact": "Flips paper from self-contradictory method to flagship diagnostic refutation.",
+                        "survives_scrutiny": True,
+                    },
+                    "bucket": "PIVOT_GENRE_OR_THESIS",
+                    "fatal_falsification": True,
+                    "objective_bug": False,
+                    "planned_action": "Execute Tier-3 Cloud Pivot to diagnostic_refutation genre.",
+                },
+            ],
+        }
+        rep = arh.summarize_triage_ledger(falsified_ledger)
+        self.assertFalse(rep["clean"])
+        codes = {iss["code"] for iss in rep["issues"]}
+        self.assertIn("UNVERIFIED_SOUL_LOCK_AGAINST_APPENDIX", codes)
+        self.assertIn("ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION", codes)
+        # C2_genre_pivot in Round 4 with fatal_falsification=True must NOT trigger ROUND_3_DRIFT_RISK!
+        self.assertNotIn("ROUND_3_DRIFT_RISK", codes)
+
 
 class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
     def test_figure_asset_atlas_passes_scientific_python_audit(self) -> None:
@@ -1148,6 +1271,74 @@ class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
         d_t3 = cmm.diff_registries(old_reg, new_tier3)
         self.assertEqual(d_t3["recommended_revision_tier"], "TIER_3_HOLISTIC_RECONSTRUCTION")
         self.assertEqual([fc["id"] for fc in d_t3["flipped_claims"]], ["C2_universal_subject_gain"])
+
+    def test_floor_genre_meltdown_t0_scale_artifact_and_construct_overclaim_gates(self) -> None:
+        prescriptive_flawed = {
+            "paper_genre": "prescriptive_method",
+            "provenance": {"git_sha": "deadbeef"},
+            "protocols": {"P_main": {"cohort_id": "clamped_slate"}},
+            "metrics": [
+                {
+                    "id": "slate_ndcg10",
+                    "protocol_id": "P_main",
+                    "digits": 4,
+                    "value": 0.2514,
+                    "primary_benchmark": True,
+                    "uniform_random_floor": 0.2678,
+                    "zero_param_prior_floor": 0.2678,
+                    "holm_p_vs_floor": 1.0,
+                    "feature_iqr": 0.0,
+                },
+                {
+                    "id": "closed_loop_entropy",
+                    "protocol_id": "P_main",
+                    "digits": 2,
+                    "value": 3.23,
+                    "primary_benchmark": True,
+                    "t0_gap": 1.52,
+                    "tend_gap": 1.74,
+                    "unstandardized_shared_temperature": True,
+                    "heldout_endpoint_ci95": [-2.71, 6.48],
+                    "heldout_holm_p": 1.0,
+                },
+                {
+                    "id": "clipped_ratio_gain",
+                    "protocol_id": "P_main",
+                    "digits": 2,
+                    "value": 2.40,
+                    "math_formula": "E[min(r, 1)]",
+                    "forbidden_prose_terms": ["completion lift", "binary completion gain"],
+                },
+            ],
+            "claims": [],
+        }
+        draft_tex = r"\begin{abstract}Our operator delivers a 2.4x completion lift in closed-loop rollouts.\end{abstract}"
+        rep_bad = cmm.compile_registry(prescriptive_flawed, tex_text=draft_tex)
+        self.assertFalse(rep_bad["clean"])
+        self.assertEqual(rep_bad["recommended_genre_pivot"], "diagnostic_refutation")
+        bad_codes = {w["code"] for w in rep_bad["warnings"]}
+        self.assertEqual(
+            bad_codes,
+            {
+                "DEGENERATE_CONSTANT_FEATURE_RANDOM_TIE",
+                "GENRE_MELTDOWN_TO_DIAGNOSTIC",
+                "PRE_EXISTING_T0_SCALE_ARTIFACT",
+                "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
+                "CONSTRUCT_NAMING_OVERCLAIM",
+            },
+        )
+        macros = cmm.render_latex_macros(rep_bad)
+        self.assertIn(r"\csname srsmetric@slate_ndcg10:random_floor\endcsname{0.2678}", macros)
+
+        # Flipping paper_genre to 'diagnostic_refutation' and fixing prose construct name passes cleanly!
+        diag_clean = json.loads(json.dumps(prescriptive_flawed))
+        diag_clean["paper_genre"] = "diagnostic_refutation"
+        rep_diag = cmm.compile_registry(
+            diag_clean,
+            tex_text=r"\begin{abstract}Curated slates invert clipped ratio E[min(r,1)] below uniform random.\end{abstract}",
+        )
+        self.assertTrue(rep_diag["clean"], msg=json.dumps(rep_diag, indent=2))
+        self.assertIsNone(rep_diag["recommended_genre_pivot"])
 
 
 if __name__ == "__main__":
