@@ -9,9 +9,13 @@ Provides:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+import math
+import pathlib
 from typing import Any
 
 import matplotlib as mpl
+from matplotlib import collections as mpl_collections
 import numpy as np
 
 # Colorblind-safe Okabe-Ito palette (Wilke Table 19.1)
@@ -186,3 +190,198 @@ def check_text_overlaps(
             ):
                 issues.append(f"TEXT_OVERLAP: {lbl_a!r} collides with {lbl_b!r}.")
     return issues
+
+
+def _srgb_channel_to_linear(chan_255: int) -> float:
+    """Converts an 8-bit sRGB channel (0..255) to IEC 61966-2-1 linear light."""
+    norm = chan_255 / 255.0
+    if norm <= 0.04045:
+        return norm / 12.92
+    return ((norm + 0.055) / 1.055) ** 2.4
+
+
+def _hex_to_luminance_and_lstar(hex_code: str) -> tuple[float, float]:
+    """Computes relative luminance Y in [0, 1] and CIE 1976 L* in [0, 100]."""
+    raw = hex_code.strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) != 6:
+        raise ValueError(f"Expected 6-digit hex color, got {hex_code!r}.")
+    r_lin = _srgb_channel_to_linear(int(raw[0:2], 16))
+    g_lin = _srgb_channel_to_linear(int(raw[2:4], 16))
+    b_lin = _srgb_channel_to_linear(int(raw[4:6], 16))
+    lum = 0.2126 * r_lin + 0.7152 * g_lin + 0.0722 * b_lin
+    eps = 216.0 / 24389.0
+    kap = 24389.0 / 27.0
+    fy = lum ** (1.0 / 3.0) if lum > eps else (kap * lum + 16.0) / 116.0
+    l_star = max(0.0, 116.0 * fy - 16.0)
+    return lum, l_star
+
+
+def audit_palette_accessibility(
+    hex_colors: Sequence[str], min_delta_lstar: float = 10.0
+) -> dict[str, Any]:
+    """Audits WCAG 2.2 contrast on white and CIE L* grayscale separability.
+
+    Args:
+        hex_colors: Sequence of `#RRGGBB` palette hex strings.
+        min_delta_lstar: Minimum pairwise CIE L* difference for grayscale print.
+
+    Returns:
+        Dictionary with per-color WCAG contrast on white, minimum pairwise
+        delta L*, warnings list, and boolean `clean`.
+
+    Raises:
+        ValueError: If `hex_colors` is empty or `min_delta_lstar` is invalid.
+    """
+    if not hex_colors:
+        raise ValueError("hex_colors must be non-empty.")
+    if not 0.0 <= min_delta_lstar <= 80.0:
+        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {min_delta_lstar!r}.")
+
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for hx in hex_colors:
+        lum, lstar = _hex_to_luminance_and_lstar(hx)
+        wcag_white = 1.05 / (lum + 0.05)
+        entries.append({
+            "hex": hx,
+            "relative_luminance": round(lum, 4),
+            "cie_lstar": round(lstar, 2),
+            "wcag_contrast_on_white": round(wcag_white, 2),
+        })
+        if wcag_white < 3.0:
+            warnings.append(
+                f"LOW_WCAG_CONTRAST: {hx} has {wcag_white:.2f}:1 contrast on white (< 3.0:1 graphical minimum)."
+            )
+
+    min_pair = 100.0
+    for idx, ca in enumerate(entries):
+        for cb in entries[idx + 1 :]:
+            dl = abs(float(ca["cie_lstar"]) - float(cb["cie_lstar"]))
+            min_pair = min(min_pair, dl)
+            if dl < min_delta_lstar:
+                warnings.append(
+                    f"GRAYSCALE_COLLISION: {ca['hex']} and {cb['hex']} differ by only ΔL*={dl:.1f} (< {min_delta_lstar:.1f})."
+                )
+    return {
+        "clean": len(warnings) == 0,
+        "min_pairwise_delta_lstar": round(min_pair if len(entries) >= 2 else 100.0, 2),
+        "colors": entries,
+        "warnings": warnings,
+    }
+
+
+def _check_spines_and_scatter(
+    fig: mpl.figure.Figure, renderer: Any, min_pt: float
+) -> list[str]:
+    """Checks Text-vs-Spine collisions, min font size, and non-finite scatter points."""
+    issues: list[str] = []
+    for txt in fig.findobj(mpl.text.Text):
+        lbl = txt.get_text().strip()
+        if not txt.get_visible() or not lbl:
+            continue
+        fsize = float(txt.get_fontsize())
+        if fsize < min_pt - 1e-6:
+            issues.append(f"MIN_FONT_VIOLATION: {lbl[:24]!r} is {fsize:.2f} pt (< {min_pt:.1f} pt).")
+
+    for ax in fig.axes:
+        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+            continue
+        tick_texts = set(ax.get_xticklabels() + ax.get_yticklabels())
+        ax_texts = [
+            t for t in ax.findobj(mpl.text.Text)
+            if t.get_visible() and t.get_text().strip() and t not in tick_texts
+        ]
+        for sp_name, spine in ax.spines.items():
+            if not spine.get_visible():
+                continue
+            s_bb = spine.get_window_extent(renderer=renderer)
+            if s_bb.width <= 0.1 and s_bb.height <= 0.1:
+                continue
+            for txt in ax_texts:
+                t_bb = txt.get_window_extent(renderer=renderer).shrunk(0.85, 0.85)
+                if t_bb.overlaps(s_bb):
+                    issues.append(
+                        f"TEXT_SPINE_COLLISION: {txt.get_text().strip()[:24]!r} crosses {sp_name} spine."
+                    )
+        for coll in ax.collections:
+            if isinstance(coll, mpl_collections.PathCollection):
+                offs = np.asarray(coll.get_offsets(), dtype=float)
+                if offs.size > 0 and not np.isfinite(offs).all():
+                    issues.append("NON_FINITE_SCATTER: PathCollection contains NaN/Inf coordinates.")
+    return issues
+
+
+def _check_panel_grid_alignment(
+    fig: mpl.figure.Figure, align_tol_pt: float
+) -> list[str]:
+    """Checks 1.5-pt edge alignment across subplots sharing SubplotSpec rows or columns."""
+    issues: list[str] = []
+    px_to_pt = 72.0 / float(fig.dpi)
+    by_row_top: dict[int, list[float]] = {}
+    by_col_left: dict[int, list[float]] = {}
+    for ax in fig.axes:
+        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+            continue
+        spec = ax.get_subplotspec()
+        if spec is None:
+            continue
+        bb = ax.bbox
+        by_row_top.setdefault(spec.rowspan.start, []).append(bb.y1 * px_to_pt)
+        by_col_left.setdefault(spec.colspan.start, []).append(bb.x0 * px_to_pt)
+    for r_idx, vals in by_row_top.items():
+        if len(vals) >= 2 and (max(vals) - min(vals)) > align_tol_pt:
+            issues.append(
+                f"PANEL_ALIGNMENT_DRIFT: Row {r_idx} top edges drift by {max(vals) - min(vals):.2f} pt (> {align_tol_pt} pt)."
+            )
+    for c_idx, vals in by_col_left.items():
+        if len(vals) >= 2 and (max(vals) - min(vals)) > align_tol_pt:
+            issues.append(
+                f"PANEL_ALIGNMENT_DRIFT: Col {c_idx} left edges drift by {max(vals) - min(vals):.2f} pt (> {align_tol_pt} pt)."
+            )
+    return issues
+
+
+def audit_matplotlib_figure(
+    fig: mpl.figure.Figure, min_pt: float = 5.0, align_tol_pt: float = 1.5
+) -> dict[str, Any]:
+    """Runs full rendered geometry, font-size, spine-crossing, and panel-alignment QA."""
+    if not 1.0 <= min_pt <= 36.0:
+        raise ValueError(f"min_pt must lie in [1.0, 36.0], got {min_pt!r}.")
+    if not 0.1 <= align_tol_pt <= 20.0:
+        raise ValueError(f"align_tol_pt must lie in [0.1, 20.0], got {align_tol_pt!r}.")
+    issues = check_text_overlaps(fig, pad_px=1.0)
+    renderer = fig.canvas.get_renderer()
+    issues.extend(_check_spines_and_scatter(fig, renderer, min_pt))
+    issues.extend(_check_panel_grid_alignment(fig, align_tol_pt))
+    return {"clean": len(issues) == 0, "issue_count": len(issues), "issues": issues}
+
+
+def export_panel_crops(
+    fig: mpl.figure.Figure,
+    out_dir: str | pathlib.Path,
+    dpi: int = 300,
+    pad_in: float = 0.06,
+) -> list[str]:
+    """Exports native-DPI per-subplot PNG crops for crisp multimodal visual inspection."""
+    if not 72 <= dpi <= 1200:
+        raise ValueError(f"dpi must lie in [72, 1200], got {dpi!r}.")
+    dest = pathlib.Path(out_dir).expanduser().resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    written: list[str] = []
+    panel_idx = 0
+    for ax in fig.axes:
+        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+            continue
+        tb = ax.get_tightbbox(renderer=renderer)
+        if tb is None or tb.width <= 1.0 or tb.height <= 1.0:
+            continue
+        panel_idx += 1
+        bbox_in = tb.transformed(fig.dpi_scale_trans.inverted()).padded(pad_in)
+        crop_path = dest / f"panel_{panel_idx:02d}.png"
+        fig.savefig(crop_path, dpi=dpi, bbox_inches=bbox_in)
+        written.append(str(crop_path))
+    return written

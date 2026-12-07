@@ -19,6 +19,7 @@ Provides two deterministic, zero-dependency subcommands:
 from __future__ import annotations
 
 import argparse
+import collections
 from collections.abc import Mapping, Sequence
 import difflib
 import json
@@ -26,6 +27,7 @@ import pathlib
 import re
 import sys
 from typing import Any
+import unicodedata
 
 VALID_BUCKETS = frozenset({
     "DO_NOW_SUBSTANCE",
@@ -73,6 +75,32 @@ SCAR_TISSUE_RE = re.compile(
     r"\bnot\s+a\s+(?:silver\s+bullet|panacea)\b|"
     r"\bdo\s+not\s+claim\s+universal\s+superiority\b|"
     r"值得注意的是|需要指出的是|应当指出的是|为了回应潜在的(?:顾虑|质疑)|并非万能)",
+    re.IGNORECASE,
+)
+
+SELF_UNDERMINING_RE = re.compile(
+    r"(?:\bunfortunately\b|\bmerely\b|\bonly\s+achieves?\b|"
+    r"\bstill\s+lags?\s+(?:far\s+)?behind\b|\blimited\s+improvement\b|"
+    r"\bseverely\s+insufficient\b|"
+    r"遗憾的是|仅实现|仍明显落后|效果有限|存在严重不足)",
+    re.IGNORECASE,
+)
+
+CITE_CMD_RE = re.compile(
+    r"\\(?:cite\w*)\*?(?:\[[^\]]*\])*\{([^}]+)\}"
+)
+PANDOC_CITE_RE = re.compile(r"\[@([A-Za-z0-9_:-]+)\]")
+LABEL_OR_METRIC_RE = re.compile(r"\\(?:label|Metric)\{([^}]+)\}")
+CAUSAL_VERB_RE = re.compile(
+    r"\b(?:causes?|eliminates?|prevents?|guarantees?|proves?)\b",
+    re.IGNORECASE,
+)
+NUM_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?%?(?![A-Za-z0-9_])"
+)
+ATTRIB_CONTEXT_RE = re.compile(
+    r"(?:\b(?:paper|manuscript|authors?|abstract|section|sec\.|table|caption|draft|"
+    r"states?|claims?|writes?|asserts?|line)\b|原文|摘要|文中|作者|声称|写道)",
     re.IGNORECASE,
 )
 
@@ -241,7 +269,92 @@ def audit_added_lines(added_lines: Sequence[tuple[int, str]]) -> list[dict[str, 
                     "reader flow; state facts directly or confine boundaries to Limitations."
                 ),
             })
+        underm = SELF_UNDERMINING_RE.search(line)
+        if underm:
+            findings.append({
+                "line": lineno,
+                "severity": "WARNING",
+                "code": "SELF_UNDERMINING_PHRASE",
+                "matches": [underm.group(0)],
+                "excerpt": line.strip()[:160],
+                "message": (
+                    f"Self-undermining phrasing `{underm.group(0)}` weakens valid findings; "
+                    "state exact regime trade-offs neutrally instead."
+                ),
+            })
     return findings
+
+
+def _fold_text(text: str) -> str:
+    """Applies NFKC normalization and folds Unicode minus/dash variants to ASCII `-`."""
+    norm = unicodedata.normalize("NFKC", text)
+    return norm.replace("\u2212", "-").replace("\u2013", "-").replace("\u2014", "-")
+
+
+def _extract_invariant_counters(
+    clean_text: str, protected_terms: Sequence[str]
+) -> dict[str, collections.Counter[str]]:
+    """Extracts exact multisets of citations, labels/macros, numbers, and protected terms."""
+    folded = _fold_text(clean_text)
+    cites: collections.Counter[str] = collections.Counter()
+    for m_cite in CITE_CMD_RE.finditer(folded):
+        for raw_k in m_cite.group(1).split(","):
+            if raw_k.strip():
+                cites[raw_k.strip()] += 1
+    for m_pc in PANDOC_CITE_RE.finditer(folded):
+        cites[m_pc.group(1).strip()] += 1
+
+    labels: collections.Counter[str] = collections.Counter(
+        m.group(1).strip() for m in LABEL_OR_METRIC_RE.finditer(folded) if m.group(1).strip()
+    )
+    stripped = re.sub(
+        r"\\(?:cite\w*|label|ref|cref|Cref|autoref|eqref|Metric)\*?(?:\[[^\]]*\])*\{[^}]*\}",
+        " ",
+        folded,
+    )
+    nums: collections.Counter[str] = collections.Counter(
+        m.group(0).replace(",", "") for m in NUM_TOKEN_RE.finditer(stripped)
+    )
+    prot: collections.Counter[str] = collections.Counter()
+    low_str = folded.lower()
+    for term in protected_terms:
+        clean_t = term.strip().lower()
+        if clean_t:
+            prot[clean_t] = low_str.count(clean_t)
+    causal: collections.Counter[str] = collections.Counter(
+        m.group(0).lower() for m in CAUSAL_VERB_RE.finditer(stripped)
+    )
+    return {
+        "citations": cites,
+        "labels": labels,
+        "numbers": nums,
+        "protected": prot,
+        "causal": causal,
+    }
+
+
+def compute_token_conservation(
+    clean_before: str,
+    clean_after: str,
+    protected_terms: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Computes before-vs-after multiset conservation of citations, labels, and numbers."""
+    pterms = list(protected_terms or ())
+    cb = _extract_invariant_counters(clean_before, pterms)
+    ca = _extract_invariant_counters(clean_after, pterms)
+    dropped_cites = sorted((cb["citations"] - ca["citations"]).elements())
+    dropped_labels = sorted((cb["labels"] - ca["labels"]).elements())
+    removed_nums = sorted((cb["numbers"] - ca["numbers"]).elements())
+    added_nums = sorted((ca["numbers"] - cb["numbers"]).elements())
+    dropped_prot = sorted(t for t in pterms if ca["protected"][t.lower()] < cb["protected"][t.lower()])
+    return {
+        "dropped_citations": dropped_cites,
+        "dropped_labels_or_macros": dropped_labels,
+        "removed_numbers": removed_nums[:40],
+        "added_numbers": added_nums[:40],
+        "dropped_protected_terms": dropped_prot,
+        "causal_verb_delta": sum(ca["causal"].values()) - sum(cb["causal"].values()),
+    }
 
 
 def _macro_diff_warnings(
@@ -300,19 +413,43 @@ def _macro_diff_warnings(
     return warnings
 
 
-def run_diff_audit(before_text: str, after_text: str) -> dict[str, Any]:
-    """Compares `before` and `after` drafts for hedging surges and soul dilution."""
+def _check_invariant_lock_finding(
+    conservation: Mapping[str, Any], lock_invariants: bool
+) -> list[dict[str, Any]]:
+    """Builds an ERROR finding when `lock_invariants=True` and locked tokens drifted."""
+    if not lock_invariants:
+        return []
+    drifted = (
+        list(conservation["dropped_citations"])
+        + list(conservation["dropped_labels_or_macros"])
+        + list(conservation["dropped_protected_terms"])
+        + list(conservation["removed_numbers"][:8])
+    )
+    if not drifted:
+        return []
+    return [{
+        "line": 1,
+        "severity": "ERROR",
+        "code": "INVARIANT_TOKEN_DRIFT",
+        "matches": drifted,
+        "excerpt": "",
+        "message": "Revision dropped or mutated locked citations, labels, numbers, or protected terms.",
+    }]
+
+
+def run_diff_audit(
+    before_text: str,
+    after_text: str,
+    lock_invariants: bool = False,
+    protected_terms: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Compares `before` and `after` drafts for hedging surges, soul dilution, and token drift."""
     clean_before = strip_comments(before_text)
     clean_after = strip_comments(after_text)
-
-    units_before = count_units(clean_before)
-    units_after = count_units(clean_after)
-    hedges_before = count_hedges(clean_before)
-    hedges_after = count_hedges(clean_after)
+    units_before, units_after = count_units(clean_before), count_units(clean_after)
+    hedges_before, hedges_after = count_hedges(clean_before), count_hedges(clean_after)
     density_before = round(100.0 * hedges_before / units_before, 3)
     density_after = round(100.0 * hedges_after / units_after, 3)
-    density_delta = round(density_after - density_before, 3)
-    length_growth_pct = round(100.0 * (units_after - units_before) / units_before, 2)
 
     before_lines_set = {ln.strip() for ln in clean_before.splitlines() if ln.strip()}
     added_lines = [
@@ -320,30 +457,20 @@ def run_diff_audit(before_text: str, after_text: str) -> dict[str, Any]:
         for idx, raw_ln in enumerate(clean_after.splitlines(), start=1)
         if raw_ln.strip() and raw_ln.strip() not in before_lines_set
     ]
-
     findings = audit_added_lines(added_lines)
     findings.extend(
         _macro_diff_warnings(
-            clean_before,
-            clean_after,
-            units_before,
-            units_after,
-            density_before,
-            density_after,
+            clean_before, clean_after, units_before, units_after, density_before, density_after
         )
     )
-
+    conservation = compute_token_conservation(clean_before, clean_after, protected_terms)
+    findings.extend(_check_invariant_lock_finding(conservation, lock_invariants))
     unified_preview = list(
         difflib.unified_diff(
-            clean_before.splitlines(),
-            clean_after.splitlines(),
-            fromfile="before",
-            tofile="after",
-            lineterm="",
-            n=1,
+            clean_before.splitlines(), clean_after.splitlines(),
+            fromfile="before", tofile="after", lineterm="", n=1,
         )
     )[:40]
-
     errors = sum(1 for f in findings if f["severity"] == "ERROR")
     warnings = sum(1 for f in findings if f["severity"] == "WARNING")
     return {
@@ -351,16 +478,67 @@ def run_diff_audit(before_text: str, after_text: str) -> dict[str, Any]:
         "metrics": {
             "units_before": units_before,
             "units_after": units_after,
-            "length_growth_pct": length_growth_pct,
+            "length_growth_pct": round(100.0 * (units_after - units_before) / units_before, 2),
             "hedges_before": hedges_before,
             "hedges_after": hedges_after,
             "hedge_density_per_100_before": density_before,
             "hedge_density_per_100_after": density_after,
-            "hedge_density_delta": density_delta,
+            "hedge_density_delta": round(density_after - density_before, 3),
         },
+        "token_conservation": conservation,
         "counts": {"errors": errors, "warnings": warnings},
         "findings": findings,
         "diff_preview": unified_preview,
+    }
+
+
+def _normalize_for_quote_match(text: str) -> str:
+    """Normalizes LaTeX/Markdown text into flat lowercase words for verbatim quote verification."""
+    folded = _fold_text(strip_comments(text))
+    folded = re.sub(r"\\(?:textbf|textit|emph|texttt|textrm)\{([^{}]*)\}", r"\1", folded)
+    folded = re.sub(r"\\[A-Za-z]+\*?", " ", folded)
+    folded = re.sub(r"[{}$~`*_]+", " ", folded)
+    return re.sub(r"\s+", " ", folded).strip().lower()
+
+
+def verify_external_review(
+    review_text: str, manuscript_tex: str, bib_text: str = ""
+) -> dict[str, Any]:
+    """Cross-checks external AI review quotes and recommended citations against manuscript truth."""
+    norm_ms = _normalize_for_quote_match(manuscript_tex)
+    combined_bib_tex = f"{manuscript_tex}\n{bib_text}".lower()
+    unverified_quotes: list[dict[str, str]] = []
+    quote_re = re.compile(r'(?:"([^"\n]{18,260})"|“([^”\n]{12,260})”)')
+    for qm in quote_re.finditer(review_text):
+        raw_q = (qm.group(1) or qm.group(2) or "").strip()
+        ctx_lo = max(0, qm.start() - 70)
+        ctx_hi = min(len(review_text), qm.end() + 50)
+        context = review_text[ctx_lo:ctx_hi]
+        if not ATTRIB_CONTEXT_RE.search(context):
+            continue
+        norm_q = _normalize_for_quote_match(raw_q)
+        if len(norm_q.split()) >= 4 and norm_q not in norm_ms:
+            unverified_quotes.append({
+                "quoted_text": raw_q,
+                "context": re.sub(r"\s+", " ", context).strip()[:160],
+                "code": "UNVERIFIED_REVIEWER_QUOTE",
+            })
+
+    ext_ids = sorted({
+        raw_id.rstrip(".,;:)")
+        for raw_id in re.findall(
+            r"(?:arXiv:\d{4}\.\d{4,5}|10\.\d{4,9}/[^\s,;)\]\"'>]+)",
+            review_text,
+            flags=re.IGNORECASE,
+        )
+    })
+    already_cited = [eid for eid in ext_ids if eid.lower().replace("arxiv:", "") in combined_bib_tex]
+    needs_bib_verify = [eid for eid in ext_ids if eid not in already_cited]
+    return {
+        "clean": len(unverified_quotes) == 0 and len(already_cited) == 0,
+        "unverified_reviewer_quotes": unverified_quotes,
+        "already_cited_in_manuscript": already_cited,
+        "external_recommended_ids_to_verify": needs_bib_verify,
     }
 
 
@@ -615,12 +793,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_sum.add_argument("--markdown-out", type=pathlib.Path, default=None)
     p_sum.add_argument("--strict", action="store_true")
 
-    p_diff = sub.add_parser("diff-audit", help="Audit before/after draft diff for hedging.")
+    p_diff = sub.add_parser("diff-audit", help="Audit before/after draft diff for hedging and token drift.")
     p_diff.add_argument("before_file", type=pathlib.Path)
     p_diff.add_argument("after_file", type=pathlib.Path)
+    p_diff.add_argument("--lock-invariants", action="store_true", help="Fail if citations, labels, numbers, or protected terms drop")
+    p_diff.add_argument("--protected-terms", default="", help="Comma-separated protected domain terms")
     p_diff.add_argument("--output", "-o", type=pathlib.Path, default=None)
     p_diff.add_argument("--strict", action="store_true")
+
+    p_ver = sub.add_parser("verify-review", help="Verify external AI review quotes and citation demands against manuscript.")
+    p_ver.add_argument("review_file", type=pathlib.Path)
+    p_ver.add_argument("--tex", required=True, type=pathlib.Path, help="Manuscript .tex file or directory")
+    p_ver.add_argument("--bib", default=None, type=pathlib.Path, help="Optional .bib file")
+    p_ver.add_argument("--output", "-o", type=pathlib.Path, default=None)
     return parser
+
+
+def _read_tex_bundle(target: pathlib.Path) -> str:
+    """Reads a single .tex file or concatenates all .tex files under a directory."""
+    if target.is_file():
+        return target.read_text(encoding="utf-8", errors="ignore")
+    return "\n".join(
+        p.read_text(encoding="utf-8", errors="ignore") for p in sorted(target.rglob("*.tex"))
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -642,10 +837,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
             with args.markdown_out.open("w", encoding="utf-8") as handle:
                 handle.write(render_ledger_markdown(payload, report))
+    elif args.command == "verify-review":
+        rev_txt = args.review_file.read_text(encoding="utf-8", errors="ignore")
+        ms_txt = _read_tex_bundle(args.tex)
+        bib_txt = args.bib.read_text(encoding="utf-8", errors="ignore") if args.bib and args.bib.is_file() else ""
+        report = verify_external_review(rev_txt, ms_txt, bib_txt)
+        report["counts"] = {"errors": len(report["unverified_reviewer_quotes"]), "warnings": len(report["already_cited_in_manuscript"])}
     else:
         before_txt = args.before_file.read_text(encoding="utf-8")
         after_txt = args.after_file.read_text(encoding="utf-8")
-        report = run_diff_audit(before_txt, after_txt)
+        pterms = [t.strip() for t in args.protected_terms.split(",") if t.strip()]
+        report = run_diff_audit(
+            before_txt, after_txt, lock_invariants=args.lock_invariants, protected_terms=pterms
+        )
 
     out_json = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output is not None:

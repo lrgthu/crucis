@@ -30,12 +30,15 @@ import argparse
 from collections.abc import Mapping, Sequence
 import dataclasses
 import json
+import math
 import os
 import pathlib
 import re
 import sys
 import time
 from typing import Any
+import xml.etree.ElementTree as et
+import zlib
 
 import httpx
 
@@ -659,6 +662,230 @@ def _run_bioicons_cli(args: argparse.Namespace, cache_dir: pathlib.Path) -> dict
     return {"count": len(hits), "icons": hits}
 
 
+def _srgb_lum_and_lstar(hex_code: str) -> tuple[float, float]:
+    """Computes IEC 61966-2-1 relative luminance Y and CIE 1976 L* from `#RRGGBB`."""
+    raw = hex_code.strip().lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(ch * 2 for ch in raw)
+    if len(raw) != 6 or not re.fullmatch(r"[0-9a-fA-F]{6}", raw):
+        raise ValueError(f"Expected 6-digit hex color, got {hex_code!r}.")
+    lin: list[float] = []
+    for pos in (0, 2, 4):
+        c = int(raw[pos : pos + 2], 16) / 255.0
+        lin.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
+    lum = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+    fy = lum ** (1.0 / 3.0) if lum > (216.0 / 24389.0) else ((24389.0 / 27.0) * lum + 16.0) / 116.0
+    return lum, max(0.0, 116.0 * fy - 16.0)
+
+
+def audit_palette_hex(
+    colors: Sequence[str], min_delta_lstar: float = 10.0
+) -> dict[str, Any]:
+    """Audits WCAG 2.2 white-background contrast and CIE L* grayscale separability."""
+    if not colors:
+        raise ValueError("colors must be non-empty.")
+    if not 0.0 <= min_delta_lstar <= 80.0:
+        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {min_delta_lstar!r}.")
+    records: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for hx in colors:
+        lum, lstar = _srgb_lum_and_lstar(hx)
+        contrast = 1.05 / (lum + 0.05)
+        records.append({
+            "hex": hx,
+            "cie_lstar": round(lstar, 2),
+            "wcag_on_white": round(contrast, 2),
+        })
+        if contrast < 3.0:
+            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({contrast:.2f}:1 < 3.0:1 on white)")
+    min_dl = 100.0
+    for idx, ca in enumerate(records):
+        for cb in records[idx + 1 :]:
+            dl = abs(float(ca["cie_lstar"]) - float(cb["cie_lstar"]))
+            min_dl = min(min_dl, dl)
+            if dl < min_delta_lstar:
+                warnings.append(f"GRAYSCALE_COLLISION: {ca['hex']} vs {cb['hex']} (ΔL*={dl:.1f} < {min_delta_lstar:.1f})")
+    return {
+        "clean": len(warnings) == 0,
+        "min_pairwise_delta_lstar": round(min_dl if len(records) >= 2 else 100.0, 2),
+        "colors": records,
+        "warnings": warnings,
+    }
+
+
+def _mat2d_mul(
+    m1: tuple[float, float, float, float, float, float],
+    m2: tuple[float, float, float, float, float, float],
+) -> tuple[float, float, float, float, float, float]:
+    """Multiplies two 2D PDF/SVG affine matrices `(a, b, c, d, e, f)`."""
+    a1, b1, c1, d1, e1, f1 = m1
+    a2, b2, c2, d2, e2, f2 = m2
+    return (
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        e1 * a2 + f1 * c2 + e2,
+        e1 * b2 + f1 * d2 + f2,
+    )
+
+
+def _extract_pdf_stream_font_pts(stream_text: str) -> list[float]:
+    """Computes effective rendered font sizes (pt) from a decoded PDF content stream."""
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    ctm = identity
+    stack: list[tuple[float, float, float, float, float, float]] = []
+    tm = identity
+    tf_size = 0.0
+    sizes: list[float] = []
+    tok_re = re.compile(
+        r"\[.*?\]|\((?:\\.|[^\\()])*\)|<[0-9A-Fa-f\s]*>|/[A-Za-z0-9_.+-]+|[+-]?(?:\d+\.?\d*|\.\d+)|[A-Za-z'\"]+"
+    )
+    nums: list[float] = []
+    for match in tok_re.finditer(stream_text):
+        tok = match.group(0)
+        if re.fullmatch(r"[+-]?(?:\d+\.?\d*|\.\d+)", tok):
+            nums.append(float(tok))
+            continue
+        if tok == "q":
+            stack.append(ctm)
+        elif tok == "Q" and stack:
+            ctm = stack.pop()
+        elif tok == "cm" and len(nums) >= 6:
+            m_cm = (nums[-6], nums[-5], nums[-4], nums[-3], nums[-2], nums[-1])
+            ctm = _mat2d_mul(m_cm, ctm)
+        elif tok == "BT":
+            tm = identity
+        elif tok == "Tm" and len(nums) >= 6:
+            tm = (nums[-6], nums[-5], nums[-4], nums[-3], nums[-2], nums[-1])
+        elif tok == "Tf" and nums:
+            tf_size = abs(nums[-1])
+        elif tok in {"Tj", "TJ", "'", '"'} and tf_size > 0.0:
+            comb = _mat2d_mul(tm, ctm)
+            det = abs(comb[0] * comb[3] - comb[1] * comb[2])
+            eff = tf_size * math.sqrt(max(det, 0.0))
+            if eff > 0.1:
+                sizes.append(round(eff, 3))
+        if not tok.startswith("/"):
+            nums.clear()
+    return sizes
+
+
+def audit_pdf_vector_typography(
+    pdf_path: pathlib.Path, min_pt: float = 5.0
+) -> dict[str, Any]:
+    """Audits effective rendered font sizes (via CTM x Tm) and Type-3 fonts in a PDF."""
+    if not 1.0 <= min_pt <= 36.0:
+        raise ValueError(f"min_pt must lie in [1.0, 36.0], got {min_pt!r}.")
+    raw = pdf_path.read_bytes()
+    has_type3 = b"/Subtype /Type3" in raw or b"/Subtype/Type3" in raw
+    sizes: list[float] = []
+    for sm in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, flags=re.DOTALL):
+        chunk = sm.group(1)
+        decoded: bytes | None = None
+        if b"BT" in chunk and b"Tf" in chunk:
+            decoded = chunk
+        else:
+            for wbits in (15, -15):
+                try:
+                    dec = zlib.decompress(chunk, wbits)
+                    if b"BT" in dec and b"Tf" in dec:
+                        decoded = dec
+                    break
+                except zlib.error:
+                    continue
+        if decoded is not None:
+            sizes.extend(_extract_pdf_stream_font_pts(decoded.decode("latin-1", errors="ignore")))
+
+    warnings: list[str] = []
+    if has_type3:
+        warnings.append("BITMAP_TYPE3_FONT: PDF contains Type-3 bitmap fonts; set pdf.fonttype=42.")
+    if not sizes:
+        warnings.append("NO_VECTOR_TEXT_OPERATORS: No editable PDF text operators found (rasterized or outlined).")
+    small = [s for s in sizes if s < min_pt - 1e-6]
+    if small:
+        warnings.append(
+            f"SUB_MINIMUM_FONT_PT: {len(small)} text run(s) render below {min_pt:.1f} pt (min={min(small):.2f} pt)."
+        )
+    return {
+        "file": str(pdf_path),
+        "format": "pdf",
+        "clean": len(warnings) == 0,
+        "text_run_count": len(sizes),
+        "min_effective_font_pt": min(sizes) if sizes else None,
+        "max_effective_font_pt": max(sizes) if sizes else None,
+        "has_type3_font": has_type3,
+        "warnings": warnings,
+    }
+
+
+def _svg_scale_factor(transform_attr: str) -> float:
+    """Computes approximate isotropic scale factor from an SVG `transform` string."""
+    scale = 1.0
+    for m_sc in re.finditer(r"scale\(\s*([+-]?\d*\.?\d+)(?:\s*,\s*([+-]?\d*\.?\d+))?\s*\)", transform_attr):
+        sx = abs(float(m_sc.group(1)))
+        sy = abs(float(m_sc.group(2))) if m_sc.group(2) else sx
+        scale *= math.sqrt(sx * sy)
+    for m_mat in re.finditer(
+        r"matrix\(\s*([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)[\s,]+([+-]?\d*\.?\d+)",
+        transform_attr,
+    ):
+        a, b, c, d = (float(m_mat.group(i)) for i in range(1, 5))
+        scale *= math.sqrt(abs(a * d - b * c))
+    return scale
+
+
+def audit_svg_schematic(
+    svg_path: pathlib.Path, min_pt: float = 5.0, target_width_mm: float = 183.0
+) -> dict[str, Any]:
+    """Audits SVG schematics safely (blocking XXE) for print-unsafe tags and effective pt sizes."""
+    if not 1.0 <= min_pt <= 36.0 or not 20.0 <= target_width_mm <= 600.0:
+        raise ValueError("Invalid min_pt or target_width_mm bounds.")
+    svg_txt = svg_path.read_text(encoding="utf-8", errors="ignore")
+    if "<!ENTITY" in svg_txt.upper() or "<!DOCTYPE" in svg_txt.upper():
+        raise ValueError("Blocked unsafe XML DOCTYPE/ENTITY declaration in SVG.")
+    root = et.fromstring(svg_txt)
+    vb = root.attrib.get("viewBox", "")
+    vb_parts = [float(x) for x in re.findall(r"[+-]?\d*\.?\d+", vb)]
+    vb_width = vb_parts[2] if len(vb_parts) >= 4 and vb_parts[2] > 0.0 else (target_width_mm * 72.0 / 25.4)
+    unit_to_pt = (target_width_mm * 72.0 / 25.4) / vb_width
+
+    warnings: list[str] = []
+    eff_pts: list[float] = []
+
+    def _walk(node: et.Element, cur_scale: float, inherited_px: float) -> None:
+        tag = node.tag.split("}")[-1]
+        if tag in {"foreignObject", "script"}:
+            warnings.append(f"SVG_FORBIDDEN_TAG: <{tag}> breaks print/PDF pipelines.")
+        next_scale = cur_scale * _svg_scale_factor(node.attrib.get("transform", ""))
+        fs_raw = node.attrib.get("font-size", "")
+        style_m = re.search(r"font-size\s*:\s*([0-9.]+)", node.attrib.get("style", ""))
+        local_px = float(re.findall(r"[0-9.]+", fs_raw)[0]) if re.findall(r"[0-9.]+", fs_raw) else (
+            float(style_m.group(1)) if style_m else inherited_px
+        )
+        if tag in {"text", "tspan"} and (node.text or "").strip():
+            eff_pts.append(round(local_px * next_scale * unit_to_pt, 3))
+        for child in list(node):
+            _walk(child, next_scale, local_px)
+
+    _walk(root, 1.0, 12.0)
+    if not eff_pts:
+        warnings.append("NO_SVG_TEXT_ELEMENTS: SVG contains zero <text> nodes (outlined or empty).")
+    small = [s for s in eff_pts if s < min_pt - 1e-6]
+    if small:
+        warnings.append(
+            f"SUB_MINIMUM_FONT_PT: {len(small)} SVG text node(s) scale below {min_pt:.1f} pt at {target_width_mm:.0f} mm width (min={min(small):.2f} pt)."
+        )
+    return {
+        "file": str(svg_path),
+        "format": "svg",
+        "clean": len(warnings) == 0,
+        "text_run_count": len(eff_pts),
+        "min_effective_font_pt": min(eff_pts) if eff_pts else None,
+        "warnings": warnings,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Constructs the top-level CLI argument parser."""
     parser = argparse.ArgumentParser(
@@ -700,6 +927,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_bio.add_argument("--pull", default="", help="Comma-separated exact icon names to download as .svg")
     p_bio.add_argument("--out-dir", default="", help="Destination directory for pulled SVGs")
 
+    p_aud = sub.add_parser("audit-render", help="Audit rendered .pdf or .svg effective font sizes and vector hygiene")
+    p_aud.add_argument("target_file", type=pathlib.Path, help="Path to rendered .pdf or .svg figure")
+    p_aud.add_argument("--min-pt", type=float, default=5.0, help="Minimum physical font size in pt (default: 5.0)")
+    p_aud.add_argument("--width-mm", type=float, default=183.0, help="Target print width in mm for SVG scaling")
+
+    p_pal = sub.add_parser("audit-palette", help="Audit hex palette WCAG contrast and CIE L* grayscale spacing")
+    p_pal.add_argument("--colors", required=True, help="Comma-separated #RRGGBB hex colors")
+    p_pal.add_argument("--min-delta-lstar", type=float, default=10.0, help="Min pairwise grayscale ΔL* (default: 10.0)")
+
     return parser
 
 
@@ -717,6 +953,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         result = _run_tikz_cli(args, cache_dir)
     elif args.command == "bioicons":
         result = _run_bioicons_cli(args, cache_dir)
+    elif args.command == "audit-render":
+        tpath = args.target_file.expanduser().resolve()
+        if tpath.suffix.lower() == ".svg":
+            result = audit_svg_schematic(tpath, min_pt=args.min_pt, target_width_mm=args.width_mm)
+        else:
+            result = audit_pdf_vector_typography(tpath, min_pt=args.min_pt)
+    elif args.command == "audit-palette":
+        cols = [c.strip() for c in args.colors.split(",") if c.strip()]
+        result = audit_palette_hex(cols, min_delta_lstar=args.min_delta_lstar)
     else:
         raise ValueError(f"Unsupported command: {args.command!r}")
 

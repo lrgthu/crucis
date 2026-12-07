@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 import dataclasses
+import fractions
 import json
 import math
 import pathlib
@@ -695,6 +696,219 @@ def diff_registries(
     }
 
 
+def check_grim_mean(mean_str: str, sample_n: int) -> dict[str, Any]:
+    """Tests exact rational GRIM granularity reachability for an integer-sum mean.
+
+    Args:
+        mean_str: Formatted decimal string of the sample mean (e.g. `'3.45'`).
+        sample_n: Positive integer sample size `N >= 1`.
+
+    Returns:
+        Dictionary with `applicable`, `reachable`, and nearest integer sums.
+
+    Raises:
+        ValueError: If `sample_n < 1` or `mean_str` is non-numeric.
+    """
+    if sample_n < 1:
+        raise ValueError(f"sample_n must be >= 1, got {sample_n}.")
+    clean = mean_str.strip()
+    dec = len(clean.split(".")[1]) if "." in clean else 0
+    if dec == 0 or sample_n > (10**dec):
+        return {"applicable": False, "reachable": True, "decimals": dec, "sample_n": sample_n}
+    target = fractions.Fraction(clean)
+    half_ulp = fractions.Fraction(1, 2 * (10**dec))
+    lo_sum = math.floor(float(target * sample_n))
+    reachable = any(
+        abs(fractions.Fraction(cand_s, sample_n) - target) <= half_ulp
+        for cand_s in (lo_sum, lo_sum + 1)
+    )
+    return {
+        "applicable": True,
+        "reachable": reachable,
+        "decimals": dec,
+        "sample_n": sample_n,
+        "nearest_integer_sums": [lo_sum, lo_sum + 1],
+    }
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Evaluates continued fraction for regularized incomplete beta (Lentz method)."""
+    tiny = 1e-30
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < tiny:
+        d = tiny
+    d = 1.0 / d
+    h = d
+    for m in range(1, 140):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + aa / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < tiny:
+            d = tiny
+        c = 1.0 + aa / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-13:
+            break
+    return h
+
+
+def _reg_inc_beta(a: float, b: float, x: float) -> float:
+    """Computes regularized incomplete beta I_x(a, b) for x in [0, 1]."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    lbeta = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+    front = math.exp(a * math.log(x) + b * math.log(1.0 - x) + lbeta)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return front * _betacf(a, b, x) / a
+    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
+
+
+def _reg_upper_gamma(a: float, x: float) -> float:
+    """Computes regularized upper incomplete gamma Q(a, x) for a > 0, x >= 0."""
+    if x <= 0.0:
+        return 1.0
+    lg = math.lgamma(a)
+    if x < a + 1.0:
+        ap = a
+        term = 1.0 / a
+        total = term
+        for _ in range(160):
+            ap += 1.0
+            term *= x / ap
+            total += term
+            if abs(term) < abs(total) * 1e-13:
+                break
+        return max(0.0, 1.0 - total * math.exp(-x + a * math.log(x) - lg))
+    tiny = 1e-30
+    b = x + 1.0 - a
+    c = 1.0 / tiny
+    d = 1.0 / max(b, tiny)
+    h = d
+    for i in range(1, 160):
+        an = -i * (i - a)
+        b += 2.0
+        d = an * d + b
+        if abs(d) < tiny:
+            d = tiny
+        c = b + an / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-13:
+            break
+    return max(0.0, math.exp(-x + a * math.log(x) - lg) * h)
+
+
+def recompute_two_sided_p(
+    stat_kind: str, stat_val: float, df1: float = 0.0, df2: float = 0.0
+) -> float:
+    """Recomputes exact two-sided p-value from `(z, t, f, chi2)` and degrees of freedom."""
+    kind = stat_kind.lower()
+    if kind == "z":
+        return math.erfc(abs(stat_val) / math.sqrt(2.0))
+    if kind == "t":
+        if not df1 > 0.0:
+            raise ValueError(f"t-test requires df1 > 0, got {df1}.")
+        x = df1 / (df1 + stat_val * stat_val)
+        return _reg_inc_beta(0.5 * df1, 0.5, x)
+    if kind == "f":
+        if not (df1 > 0.0 and df2 > 0.0 and stat_val >= 0.0):
+            raise ValueError("F-test requires df1 > 0, df2 > 0, and F >= 0.")
+        x = df2 / (df2 + df1 * stat_val)
+        return _reg_inc_beta(0.5 * df2, 0.5 * df1, x)
+    if kind == "chi2":
+        if not (df1 > 0.0 and stat_val >= 0.0):
+            raise ValueError("chi2 test requires df1 > 0 and stat >= 0.")
+        return _reg_upper_gamma(0.5 * df1, 0.5 * stat_val)
+    raise ValueError(f"Unsupported stat_kind {stat_kind!r}.")
+
+
+_STAT_TUPLE_RE = re.compile(
+    r"(?:\b(t|F)\s*\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*(\d+(?:\.\d+)?))?\s*\)|"
+    r"(?:\\chi\^2|chi2|χ²)\s*\(\s*(\d+(?:\.\d+)?)\s*\)|"
+    r"\b(z)\b)"
+    r"\s*=\s*([+-]?\d+(?:\.\d+)?)\s*,\s*p\s*([=<>≤≥]+)\s*([0-9]*\.[0-9]+(?:[eE][+-]?\d+)?)",
+    flags=re.IGNORECASE,
+)
+
+
+def _eval_reported_p_match(
+    op: str, rep_p: float, rep_str: str, true_p: float
+) -> tuple[bool, bool]:
+    """Checks `(consistent_within_rounding, decision_flip_at_0_05)` for a reported p-value."""
+    dec = len(rep_str.split(".")[1]) if "." in rep_str and "e" not in rep_str.lower() else 4
+    tol = 0.5 * (10.0 ** (-dec)) + 1e-6
+    if "<" in op or "≤" in op:
+        consistent = true_p <= rep_p + tol
+        rep_sig = rep_p <= 0.05 + 1e-9
+    elif ">" in op or "≥" in op:
+        consistent = true_p >= rep_p - tol
+        rep_sig = False
+    else:
+        consistent = abs(true_p - rep_p) <= tol
+        rep_sig = rep_p < 0.05
+    decision_error = (not consistent) and (rep_sig != (true_p < 0.05))
+    return consistent, decision_error
+
+
+def audit_statistical_prose(text: str) -> dict[str, Any]:
+    """Scans manuscript text for `(t, z, F, chi2, df, p)` inconsistencies (`statcheck`)."""
+    clean = "\n".join(re.sub(r"(?<!\\)%.*$", "", ln) for ln in text.splitlines())
+    checked: list[dict[str, Any]] = []
+    issues: list[dict[str, Any]] = []
+    for m in _STAT_TUPLE_RE.finditer(clean):
+        tf_kind, df1_s, df2_s, chi_df_s, z_kind, val_s, op, p_s = m.groups()
+        stat_val = float(val_s)
+        rep_p = float(p_s)
+        if tf_kind and tf_kind.lower() == "f" and df2_s:
+            kind, df1, df2 = "f", float(df1_s), float(df2_s)
+        elif tf_kind:
+            kind, df1, df2 = "t", float(df1_s), 0.0
+        elif chi_df_s:
+            kind, df1, df2 = "chi2", float(chi_df_s), 0.0
+        else:
+            kind, df1, df2 = "z", 0.0, 0.0
+
+        true_p = recompute_two_sided_p(kind, stat_val, df1, df2)
+        consistent, dec_err = _eval_reported_p_match(op, rep_p, p_s, true_p)
+        rec = {
+            "expr": m.group(0),
+            "kind": kind,
+            "reported_p": rep_p,
+            "recomputed_p": round(true_p, 6),
+            "consistent": consistent,
+            "decision_error_0_05": dec_err,
+        }
+        checked.append(rec)
+        if not consistent or dec_err:
+            issues.append({
+                "code": "STATCHECK_DECISION_ERROR" if dec_err else "STATCHECK_P_MISMATCH",
+                **rec,
+            })
+    return {"clean": len(issues) == 0, "checked_count": len(checked), "issues": issues, "records": checked}
+
+
 _STARTER_TEMPLATE: Mapping[str, Any] = {
     "provenance": {
         "git_sha": "a1b2c3d",
@@ -765,6 +979,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("new_json", type=pathlib.Path, help="Updated registry JSON")
     p_diff.add_argument("--report", type=pathlib.Path, default=None, help="Optional diff JSON path")
     p_diff.add_argument("--strict", action="store_true", help="Exit 1 if Tier-3 rewrite is triggered")
+
+    p_stat = sub.add_parser("statcheck", help="Recompute inline (t, z, F, chi2) p-values in .tex/.md")
+    p_stat.add_argument("manuscript_path", type=pathlib.Path, help="Input .tex/.md file or directory")
+    p_stat.add_argument("--strict", action="store_true", help="Exit 1 if any p-value mismatch is detected")
     return parser
 
 
@@ -806,6 +1024,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             sys.stdout.write(json.dumps(rep, indent=2, ensure_ascii=False) + "\n")
         return 1 if (args.strict and not rep["clean"]) else 0
+
+    if args.command == "statcheck":
+        txt = _load_tex_target(args.manuscript_path) or args.manuscript_path.read_text(encoding="utf-8")
+        srep = audit_statistical_prose(txt)
+        sys.stdout.write(json.dumps(srep, indent=2, ensure_ascii=False) + "\n")
+        return 1 if (args.strict and not srep["clean"]) else 0
 
     with args.old_json.open("r", encoding="utf-8") as fh_old:
         old_p = json.load(fh_old)

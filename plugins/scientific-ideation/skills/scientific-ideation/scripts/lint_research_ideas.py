@@ -271,12 +271,38 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
     return issues
 
 
-def _audit_candidate_fields(
-    cand: Mapping[str, Any], max_hours: float
+def _check_scoop_window_match(
+    cand: Mapping[str, Any], cid: str, weekly_focus_hours: float | None
 ) -> list[dict[str, str]]:
-    """Checks prior-art grounding, crucial-experiment kill rules, and buzzword slop."""
+    """Warns when a fast-moving topic (<6 mo scoop window) has low weekly bandwidth."""
+    scoop_mo = cand.get("scoop_window_months")
+    if (
+        weekly_focus_hours is not None
+        and isinstance(scoop_mo, (int, float))
+        and float(scoop_mo) <= 6.0
+        and weekly_focus_hours < 15.0
+    ):
+        return [{
+            "candidate_id": cid,
+            "severity": "WARNING",
+            "code": "SCOOP_TIMELINE_MISMATCH",
+            "message": (
+                f"Fast-moving topic (`scoop_window_months={scoop_mo}`) paired with low "
+                f"weekly focus (`{weekly_focus_hours}h/wk < 15h/wk`) carries high scoop risk."
+            ),
+        }]
+    return []
+
+
+def _audit_candidate_fields(
+    cand: Mapping[str, Any],
+    max_hours: float,
+    weekly_focus_hours: float | None = None,
+) -> list[dict[str, str]]:
+    """Checks prior-art grounding, crucial-experiment kill rules, scoop window, and slop."""
     cid = str(cand.get("id") or cand.get("title") or "unnamed")
     issues = _audit_candidate_core(cand, cid)
+    issues.extend(_check_scoop_window_match(cand, cid, weekly_focus_hours))
 
     prior = cand.get("verified_prior_art")
     valid_refs = [
@@ -433,10 +459,12 @@ def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
     """Audits an entire research idea portfolio and ranks candidates on Alon's Pareto front."""
     constraints = payload.get("constraints")
     max_hours = 8.0
-    if isinstance(constraints, Mapping) and isinstance(
-        constraints.get("max_crucial_test_hours"), (int, float)
-    ):
-        max_hours = float(constraints["max_crucial_test_hours"])
+    weekly_focus: float | None = None
+    if isinstance(constraints, Mapping):
+        if isinstance(constraints.get("max_crucial_test_hours"), (int, float)):
+            max_hours = float(constraints["max_crucial_test_hours"])
+        if isinstance(constraints.get("weekly_focus_hours"), (int, float)):
+            weekly_focus = float(constraints["weekly_focus_hours"])
 
     raw_cands = payload.get("candidates")
     if not isinstance(raw_cands, list) or not raw_cands:
@@ -457,7 +485,7 @@ def audit_portfolio(payload: Mapping[str, Any]) -> dict[str, Any]:
     parsed_scores: list[dict[str, float]] = []
     for cand in raw_cands:
         cid = str(cand.get("id") or cand.get("title") or "unnamed")
-        issues.extend(_audit_candidate_fields(cand, max_hours))
+        issues.extend(_audit_candidate_fields(cand, max_hours, weekly_focus))
         sdict, s_issues = validate_scores(
             cand.get("scores") if isinstance(cand.get("scores"), Mapping) else {},
             cid,

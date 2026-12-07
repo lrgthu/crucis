@@ -71,7 +71,7 @@ What this creates inside `<out-dir>/`:
 
 ### Step 2.2 — Parallel Subagent Screening & Extraction
 
-- For $\le 4$ papers, read `fulltext.tex` / `tables.tex` directly or via 1–2 subagents.
+- For $\le 4$ papers, read `fulltext.tex` / `tables.tex` directly or via 1–2 subagents, applying **Whiteboard X-Ray Decomposition** on core anchor papers: classify every architectural component strictly as **`Load-bearing`** (ablation proves primary gain), **`Contributing`** (minor auxiliary gain), **`Decoration`** (narrative ornament without isolated evidence), or **`Unestablished`** (untested—never infer internal methodological defects when provenance is `[abstract-only]`!), and work through **1 concrete small-number hand-calculated Micro-Example** per core equation.
 - For $5\text{–}30+$ papers:
   - **In Antigravity (`run_workflow`)**: Adapt [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) with the schemas in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md).
   - **In Claude Code / Codex / General Subagent Runtimes**: Fan out parallel subagents (one per entry in `corpus_manifest.json`) enforcing the JSON schema in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md), then merge their JSON objects into `extractions.json`.

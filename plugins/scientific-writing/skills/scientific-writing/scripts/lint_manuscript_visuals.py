@@ -1267,6 +1267,181 @@ def stage_blind_pdf_pack(
     }
 
 
+CROSS_TYPE_REF_RE = re.compile(
+    r"(?:\b(?:Fig(?:ure)?s?\.?)\s*~?\s*\\(?:ref|cref|Cref|autoref)\{(?:tab|tbl|sec|eq):[^}]+\}|"
+    r"\b(?:Tab(?:le)?s?\.?)\s*~?\s*\\(?:ref|cref|Cref|autoref)\{(?:fig|sec|eq):[^}]+\})",
+    flags=re.IGNORECASE,
+)
+WORKFLOW_LEAK_RE = re.compile(
+    r"(?:\ball\s+dois?\s+verified\s+against\s+crossref\b|"
+    r"\[claim:\s*[A-Za-z0-9_-]+\]|"
+    r"\breflects\s+user-confirmed\b|"
+    r"\bindependent\s+review\s+pending\b|"
+    r"\bthe\s+honest\s+(?:answer|assessment|take)\s+is\b)",
+    flags=re.IGNORECASE,
+)
+PAREN_DOI_URL_RE = re.compile(r"https?://(?:dx\.)?doi\.org/10\.[^\s}<>]*[()][^\s}<>]*")
+BASE14_PDF_FONTS = frozenset({
+    "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
+    "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+    "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+    "Symbol", "ZapfDingbats",
+})
+
+
+def lint_surface_and_linkage(
+    clean_tex: str, prose_only: str, has_cite_macros: bool
+) -> list[dict[str, str]]:
+    """Checks cross-type \\ref typos, unlinked literal `[1]` citations, workflow leaks, and paren DOIs."""
+    issues: list[dict[str, str]] = []
+    for m_ct in CROSS_TYPE_REF_RE.finditer(prose_only):
+        issues.append({
+            "code": "CROSS_TYPE_REF_MISMATCH",
+            "match": re.sub(r"\s+", " ", m_ct.group(0)),
+            "message": "Float callout noun disagrees with target label prefix (e.g., Figure \\ref{tab:...}).",
+        })
+    for m_wl in WORKFLOW_LEAK_RE.finditer(clean_tex):
+        issues.append({
+            "code": "WORKFLOW_NARRATION_LEAK",
+            "match": m_wl.group(0),
+            "message": "Internal agent/workflow audit narration leaked into manuscript text.",
+        })
+    for m_pd in PAREN_DOI_URL_RE.finditer(clean_tex):
+        issues.append({
+            "code": "UNENCODED_PAREN_DOI",
+            "match": m_pd.group(0),
+            "message": "Encode parentheses in SICI DOI URLs as %28 and %29 to prevent broken links.",
+        })
+    if has_cite_macros:
+        # Mask math and LaTeX command optional arguments before scanning for dead literal `[1]`
+        no_math = re.sub(r"\$\$?[^$]*\$\$?|\\\[.*?\\\]", " ", prose_only, flags=re.DOTALL)
+        no_opt = re.sub(r"(\\[A-Za-z]+\*?|\})\s*\[[^\]]*\]", r"\1 ", no_math)
+        for m_lit in re.finditer(
+            r"(?<=[A-Za-z\u4e00-\u9fff])\s+(\[\d{1,3}(?:\s*,\s*\d{1,3})*\])(?=\s+[a-z\u4e00-\u9fff]|\s*[.,;:!?)])",
+            no_opt,
+        ):
+            issues.append({
+                "code": "UNLINKED_LITERAL_CITATION",
+                "match": m_lit.group(1),
+                "message": f"Hard-coded bracket citation {m_lit.group(1)} lacks a \\cite{{}} macro.",
+            })
+    return issues[:30]
+
+
+def audit_compiled_pdf_and_log(
+    pdf_path: Path | None, log_path: Path | None = None
+) -> dict[str, Any]:
+    """Audits compiled PDF page-tree integrity, Type-3/unembedded fonts, and TeX .log missing glyphs."""
+    issues: list[dict[str, str]] = []
+    resolved_log = log_path
+    if resolved_log is None and pdf_path is not None and pdf_path.with_suffix(".log").is_file():
+        resolved_log = pdf_path.with_suffix(".log")
+
+    if resolved_log is not None and resolved_log.is_file():
+        log_txt = resolved_log.read_text(encoding="utf-8", errors="ignore")
+        for m_miss in re.finditer(r"Missing character: There is no (.+?) in font ([^!\n]+)!", log_txt):
+            issues.append({
+                "code": "MISSING_GLYPH_IN_TEX_LOG",
+                "match": f"{m_miss.group(1)} in {m_miss.group(2)}",
+                "message": "TeX silently dropped an unrenderable character; check font or math package.",
+            })
+        for m_ov in re.finditer(r"Overfull \\hbox \(([0-9.]+)pt too wide\)", log_txt):
+            if float(m_ov.group(1)) > 15.0:
+                issues.append({
+                    "code": "SEVERE_OVERFULL_HBOX",
+                    "match": f"{m_ov.group(1)}pt",
+                    "message": f"Line or float overflows margin by {m_ov.group(1)} pt (> 15 pt).",
+                })
+
+    if pdf_path is not None and pdf_path.is_file():
+        raw = pdf_path.read_bytes()
+        if b"/Subtype /Type3" in raw or b"/Subtype/Type3" in raw:
+            issues.append({
+                "code": "BITMAP_TYPE3_FONT_DETECTED",
+                "match": "/Subtype /Type3",
+                "message": "Compiled PDF embeds bitmap Type-3 fonts (rejected by NeurIPS/ICML/IEEE); use Type-42/Type-1.",
+            })
+        for fd in re.finditer(rb"<<[^>]*?/Type\s*/FontDescriptor[^>]*?>>", raw, flags=re.DOTALL):
+            blk = fd.group(0)
+            fn_m = re.search(rb"/FontName\s*/([A-Za-z0-9_.+-]+)", blk)
+            fname = fn_m.group(1).decode("latin-1", errors="ignore") if fn_m else "Unknown"
+            base_clean = fname.split("+")[-1]
+            if base_clean not in BASE14_PDF_FONTS and not re.search(rb"/FontFile[23]?\b", blk):
+                issues.append({
+                    "code": "UNEMBEDDED_PDF_FONT",
+                    "match": fname,
+                    "message": f"Font '{fname}' lacks an embedded /FontFile stream in the PDF.",
+                })
+        leaf_pages = len(re.findall(rb"/Type\s*/Page\b(?!s)", raw))
+        counts = [
+            int(cm.group(1))
+            for pm in re.finditer(rb"<<[^>]*?/Type\s*/Pages\b[^>]*?>>", raw, flags=re.DOTALL)
+            for cm in [re.search(rb"/Count\s+(\d+)", pm.group(0))]
+            if cm
+        ]
+        if counts and leaf_pages > 0 and max(counts) != leaf_pages:
+            issues.append({
+                "code": "PDF_PAGE_COUNT_CORRUPTION",
+                "match": f"/Pages Count={max(counts)} vs leaf={leaf_pages}",
+                "message": "PDF /Pages /Count disagrees with leaf /Page objects (truncated or malformed PDF).",
+            })
+    return {"clean": len(issues) == 0, "issues": issues}
+
+
+def _strip_revision_markup(tex: str) -> str:
+    """Strips common LaTeX revision macros (`\\added`, `\\revised`, `\\deleted`, `\\textcolor`) to plain text."""
+    out = strip_comments(tex)
+    out = re.sub(r"\\deleted\{[^{}]*\}", " ", out)
+    out = re.sub(r"\\textcolor\{[^{}]*\}\{([^{}]*)\}", r"\1", out)
+    out = re.sub(r"\\(?:added|revised|revtext|textbf|textit|emph)\{([^{}]*)\}", r"\1", out)
+    out = re.sub(r"\s+", " ", out).strip()
+    return out
+
+
+def audit_revision_package(
+    main_tex: str, response_tex: str, marked_tex: str | None = None
+) -> dict[str, Any]:
+    """Verifies 3-way consistency across latest manuscript, response letter quotes, and marked diff."""
+    issues: list[dict[str, str]] = []
+    norm_main = _strip_revision_markup(main_tex).lower()
+    clean_resp = strip_comments(response_tex)
+
+    for macro in (r"\\RevisedExcerpt\s*\{", r"\\revquote\s*\{", r"\\quotedrevision\s*\{"):
+        pos = 0
+        while True:
+            m = re.search(macro, clean_resp[pos:])
+            if not m:
+                break
+            excerpt = extract_balanced_braces(clean_resp[pos + m.start() :], macro)
+            pos += m.end() + len(excerpt)
+            norm_exc = _strip_revision_markup(excerpt).lower()
+            if len(norm_exc.split()) >= 4 and norm_exc not in norm_main:
+                issues.append({
+                    "code": "QUOTE_NOT_IN_MANUSCRIPT",
+                    "excerpt": norm_exc[:140],
+                    "message": "Quoted revision excerpt in response letter does not match the current manuscript verbatim.",
+                })
+
+    n_comm = len(re.findall(r"\\ReviewerComment\b", clean_resp))
+    n_resp = len(re.findall(r"\\AuthorResponse\b", clean_resp))
+    if (n_comm or n_resp) and n_comm != n_resp:
+        issues.append({
+            "code": "COMMENT_RESPONSE_COUNT_MISMATCH",
+            "excerpt": f"ReviewerComment={n_comm}, AuthorResponse={n_resp}",
+            "message": "Number of \\ReviewerComment blocks does not equal \\AuthorResponse blocks.",
+        })
+
+    if marked_tex is not None:
+        norm_marked = _strip_revision_markup(marked_tex).lower()
+        if norm_marked != norm_main:
+            issues.append({
+                "code": "CLEAN_MARKED_TEXT_MISMATCH",
+                "excerpt": "",
+                "message": "Stripping revision macros from marked.tex does not yield clean main.tex verbatim.",
+            })
+    return {"clean": len(issues) == 0, "issues": issues}
+
+
 def lint_tex_source(
     tex_text: str,
     check_abstract: bool = True,
@@ -1274,6 +1449,7 @@ def lint_tex_source(
     check_deslop: bool = True,
     check_priority: bool = True,
     check_rivals: bool = True,
+    check_surface: bool = True,
     bib_years: Mapping[str, int] | None = None,
     baseline_tex: str | None = None,
     supplement_tex: str | None = None,
@@ -1445,8 +1621,14 @@ def lint_tex_source(
         if check_rivals
         else []
     )
+    cited_keys_now = extract_tex_cited_keys(clean_tex)
+    surface_and_linkage_issues = (
+        lint_surface_and_linkage(clean_tex, prose_only, has_cite_macros=bool(cited_keys_now))
+        if check_surface
+        else []
+    )
     dropped_baseline_citations = (
-        sorted(extract_tex_cited_keys(strip_comments(baseline_tex)) - extract_tex_cited_keys(clean_tex))
+        sorted(extract_tex_cited_keys(strip_comments(baseline_tex)) - cited_keys_now)
         if baseline_tex is not None
         else []
     )
@@ -1470,6 +1652,7 @@ def lint_tex_source(
             "section_citation_overlaps": len(section_citation_overlaps),
             "companion_supplement_issues": len(companion_supplement_issues),
             "unexplained_superior_rows": len(unexplained_superior_rows),
+            "surface_and_linkage_issues": len(surface_and_linkage_issues),
             "dropped_baseline_citations": len(dropped_baseline_citations),
         },
         "clean": not (
@@ -1485,6 +1668,7 @@ def lint_tex_source(
             or priority_claim_issues
             or companion_supplement_issues
             or unexplained_superior_rows
+            or surface_and_linkage_issues
             or dropped_baseline_citations
         ),
         "visual_inventory": visual_inventory,
@@ -1495,6 +1679,7 @@ def lint_tex_source(
         "section_citation_overlaps": section_citation_overlaps,
         "companion_supplement_issues": companion_supplement_issues,
         "unexplained_superior_rows": unexplained_superior_rows,
+        "surface_and_linkage_issues": surface_and_linkage_issues,
         "dropped_baseline_citations": dropped_baseline_citations,
         "orphan_visuals": orphan_visuals,
         "out_of_order_callouts": out_of_order,
@@ -1515,7 +1700,12 @@ def main() -> None:
     parser.add_argument("--no-deslop-lint", action="store_true", help="Skip AI-slop prose phrase checks")
     parser.add_argument("--no-priority-lint", action="store_true", help="Skip origin-claim chronological priority checks")
     parser.add_argument("--no-rival-lint", action="store_true", help="Skip unexplained superior table-row checks")
+    parser.add_argument("--no-surface-lint", action="store_true", help="Skip cross-type ref, literal bracket, and workflow leak checks")
     parser.add_argument("--supplement-tex", help="Optional companion supplementary.tex file to cross-verify S-table/figure callouts")
+    parser.add_argument("--pdf", help="Optional compiled manuscript .pdf to audit Type-3/unembedded fonts and page integrity")
+    parser.add_argument("--tex-log", help="Optional pdflatex/xelatex .log file to detect dropped glyphs and severe overfull boxes")
+    parser.add_argument("--response-tex", help="Optional rebuttal response.tex to verify quoted manuscript excerpts verbatim")
+    parser.add_argument("--marked-tex", help="Optional marked diff .tex to verify clean/marked text equivalence")
     parser.add_argument("--stage-blind-pdf-pack", help="Optional isolated directory to copy ONLY compiled PDFs + Blind Referee prompt")
     parser.add_argument("--bib", help="Optional .bib path for resolving citation years in priority checks")
     parser.add_argument("--baseline-tex", help="Optional prior .tex file/dir to guard against silently dropped citations")
@@ -1547,10 +1737,30 @@ def main() -> None:
         check_deslop=not args.no_deslop_lint,
         check_priority=not args.no_priority_lint,
         check_rivals=not args.no_rival_lint,
+        check_surface=not args.no_surface_lint,
         bib_years=bib_years,
         baseline_tex=baseline_str,
         supplement_tex=supp_tex,
     )
+    if args.pdf or args.tex_log:
+        pdf_rep = audit_compiled_pdf_and_log(
+            Path(args.pdf).expanduser() if args.pdf else None,
+            Path(args.tex_log).expanduser() if args.tex_log else None,
+        )
+        report["pdf_and_log_audit"] = pdf_rep
+        if not pdf_rep["clean"]:
+            report["clean"] = False
+    if args.response_tex:
+        resp_str = flatten_manuscript(Path(args.response_tex).expanduser().resolve())
+        marked_str = (
+            flatten_manuscript(Path(args.marked_tex).expanduser().resolve())
+            if args.marked_tex
+            else None
+        )
+        rev_rep = audit_revision_package(full_tex, resp_str, marked_str)
+        report["revision_package_audit"] = rev_rep
+        if not rev_rep["clean"]:
+            report["clean"] = False
     if args.stage_blind_pdf_pack:
         report["blind_pdf_pack"] = stage_blind_pdf_pack(
             p, Path(args.stage_blind_pdf_pack), doc_roots

@@ -196,6 +196,37 @@ class TestPluginAndSkillManifests(unittest.TestCase):
                     f"Broken Markdown link in {md.relative_to(REPO_ROOT)}: {target} -> {resolved}",
                 )
 
+    def test_markdown_script_paths_and_no_stdlib_shadowing(self) -> None:
+        all_script_names = {
+            p.name for p in REPO_ROOT.rglob("*.py") if ".git" not in p.parts
+        } | {p.name for p in REPO_ROOT.rglob("*.sh") if ".git" not in p.parts}
+        companion_external_scripts = {
+            "query_kb.py", "build_catalog.py", "get_papers.py", "process_paper.py",
+            "evaluate_encoding.py",
+        }
+        script_ref_re = re.compile(
+            r"(?:\$[A-Z_]+|<[^>]+>|plugins/[A-Za-z0-9_/-]+)/scripts/([A-Za-z0-9_-]+\.(?:py|sh))\b"
+        )
+        for md in (REPO_ROOT / "plugins").rglob("*.md"):
+            txt = md.read_text(encoding="utf-8")
+            for m in script_ref_re.finditer(txt):
+                sname = m.group(1)
+                if sname in companion_external_scripts or sname.startswith("your_"):
+                    continue
+                self.assertIn(
+                    sname,
+                    all_script_names,
+                    f"Unknown script `{sname}` referenced in {md.relative_to(REPO_ROOT)}",
+                )
+
+        stdlib_names = getattr(sys, "stdlib_module_names", set())
+        for py in (REPO_ROOT / "plugins").rglob("scripts/*.py"):
+            self.assertNotIn(
+                py.stem,
+                stdlib_names,
+                f"Script {py.relative_to(REPO_ROOT)} shadows Python stdlib module `{py.stem}`",
+            )
+
 
 class TestBibtexAndIdentifierEdgeCases(unittest.TestCase):
     def test_identifier_classification_including_openreview(self) -> None:
@@ -278,6 +309,65 @@ class TestBibtexAndIdentifierEdgeCases(unittest.TestCase):
         )
         self.assertEqual(sg.detect_backfile_true_year(1991, 2008, "10.1159/000114363"), 1991)
         self.assertIsNone(sg.detect_backfile_true_year(2023, 2024, "10.1038/s41586-024-00001-1"))
+
+    def test_doi_target_mismatch_and_truncated_author_list(self) -> None:
+        class _MockClient:
+            s2_throttled = True
+        mock_http = _MockClient()
+        orig_resolve = sg.resolve_paper
+        orig_cr = sg.check_crossref_integrity
+
+        def _fake_resolve(_http, query: str):
+            if "10.1038/wrong-doi" in query:
+                return {
+                    "canonical_id": "doi:10.1038/wrong-doi",
+                    "title": "Completely Unrelated Quantum Photonics Experiment",
+                    "authors": ["Bob Laser"],
+                    "year": 2024,
+                    "venue": "Nature Physics",
+                    "doi": "10.1038/wrong-doi",
+                    "is_published_venue": True,
+                }
+            return {
+                "canonical_id": "doi:10.1038/true-doi",
+                "title": "Scaling Laws for Cortical Population Decoding",
+                "authors": ["Alice Lin", "Ben Chen", "Cara Wu", "Dan Li", "Eva Xu", "Frank Zhou"],
+                "year": 2025,
+                "venue": "Nature Neuroscience",
+                "doi": "10.1038/true-doi",
+                "is_published_venue": True,
+            }
+
+        try:
+            sg.resolve_paper = _fake_resolve
+            sg.check_crossref_integrity = lambda _h, _d: {}
+            with tempfile.TemporaryDirectory() as tmp:
+                bib_p = Path(tmp) / "refs.bib"
+                bib_p.write_text(
+                    "@article{lin2025wrongdoi,\n"
+                    "  title = {Scaling Laws for Cortical Population Decoding},\n"
+                    "  author = {Lin, Alice and Chen, Ben and Wu, Cara and Li, Dan and Xu, Eva and Zhou, Frank},\n"
+                    "  doi = {10.1038/wrong-doi},\n"
+                    "  year = {2025}\n"
+                    "}\n"
+                    "@article{lin2025trunc,\n"
+                    "  title = {Scaling Laws for Cortical Population Decoding},\n"
+                    "  author = {Lin, Alice and Chen, Ben},\n"
+                    "  journal = {Nature Neuroscience},\n"
+                    "  year = {2025}\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                rep = sg.verify_bibliography(mock_http, str(bib_p), [])
+                by_key = {r["key"]: r for r in rep["entries"]}
+                self.assertEqual(by_key["lin2025wrongdoi"]["status"], "DOI_TARGET_MISMATCH")
+                self.assertIn("Quantum Photonics", by_key["lin2025wrongdoi"]["doi_misdirected_to_title"])
+                self.assertEqual(by_key["lin2025wrongdoi"]["resolved"]["doi"], "10.1038/true-doi")
+                self.assertEqual(by_key["lin2025trunc"]["status"], "TRUNCATED_AUTHOR_LIST")
+                self.assertEqual(by_key["lin2025trunc"]["truncated_author_list"]["canonical_count"], 6)
+        finally:
+            sg.resolve_paper = orig_resolve
+            sg.check_crossref_integrity = orig_cr
 
 
 class TestMatrixAndCitationMapCompilers(unittest.TestCase):
@@ -720,6 +810,57 @@ class TestProseVisualSymbiosisLinter(unittest.TestCase):
             self.assertFalse((pack_dir / "metrics.json").exists())
             self.assertTrue((pack_dir / "BLIND_REFEREE_PROMPT.md").is_file())
 
+    def test_surface_linkage_pdf_log_and_three_way_rebuttal_verifier(self) -> None:
+        flawed_surface = (
+            "\\section{Results}\n"
+            "Prior work \\citep{smith2020} established baselines, whereas newer studies [12] failed.\n"
+            "Accuracy gains appear in Figure~\\ref{tab:scores} [claim: C1].\n"
+            "Archive link: https://doi.org/10.1002/(SICI)1097-0258(1998).\n"
+            "\\begin{table}[t]\\caption{Scores across splits.}\\label{tab:scores}\\end{table}\n"
+        )
+        rep = lmv.lint_tex_source(flawed_surface, check_abstract=False)
+        self.assertFalse(rep["clean"])
+        surf_codes = {it["code"] for it in rep["surface_and_linkage_issues"]}
+        self.assertEqual(
+            surf_codes,
+            {"CROSS_TYPE_REF_MISMATCH", "UNLINKED_LITERAL_CITATION", "WORKFLOW_NARRATION_LEAK", "UNENCODED_PAREN_DOI"},
+        )
+
+        # Compiled PDF + .log + 3-way rebuttal package checks
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_p = Path(tmp) / "main.pdf"
+            log_p = Path(tmp) / "main.log"
+            pdf_p.write_bytes(
+                b"%PDF-1.4\n<< /Type /Pages /Count 5 >>\n<< /Type /Page >>\n"
+                b"<< /Subtype /Type3 >>\n<< /Type /FontDescriptor /FontName /CustomSans >>\n"
+            )
+            log_p.write_text(
+                "Missing character: There is no \u2260 in font cmr10!\n"
+                "Overfull \\hbox (24.5pt too wide) in paragraph at lines 40--45\n",
+                encoding="utf-8",
+            )
+            pdf_rep = lmv.audit_compiled_pdf_and_log(pdf_p, log_p)
+            p_codes = {it["code"] for it in pdf_rep["issues"]}
+            self.assertEqual(
+                p_codes,
+                {"MISSING_GLYPH_IN_TEX_LOG", "SEVERE_OVERFULL_HBOX", "BITMAP_TYPE3_FONT_DETECTED", "UNEMBEDDED_PDF_FONT", "PDF_PAGE_COUNT_CORRUPTION"},
+            )
+
+            clean_ms = r"Rank-16 sketching preserves 99.1\% recall across all 8 subjects."
+            marked_bad = r"Rank-16 sketching \deleted{old} \added{preserves 98.0\% recall} across all 8 subjects."
+            resp_bad = (
+                "\\ReviewerComment{ clarify recall }\n"
+                "\\AuthorResponse{Updated.}\n"
+                "\\AuthorResponse{Extra unmatched block.}\n"
+                "\\RevisedExcerpt{Rank-16 sketching preserves 99.9\\% recall across all 12 subjects.}\n"
+            )
+            rev_rep = lmv.audit_revision_package(clean_ms, resp_bad, marked_bad)
+            r_codes = {it["code"] for it in rev_rep["issues"]}
+            self.assertEqual(
+                r_codes,
+                {"QUOTE_NOT_IN_MANUSCRIPT", "COMMENT_RESPONSE_COUNT_MISMATCH", "CLEAN_MARKED_TEXT_MISMATCH"},
+            )
+
 
 class TestScientificComputingTools(unittest.TestCase):
     def test_scaffold_project_passes_strict_audit_and_rejects_bad_names(self) -> None:
@@ -825,6 +966,21 @@ def run_sim(x: np.ndarray, p: float, a, b, c, d, e, f, cache=[]):
             rep_sup = asp.audit_target(suppressed_py)
             self.assertTrue(rep_sup["clean"], msg=json.dumps(rep_sup, indent=2))
 
+            fit_plot_py = Path(tmp) / "fit_plot_hazards.py"
+            fit_plot_py.write_text(
+                '"""Fit and plot checks."""\n\nimport scipy.optimize as opt\n\n\n'
+                "def fit_and_label(ax, fn, x, y, yerr):\n"
+                '    """Runs weighted curve fit and rotated annotation."""\n'
+                "    popt, pcov = opt.curve_fit(fn, x, y, sigma=yerr)\n"
+                '    ax.text(0.1, 0.2, "tag", rotation=35, ha="right")\n'
+                "    return popt, pcov\n",
+                encoding="utf-8",
+            )
+            rep_fp = asp.audit_target(fit_plot_py)
+            fp_rules = set(rep_fp["counts"]["by_rule"].keys())
+            self.assertIn("curve_fit_missing_absolute_sigma", fp_rules)
+            self.assertIn("rotated_text_missing_anchor_mode", fp_rules)
+
 
 class TestScientificIdeationTools(unittest.TestCase):
     def test_starter_template_passes_cleanly_and_ranks_pareto_front(self) -> None:
@@ -909,6 +1065,13 @@ class TestScientificIdeationTools(unittest.TestCase):
         by_id = {r["id"]: r for r in rep["ranked_candidates"]}
         self.assertEqual(by_id["slop_2"]["pareto_tier"], 1)
         self.assertEqual(by_id["slop_1"]["pareto_tier"], 2)
+
+        # Fast-moving scoop window (<6 mo) paired with low weekly bandwidth (<15h/wk) warns
+        scoop_p = json.loads(json.dumps(lri._STARTER_TEMPLATE))
+        scoop_p["constraints"]["weekly_focus_hours"] = 8.0
+        scoop_p["candidates"][0]["scoop_window_months"] = 4
+        rep_sc = lri.audit_portfolio(scoop_p)
+        self.assertIn("SCOOP_TIMELINE_MISMATCH", {iss["code"] for iss in rep_sc["issues"]})
 
 
 class TestLLMReviewTriageTools(unittest.TestCase):
@@ -1091,6 +1254,34 @@ class TestLLMReviewTriageTools(unittest.TestCase):
         # C2_genre_pivot in Round 4 with fatal_falsification=True must NOT trigger ROUND_3_DRIFT_RISK!
         self.assertNotIn("ROUND_3_DRIFT_RISK", codes)
 
+    def test_revision_token_conservation_self_undermining_and_review_verifier(self) -> None:
+        before = (
+            "Rank-16 sketching \\citep{dao2022flash, kwon2023vllm} reaches 99.1\\% recall "
+            "(Table~\\ref{tab:main})\\label{sec:res}.\n"
+        )
+        after_drift = (
+            "Unfortunately, rank-8 sketching \\citep{dao2022flash} only achieves 98.4\\% recall.\n"
+        )
+        rep_drift = arh.run_diff_audit(
+            before, after_drift, lock_invariants=True, protected_terms=["rank-16"]
+        )
+        self.assertFalse(rep_drift["clean"])
+        d_codes = {f["code"] for f in rep_drift["findings"]}
+        self.assertIn("SELF_UNDERMINING_PHRASE", d_codes)
+        self.assertIn("INVARIANT_TOKEN_DRIFT", d_codes)
+        self.assertEqual(rep_drift["token_conservation"]["dropped_citations"], ["kwon2023vllm"])
+        self.assertEqual(rep_drift["token_conservation"]["dropped_protected_terms"], ["rank-16"])
+
+        rev_txt = (
+            'The abstract claims "universal optimality across infinite-horizon reinforcement tasks". '
+            "The authors also fail to cite arXiv:2205.14135 and 10.1234/new-work-2026."
+        )
+        v_rep = arh.verify_external_review(rev_txt, before, bib_text="eprint = {2205.14135}")
+        self.assertFalse(v_rep["clean"])
+        self.assertEqual(len(v_rep["unverified_reviewer_quotes"]), 1)
+        self.assertEqual(v_rep["already_cited_in_manuscript"], ["arXiv:2205.14135"])
+        self.assertEqual(v_rep["external_recommended_ids_to_verify"], ["10.1234/new-work-2026"])
+
 
 class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
     def test_figure_asset_atlas_passes_scientific_python_audit(self) -> None:
@@ -1219,6 +1410,35 @@ class TestFigureAssetAtlasAndDeslopRouter(unittest.TestCase):
             self.assertEqual(args_short.q, "sparse")
             self.assertEqual(args_long.q, "sparse")
 
+    def test_pdf_svg_effective_font_pt_and_palette_grayscale_audit(self) -> None:
+        import zlib
+
+        pal_bad = faa.audit_palette_hex(["#F0E442", "#0072B2", "#0075B0"], min_delta_lstar=10.0)
+        self.assertFalse(pal_bad["clean"])
+        self.assertTrue(any("LOW_WCAG_CONTRAST" in w for w in pal_bad["warnings"]))
+        self.assertTrue(any("GRAYSCALE_COLLISION" in w for w in pal_bad["warnings"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # PDF stream scaling 9 pt font by 0.5x CTM -> 4.5 pt (< 5.0 pt threshold)
+            stream_bytes = zlib.compress(b"q 0.5 0 0 0.5 0 0 cm BT /F1 9 Tf 1 0 0 1 10 20 Tm (R2) Tj ET Q")
+            pdf_p = Path(tmp) / "shrunk.pdf"
+            pdf_p.write_bytes(b"%PDF-1.4\n1 0 obj\n<< /Length 99 >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n")
+            rep_pdf = faa.audit_pdf_vector_typography(pdf_p, min_pt=5.0)
+            self.assertFalse(rep_pdf["clean"])
+            self.assertAlmostEqual(rep_pdf["min_effective_font_pt"], 4.5, places=2)
+
+            svg_p = Path(tmp) / "schem.svg"
+            svg_p.write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 200">'
+                '<foreignObject width="10" height="10"/>'
+                '<g transform="scale(0.25)"><text font-size="10">tiny</text></g></svg>',
+                encoding="utf-8",
+            )
+            rep_svg = faa.audit_svg_schematic(svg_p, min_pt=5.0, target_width_mm=183.0)
+            self.assertFalse(rep_svg["clean"])
+            self.assertTrue(any("SVG_FORBIDDEN_TAG" in w for w in rep_svg["warnings"]))
+            self.assertTrue(any("SUB_MINIMUM_FONT_PT" in w for w in rep_svg["warnings"]))
+
 
 class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
     def test_compiler_passes_strict_scientific_python_audit(self) -> None:
@@ -1339,6 +1559,23 @@ class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
         )
         self.assertTrue(rep_diag["clean"], msg=json.dumps(rep_diag, indent=2))
         self.assertIsNone(rep_diag["recommended_genre_pivot"])
+
+    def test_statcheck_p_value_recomputation_and_grim_rational_granularity(self) -> None:
+        # GRIM: N=12 integer counts cannot average to 3.45 (41/12=3.4167, 42/12=3.50)
+        self.assertFalse(cmm.check_grim_mean("3.45", 12)["reachable"])
+        self.assertTrue(cmm.check_grim_mean("3.50", 12)["reachable"])
+
+        prose_ok = "Gain was significant (z = 1.96, p = 0.05; F(2, 27) = 4.20, p = 0.026; chi2(1) = 3.84, p = 0.05)."
+        rep_ok = cmm.audit_statistical_prose(prose_ok)
+        self.assertTrue(rep_ok["clean"], msg=json.dumps(rep_ok, indent=2))
+        self.assertEqual(rep_ok["checked_count"], 3)
+
+        # Decision error: t(18) = 1.50 has two-sided p = 0.1509 (> 0.05), NOT p = 0.02!
+        prose_bad = "We observed a strong effect (t(18) = 1.50, p = 0.02)."
+        rep_bad = cmm.audit_statistical_prose(prose_bad)
+        self.assertFalse(rep_bad["clean"])
+        self.assertEqual(rep_bad["issues"][0]["code"], "STATCHECK_DECISION_ERROR")
+        self.assertGreater(rep_bad["issues"][0]["recomputed_p"], 0.14)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 {
   "name": "scientific-ideation",
   "displayName": "Scientific Ideation & Strong Inference",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Stage-0 research problem selection, hypothesis generation, anti-scoop novelty grounding, and rapid falsification suite synthesizing Platt's Strong Inference (1964), Hamming's Attack Vector (1986), Alon's Feasibility-Interest Pareto Frontier (2009), Lipton & Steinhardt's Scholarship Rigor (2018), and Si et al.'s Empirical AI Ideation Guardrails (ICLR 2025).",

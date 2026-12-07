@@ -138,6 +138,8 @@ An Introduction is **not** a literature review:
   1. **Ban `"Little is known about X"`**: Factually dubious and linguistically fuzzy. State **concretely** the missing regime, scale, or mechanism (`"Zero studies have characterized rate constant k1 below 240 K, where secondary pathways dominate"`).
   2. **Ban the "Bizzwidget" Fallacy**: Never pitch your architecture, theory, or tool before establishing the concrete problem and why existing approaches fail (**to sell a solution, first sell the problem**).
   3. **Ban `"Smith (2003) found X"` Researcher-Subject Lists**: Make natural/computational phenomena the grammatical Subject (`"X occurs [cite]"`), *except* when contrasting rival camps (`"While Camp A argues X, Camp B demonstrates Y"`).
+  4. **Ban Naive-Strawman-First & Abstract-Only Novelty Illusions**: Never open your technical pitch by inventing a naive strawman of your own and patching it (makes even strong work look like a low-score incremental patch), and never hide a clean, simple operator behind vague abstract buzzwords without stating its concrete mechanism in the Introduction.
+  5. **`Introduction-Twice` & `>50%` Crisis Compression Diagnostic**: Treat any pre-experiment `Draft 0` Introduction purely as disposable design scaffolding—once real empirical boundaries emerge, rewrite the Introduction clean-slate from scratch. Requiring `>50%` text deletion during late revision signals a fundamental narrative-identity shift (**trigger `Tier-3` Holistic Reconstruction**).
 
 ### C. The Challenge (`THEREFORE` Launchpad)
 - **Questions First, Objectives Second**: Never write `"Our objectives were to measure A and compare B"` (`"we did Y"` without `"to learn X"`).
@@ -146,8 +148,15 @@ An Introduction is **not** a literature review:
 - **Questions vs. Hypotheses**: Use a formal hypothesis when testing whether a causal mechanism exists; keep a direct question when quantifying an unknown rate, regime, or scaling law.
 - **Intellectual Ordering**: Place primary intellectual questions **first** (with strong verbs) and methodological calibration/validation **second**—never order goals chronologically just because calibration ran first!
 
-### D. Action: Methods, Nested `ABT` Results, Visual Symbiosis, & Stats
-- **Methods (`LD` + Named Schemas)**: Never write bare opaque pointers (`"measured as in Lee et al. 2021"`) or uncontextualized parameter dumps; lead with purpose (`"To isolate high-frequency drift [purpose lead], we modified spectral filtering by..."`).
+### D. Action: Methods, Nested `ABT` Results, Benchmark Genre, Visual Symbiosis, & Stats
+- **Methods (`LD` + Pipeline-Sketch 1:1 Module Triad)**:
+  - Sketch the technical pipeline figure *first* and map `Section 3.1..3.K` 1-to-1 to its load-bearing modules (using **assertion-style `So-What` subsection headings** where helpful).
+  - Build each module subsection on the **3-Element Triad**: **(1) Problem-Driven Motivation** (including the **`Negative-Result "Why" Move`** explaining why simpler linear/naive alternatives fail), **(2) Concrete Forward Design** (`Data Structure / Representation` $\to$ strict `Input → Step 1 → Step 2 → Output` execution), and **(3) Measurable Technical Advantage & Primary Trade-Off Knob**.
+- **Benchmark / Dataset & Evaluation Paper Archetype (NeurIPS E&D / ICLR Track)**:
+  - Benchmark papers win via **exposing an unmeasured capability blind spot + reproducible scalable construction + diagnostic insight**—not bolted-on toy heuristics:
+    1. **Construction Paradigm**: Anchor in **Reverse Synthesis** (synthesize from exact ground-truth structures first so labels are unambiguous by construction), **Controlled Severity-Gradient Injection**, or **Multi-Stage Expert QC** (reporting inter-annotator agreement $\kappa$ / ICC). Annotate **exact sample-attrition counts** (`N_raw → QC gate → N_final`) directly on the construction pipeline figure arrows.
+    2. **4-Way Contamination & Difficulty Calibration**: Audit pretraining overlap, **Contamination Laundering** (synthetic items distilled from an already-contaminated frontier LLM!), template memorization, and **hardest-subset calibration** (frontier models `<10%` on the hardest tier at release so the benchmark does not saturate immediately); ship valid **Croissant** metadata when targeting dataset tracks.
+    3. **Disaggregated Evaluation & `Finding X.` Takeaways**: Pair leaderboard tables with **Honest Disaggregation** (where models excel vs. collapse) and close each RQ subsection with a bold **`Finding N.`** callout box stating the counter-intuitive empirical law, concrete effect size, and forward implication.
 - **Nested `ABT` Results & Inculcation (Not Repetition)**:
   - Strictly separate **Data** (first) → **Inference** (direct logical deduction from data) → **Interpretation** (broader synthesis).
   - Avoid turning Results into an `AAA` chronological lab log (`"Next we ran ablation 2, and next we tested dataset 3"`). Structure each subsection as a **nested mini-`ABT`** (`Expectation/Question [AND] → Critical Observation/Contrast [BUT] → Mechanistic Takeaway [THEREFORE]`) that illuminates your Dobzhansky core theme from an orthogonal angle (**inculcation** $\neq$ monotonous repetition).
@@ -180,9 +189,9 @@ An Introduction is **not** a literature review:
 
 ---
 
-## 5. Dealing with Limitations: The `"But, Yes"` Principle
+## 5. Dealing with Limitations & Main-Text Discipline: `"But, Yes"` + Anti-Accretion
 
-Never end on defensive `"Yes, but"` caveats. Address limitations **early, openly, and unapologetically**, constrain claims to what your methods support, and **finish on `"Yes"`**:
+Never end on defensive `"Yes, but"` caveats, and never hand reviewers a gratuitous attack surface (*"unfortunately"`, `"merely"`, `"still lags"`, or smuggled final-paragraph self-negations). Address genuine boundaries **early, openly, and unapologetically** via the **5-Step Claim-Boundary Formula** (`Affected Claim → Unmeasured Boundary → Quantitative Impact → Validated Core That Holds → Concrete Discriminating Next Test`), and enforce **Anti-Accretion Main-Text Discipline** (every reviewer-requested main-text addition must trigger a deletion or SI-demotion check in the same section; keep defensive control checks in the Supplement/Rebuttal rather than bloating main Results):
 
 | Location | When to Use | How to Execute `"But, Yes"` |
 | :--- | :--- | :--- |
@@ -225,10 +234,13 @@ In ML/AI conferences (NeurIPS, ICML, ICLR, CVPR, ACL — strict character caps a
      1. **Direct Point-First Answer (`Sentence 1`)**: State the concrete resolution immediately (*"Yes—evaluating at 70B scale on Dataset D confirms..."* or *"Clarified in Sec. 3.2: Assumption A holds whenever..."*).
      2. **Concrete Evidence / Effect Size**: Compact Booktabs markdown table or exact $\Delta$ metric (never vague `"we observed similar trends"`).
      3. **Exact Manuscript Diff Pointer**: Point to the revised section/table (`"Updated Sec. 4.3 & Appendix C, Table 6"`—ensuring manuscript updates obey **Anti-Patchwork Triage** rather than bolting `"Moreover..."` addenda onto the main text!).
-3. **Handling Reviewer-Suggested "Missing Citations" (`research-literature` Bridge)**:
-   - Run `scholarly-graph-audit` (`resolve` + `citation-audit` / `tex-context`) on every reviewer-suggested reference first: verify its exact setting, assumptions, and publication status, then weave it cleanly into the proper **mechanistic camp** in `Related Work` (using `"But, yes"` framing for scope contrasts).
-4. **Calibrated Tone & `"But, Yes"` Concessions**:
-   - Zero combative phrasing; concede genuine scope boundaries upfront (`"But"`), bound their impact quantitatively, and reaffirm the core validated contribution (`"Yes"`).
+3. **Empirical Rebuttal Persuasion Laws & 3-Way Revision Package Lock**:
+   - **Ban Empty Edit Promises & Future-Work Punts**: OpenReview outcome statistics show that bare promises (*"We will revise the text to clarify..."* without showing the exact new evidence/wording right now) and punting critiques to *"future work"* ($d \approx -0.80$) strongly correlate with **failed** rebuttals. Deliver concrete numbers/edits immediately, and against low-openness harsh reviewers prioritize **`1` minimal decisive experiment** over multi-page verbal debate.
+   - **Persuasion-Blind Self-Check & Goalpost Guard**: Audit `old.tex` vs. `revised.tex` *without* reading your own Rebuttal Letter first—verify the manuscript stands on its own (`lint_manuscript_visuals.py --response-tex response.tex --marked-tex marked.tex` checks verbatim `\RevisedExcerpt{...}` quotes, `clean == strip(marked)`, and equal comment/response counts; tag PDF margins with `\marginpar{\revision{R1.W1}}` when permitted).
+4. **Handling Reviewer-Suggested "Missing Citations" (`research-literature` Bridge)**:
+   - Run `scholarly-graph-audit` (`bib-verify` + `citation-audit`) and `audit_review_and_hedging.py verify-review` on every reviewer-suggested reference first to catch hallucinated reviewer DOIs or papers you already cited, then weave verified references into the proper **mechanistic camp** in `Related Work`.
+5. **Calibrated Tone & `"But, Yes"` Concessions**:
+   - Zero combative phrasing; concede genuine external scope boundaries upfront (`"But"`), bound their impact quantitatively, and reaffirm the core validated contribution (`"Yes"`).
 
 ---
 

@@ -694,6 +694,52 @@ def _audit_call_expression(
                     f"`savefig({first_arg.value!r})` uses lossy JPEG compression; save scientific figures as vector `.pdf`/`.svg` or lossless `.png`.",
                 )
             )
+    out.extend(_audit_scientific_fit_and_plot_kwargs(node, cname, rel_file))
+    return out
+
+
+def _audit_scientific_fit_and_plot_kwargs(
+    node: ast.Call, cname: str, rel_file: str
+) -> list[Finding]:
+    """Checks curve_fit covariance scaling and rotated Matplotlib text anchor mode."""
+    out: list[Finding] = []
+    kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+    if cname.endswith("curve_fit") and "sigma" in kw_map:
+        sig_node = kw_map["sigma"]
+        is_none = isinstance(sig_node, ast.Constant) and sig_node.value is None
+        if not is_none and "absolute_sigma" not in kw_map:
+            out.append(
+                Finding(
+                    rel_file,
+                    node.lineno,
+                    "WARNING",
+                    "curve_fit_missing_absolute_sigma",
+                    "`curve_fit(..., sigma=...)` omits `absolute_sigma=True`, causing SciPy to silently rescale `pcov` by reduced chi-squared.",
+                )
+            )
+    if cname.endswith((".text", ".annotate")) and "rotation" in kw_map and "rotation_mode" not in kw_map:
+        rot_node = kw_map["rotation"]
+        ha_node = kw_map.get("ha") or kw_map.get("horizontalalignment")
+        non_ortho = (
+            isinstance(rot_node, ast.Constant)
+            and isinstance(rot_node.value, (int, float))
+            and abs(float(rot_node.value)) not in {0.0, 90.0}
+        )
+        non_center = (
+            isinstance(ha_node, ast.Constant)
+            and isinstance(ha_node.value, str)
+            and ha_node.value.lower() != "center"
+        )
+        if non_ortho and non_center:
+            out.append(
+                Finding(
+                    rel_file,
+                    node.lineno,
+                    "WARNING",
+                    "rotated_text_missing_anchor_mode",
+                    "Rotated non-centered text omits `rotation_mode='anchor'`, causing labels to drift off anchor and collide with bars/lines.",
+                )
+            )
     return out
 
 

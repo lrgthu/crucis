@@ -1745,15 +1745,19 @@ def verify_bibliography(
             results.append({"key": key, "status": "UNVERIFIED_HALLUCINATION_RISK", "reason": "Empty DOI/eprint/title"})
             continue
 
+        explicit_doi = (f.get("doi") or "").strip()
+        doi_misdirected_title: str | None = None
         resolved = resolve_paper(http, probe)
         clean_in_title = clean_latex_text(f["title"]) if f.get("title") else ""
         if resolved and clean_in_title:
             sim = title_similarity(clean_in_title, resolved.get("title") or "")
+            if explicit_doi and probe == explicit_doi and sim < 0.48:
+                doi_misdirected_title = str(resolved.get("title") or "unrelated work")
             if sim < 0.60:
                 by_title = resolve_paper(http, clean_in_title)
                 if by_title and title_similarity(clean_in_title, by_title.get("title") or "") >= 0.75:
                     resolved = by_title
-                elif sim < 0.45:
+                elif sim < 0.45 and not doi_misdirected_title:
                     resolved = None
         elif not resolved and clean_in_title:
             by_title = resolve_paper(http, clean_in_title)
@@ -1773,10 +1777,19 @@ def verify_bibliography(
             )
             continue
 
-        # Author-surname overlap sanity check when input .bib specifies authors
-        in_surnames = extract_author_surnames(f.get("author", "")) if f.get("author") else set()
+        # Author-surname overlap & 5+ author silent truncation check
+        raw_author_str = f.get("author", "")
+        in_surnames = extract_author_surnames(raw_author_str) if raw_author_str else set()
         res_surnames = extract_author_surnames(resolved.get("authors") or [])
         author_mismatch = bool(in_surnames and res_surnames and not (in_surnames & res_surnames))
+        bib_author_parts = [p.strip() for p in re.split(r"\band\b", raw_author_str, flags=re.IGNORECASE) if p.strip()]
+        has_et_al = "others" in raw_author_str.lower() or "et al" in raw_author_str.lower()
+        canon_author_n = len(resolved.get("authors") or [])
+        truncated_authors = (
+            {"bib_count": len(bib_author_parts), "canonical_count": canon_author_n}
+            if (raw_author_str and not has_et_al and canon_author_n >= 5 and 0 < len(bib_author_parts) < canon_author_n)
+            else None
+        )
 
         cr = check_crossref_integrity(http, resolved["doi"]) if resolved.get("doi") else {}
         is_ret = bool(resolved.get("is_retracted") or cr.get("is_retracted"))
@@ -1796,12 +1809,16 @@ def verify_bibliography(
 
         if is_ret:
             status = "RETRACTED_OR_WITHDRAWN"
+        elif doi_misdirected_title is not None:
+            status = "DOI_TARGET_MISMATCH"
         elif author_mismatch:
             status = "METADATA_AUTHOR_MISMATCH"
         elif orig_was_preprint and resolved.get("is_published_venue") and f.get("title"):
             status = "UPGRADE_AVAILABLE_TO_PUBLISHED"
         elif in_yr_int and resolved.get("year") and abs(in_yr_int - int(resolved["year"])) > 1 and not orig_was_preprint:
             status = "METADATA_YEAR_MISMATCH"
+        elif truncated_authors is not None:
+            status = "TRUNCATED_AUTHOR_LIST"
         elif resolved.get("is_published_venue"):
             status = "VERIFIED_PUBLISHED"
         else:
@@ -1824,6 +1841,8 @@ def verify_bibliography(
             {
                 "key": out_key,
                 "status": status,
+                "doi_misdirected_to_title": doi_misdirected_title,
+                "truncated_author_list": truncated_authors,
                 "has_correction": has_corr,
                 "backfile_year_conflict": backfile_conflict,
                 "crossref_updates": cr.get("updates", []),
