@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-Agent Installer, Global Pinner & Health Check Script for Crucis (scientific-research-skills)
+# Cross-Agent Installer, Global Pinner & Health Check Script for Crucis (https://github.com/lrgthu/crucis)
 # Supports: Antigravity, Gemini CLI, Claude Code, Codex CLI, and Cursor.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ROUTER_BLOCK_FILE="$REPO_ROOT/rules/GLOBAL_RESEARCH_ROUTER.md"
 MANAGED_MARKER=".scientific-research-skills-managed"
-REPO_CANONICAL_URL="https://github.com/lrgthu/scientific-research-skills"
+REPO_CANONICAL_URL="https://github.com/lrgthu/crucis"
 TARGET="antigravity"
 TARGET_EXPLICIT="false"
 MODE="install"
@@ -274,8 +274,8 @@ if not dest_rels or not dest_rels.issubset(allowed_rels):
 
 marker_p = dir_p / marker_name
 if marker_p.is_file():
-    lines = [ln.strip() for ln in marker_p.read_text(encoding="utf-8", errors="ignore").splitlines()]
-    if "scientific-research-skills" in lines:
+    lines = {ln.strip() for ln in marker_p.read_text(encoding="utf-8", errors="ignore").splitlines()}
+    if {"crucis", "scientific-research-skills"} & lines:
         raise SystemExit(0)
 
 pjson = dir_p / "plugin.json"
@@ -284,7 +284,8 @@ if pjson.is_file():
         meta = json.loads(pjson.read_text(encoding="utf-8"))
     except Exception:
         raise SystemExit(1)
-    if meta.get("name") == expected_name and meta.get("repository") == repo_url:
+    known_repos = {repo_url, "https://github.com/lrgthu/scientific-research-skills"}
+    if meta.get("name") == expected_name and meta.get("repository") in known_repos:
         raise SystemExit(0)
     raise SystemExit(1)
 
@@ -363,7 +364,7 @@ atomic_sync_dir() {
   cp -R "$src_dir" "$stage_dir"
   find "$stage_dir" -name "__pycache__" -type d -prune -exec rm -rf {} +
   prepare_staged_runtime_dir "$label" "$stage_dir"
-  printf "scientific-research-skills\n" > "$stage_dir/$MANAGED_MARKER"
+  printf "crucis\nscientific-research-skills\n" > "$stage_dir/$MANAGED_MARKER"
 
   BACKUP_RESTORE_PAIRS+=("$backup_dir|$final_dir")
   if [[ -e "$final_dir" || -L "$final_dir" ]]; then

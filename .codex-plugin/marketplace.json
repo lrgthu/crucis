@@ -1,9 +1,9 @@
 {
-  "name": "scientific-research-skills",
+  "name": "crucis",
   "displayName": "Crucis — Scientific Research Skills",
   "version": "1.0.0",
   "license": "MIT",
-  "repository": "https://github.com/lrgthu/scientific-research-skills",
+  "repository": "https://github.com/lrgthu/crucis",
   "description": "Crucis: End-to-end Stage 0–3 Strong-Inference scientific research skills, 2 read-only isolated subagents + 1 Artifact-First synthesizer, and Area-Chair AI-review triage.",
   "skills": [
     {

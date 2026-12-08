@@ -6,7 +6,7 @@
     "name": "lrgthu",
     "url": "https://github.com/lrgthu"
   },
-  "repository": "https://github.com/lrgthu/scientific-research-skills",
+  "repository": "https://github.com/lrgthu/crucis",
   "description": "Stage-0 research problem selection, competing-hypothesis framing, anti-scoop novelty grounding, reviewer murder-board pre-mortem, and 1–4h crucial falsification experiment design synthesizing Platt (1964), Hamming (1986), Alon (2009), Lipton & Steinhardt (2018), and Si et al. (ICLR 2025).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Offline deterministic regression test suite for scientific-research-skills.
+r"""Offline deterministic regression test suite for Crucis (https://github.com/lrgthu/crucis).
 
 Covers:
 1. Plugin & Skill manifest validity (plugin.json, marketplace.json, SKILL.md YAML frontmatter, zero hardcoded user paths)
@@ -144,13 +144,18 @@ class TestPluginAndSkillManifests(unittest.TestCase):
 
     def test_always_on_plugin_rules_stay_compact_and_versions_sync(self) -> None:
         marketplace = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(marketplace["name"], "crucis")
         self.assertEqual(marketplace["metadata"]["version"], "1.0.0")
+        codex_mp = json.loads((REPO_ROOT / ".codex-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(codex_mp["name"], "crucis")
+        self.assertEqual(codex_mp["repository"], "https://github.com/lrgthu/crucis")
         mp_versions = {entry["name"]: entry["version"] for entry in marketplace["plugins"]}
         total_rule_bytes = 0
         for pdir in (REPO_ROOT / "plugins").iterdir():
             if not pdir.is_dir():
                 continue
             pjson = json.loads((pdir / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(pjson["repository"], "https://github.com/lrgthu/crucis")
             self.assertEqual(
                 mp_versions.get(pjson["name"]),
                 pjson["version"],

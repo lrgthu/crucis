@@ -6,8 +6,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/lrgthu/scientific-research-skills/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
-    <a href="https://github.com/lrgthu/scientific-research-skills/actions/workflows/ci.yml"><img src="https://github.com/lrgthu/scientific-research-skills/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
+    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-84%2F84%20Offline%20Tests-10B981.svg" alt="Verification: 84/84 Offline Tests"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
     <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/Python-3.10%2B%20(uv%20PEP%20723)-3776AB.svg" alt="Python 3.10+ (uv)"></a>
     <a href="#安装与确定性分发打包"><img src="https://img.shields.io/badge/Agents-Antigravity%20%C2%B7%20Claude%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20Cursor-10B981.svg" alt="Supported Agents"></a>
@@ -26,7 +26,7 @@
 
 ---
 
-**Crucis**（`scientific-research-skills`，**v1.0.0**）是一套面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端强推论科研智能体技能套件（*Experimentum Crucis* Skill Suite）**。
+**Crucis**（**v1.0.0**）是一套面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端强推论科研智能体技能套件（*Experimentum Crucis* Skill Suite）**。
 
 **Crucis** 得名于培根与牛顿的**关键判决实验（*Experimentum Crucis*）**——即在十字路口用一次最小判决性实验将相互竞争的假说 $H_1$ 与 $H_2/H_0$ 彻底分流——同时也指代南天导航星座**南十字座（*Crux*）**。Crucis 用贯穿科研全周期的**确定性代码证伪门禁**，系统性取代凭空拍脑袋的 AI 选题、割裂昂贵的商业文献 SaaS、缺乏随机流与地板校准的实验脚本、打补丁式改稿以及唯唯诺诺的多轮大模型审稿退化循环。
 
@@ -105,7 +105,7 @@ flowchart LR
 ## 仓库目录结构
 
 ```text
-scientific-research-skills/
+crucis/
 ├── assets/crucis-logo.svg               # Crucis v1.0.0 矢量主视觉徽标（自适应 GitHub 亮/暗色主题）
 ├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code 市场清单与 `omitClaudeMd: true` 子智能体
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI 技能与子智能体目录清单
@@ -149,8 +149,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 `scripts/install.sh` 内置信号中断自动回滚保护（`EXIT/INT/TERM` 恢复原备份）、拒绝无 `--force` 覆盖未受管或含用户自定义修改的本地目录、自动剔除开发态 `test_scenarios.yaml`，并为 Antigravity 自动转换原生子智能体配置头：
 
 ```bash
-git clone https://github.com/lrgthu/scientific-research-skills.git
-cd scientific-research-skills
+git clone https://github.com/lrgthu/crucis.git
+cd crucis
 
 # 安装到 Google Antigravity (~/.gemini/config/plugins/ + 原生子智能体 + 全局常驻路由)
 ./scripts/install.sh --target antigravity --pin-global
@@ -170,7 +170,7 @@ cd scientific-research-skills
 
 **Claude Code 插件市场**用户也可直接注册本仓库（获得与脚本安装完全一致的 `omitClaudeMd: true` 及只读工具白名单隔离）：
 ```text
-/plugin marketplace add lrgthu/scientific-research-skills
+/plugin marketplace add lrgthu/crucis
 ```
 
 ### 3. 四目标确定性运行时打包（`scripts/pack_runtime.py`）

@@ -6,7 +6,7 @@
     "name": "lrgthu",
     "url": "https://github.com/lrgthu"
   },
-  "repository": "https://github.com/lrgthu/scientific-research-skills",
+  "repository": "https://github.com/lrgthu/crucis",
   "description": "Stage-1 open-stack scholarly literature intelligence: seed-to-lineage mapping (ResearchRabbit/Litmaps), interactive HTML citation maps, verbatim citation context & retraction auditing (Scite + Crossref Retraction Watch + arXiv LaTeX \\cite{} parser), multi-hop deep recall & parallel arXiv LaTeX/full-text evidence matrices (Undermind + Elicit), and zero-hallucination .bib & OpenReview verification.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

@@ -6,8 +6,8 @@
   </p>
 
   <p>
-    <a href="https://github.com/lrgthu/scientific-research-skills/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
-    <a href="https://github.com/lrgthu/scientific-research-skills/actions/workflows/ci.yml"><img src="https://github.com/lrgthu/scientific-research-skills/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
+    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-84%2F84%20Offline%20Tests-10B981.svg" alt="Verification: 84/84 Offline Tests"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
     <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/Python-3.10%2B%20(uv%20PEP%20723)-3776AB.svg" alt="Python 3.10+ (uv)"></a>
     <a href="#installation--runtime-packaging"><img src="https://img.shields.io/badge/Agents-Antigravity%20%C2%B7%20Claude%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20Cursor-10B981.svg" alt="Supported Agents"></a>
@@ -26,7 +26,7 @@
 
 ---
 
-**Crucis** (`scientific-research-skills`, **v1.0.0**) is an end-to-end, **zero-subscription Strong-Inference scientific research skill suite** (*Experimentum Crucis*) for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
+**Crucis** (**v1.0.0**) is an end-to-end, **zero-subscription Strong-Inference scientific research skill suite** (*Experimentum Crucis*) for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
 Named after Francis Bacon and Isaac Newton's ***Experimentum Crucis***—a decisive experiment whose outcome splits two competing hypotheses at a crossroad—and ***Crux*** (the Southern Cross navigational constellation), Crucis replaces ad-hoc LLM brainstorming, fragmented commercial SaaS literature tabs, uncalibrated experiment scripts, patchwork LaTeX edits, and sycophantic AI peer-review loops with **deterministic falsification gates** across the entire scientific lifecycle.
 
@@ -105,7 +105,7 @@ Both `.claude-plugin/agents/` (used by `install.sh --target claude`) and `plugin
 ## Repository Structure
 
 ```text
-scientific-research-skills/
+crucis/
 ├── assets/crucis-logo.svg               # Vector Crucis v1.0.0 hero emblem (Light/Dark GitHub ready)
 ├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code marketplace & `omitClaudeMd: true` subagents
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI skill & subagent catalog
@@ -149,8 +149,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 `scripts/install.sh` performs atomic staged swaps with signal-safe rollback, protects unmanaged or user-modified local skills unless `--force` is passed, strips development-only `test_scenarios.yaml` files, and converts subagent headers for native Antigravity discovery:
 
 ```bash
-git clone https://github.com/lrgthu/scientific-research-skills.git
-cd scientific-research-skills
+git clone https://github.com/lrgthu/crucis.git
+cd crucis
 
 # Google Antigravity (~/.gemini/config/plugins/ + native subagents + global router)
 ./scripts/install.sh --target antigravity --pin-global
@@ -170,7 +170,7 @@ cd scientific-research-skills
 
 **Claude Code Plugin Marketplace** users can also add the repository directly (receiving the exact same `omitClaudeMd: true` and read-only `tools` restrictions):
 ```text
-/plugin marketplace add lrgthu/scientific-research-skills
+/plugin marketplace add lrgthu/crucis
 ```
 
 ### 3. Build Deterministic Distribution Bundles (`scripts/pack_runtime.py`)

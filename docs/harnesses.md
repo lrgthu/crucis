@@ -1,6 +1,6 @@
 # Crucis — Cross-Harness Runtime & Subagent Isolation Guide
 
-**`Crucis`** (`v1.0.0`, repository `lrgthu/scientific-research-skills`) runs natively across **Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**. Every Python CLI uses inline PEP 723 dependencies via `uv run` and requires zero subscription SaaS APIs.
+**`Crucis`** (`v1.0.0`, repository `lrgthu/crucis`) runs natively across **Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**. Every Python CLI uses inline PEP 723 dependencies via `uv run` and requires zero subscription SaaS APIs.
 
 ## 1. Host Subagent & Anti-Spoiler Matrix
 

@@ -13,4 +13,4 @@ Claude Code loads workspace `CLAUDE.md` files into subagents by default unless s
 ## 2. Installation & Marketplace Usage
 
 - **CLI Installer**: Run `./scripts/install.sh --target claude --pin-global` to sync all 7 skills into `~/.claude/skills/`, install the 3 `crucis-*` subagents into `~/.claude/agents/`, and pin the Stage `0 -> 3` research router into `~/.claude/CLAUDE.md`.
-- **Plugin Marketplace**: Register directly via `/plugin marketplace add lrgthu/scientific-research-skills`.
+- **Plugin Marketplace**: Register directly via `/plugin marketplace add lrgthu/crucis`.

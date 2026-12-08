@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Deterministic allowlist runtime packager for Crucis (scientific-research-skills).
+r"""Deterministic allowlist runtime packager for Crucis (https://github.com/lrgthu/crucis).
 
 Builds byte-reproducible directory bundles and `.zip` archives for:
 - `antigravity`: Full 5-plugin suite (`plugins/*`, native subagent frontmatter) + `rules/GLOBAL_RESEARCH_ROUTER.md`

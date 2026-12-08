@@ -6,7 +6,7 @@
     "name": "lrgthu",
     "url": "https://github.com/lrgthu"
   },
-  "repository": "https://github.com/lrgthu/scientific-research-skills",
+  "repository": "https://github.com/lrgthu/crucis",
   "description": "Stage-2 reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including research repository scaffolding and an AST-based scientific Python static auditor.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
