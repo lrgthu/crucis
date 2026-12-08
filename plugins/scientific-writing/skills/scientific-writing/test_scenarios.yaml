@@ -1,0 +1,39 @@
+skill: scientific-writing
+version: "3.0.0"
+scenarios:
+  - id: preregistration_reconciliation_and_floor_meltdown_pivot
+    title: Reconcile Stage-0 pre-registration against Stage-3 metrics and trigger Cloud Pivot on floor failure
+    prompt: "Compile metrics_macros.tex and check pre-registration alignment against ideas_spec.json before drafting."
+    expected_cli_or_agent: "compile_manuscript_metrics.py"
+    required_patterns:
+      - "check-prereg"
+      - "compile"
+      - "--strict"
+      - "scientific-figures/SKILL\\.md"
+    forbidden_patterns:
+      - "hide worse-than-random primary metric in footnote"
+      - "silently drop compute_matched_baseline"
+
+  - id: blind_pdf_pack_paraphrase_first_and_anti_spoiler
+    title: Stage isolated pure-PDF blind referee pack with Paraphrase-First naive comprehension gate
+    prompt: "Stage an isolated blind-PDF review pack for our compiled manuscript and run a cold-start referee check."
+    expected_cli_or_agent: "srs-blind-referee"
+    required_patterns:
+      - "--stage-blind-pdf-pack"
+      - "0A\\. What This Paper Claims"
+      - "0B\\. How the Baseline, Proposed Operator & Evaluation Protocol Work"
+      - "omitClaudeMd: true|fork_context: false"
+    forbidden_patterns:
+      - "pass main\\.tex and AGENTS\\.md to blind referee"
+
+  - id: finding_first_prose_visual_symbiosis
+    title: Lead sentences with empirical findings in Topic rather than pointer-topic cliches
+    prompt: "Revise the Results section to integrate Table 1 and Figure 2 cleanly without AI-slop phrasing."
+    expected_cli_or_agent: "lint_manuscript_visuals.py"
+    required_patterns:
+      - "--strict"
+      - "Companion Table"
+    forbidden_patterns:
+      - "Figure 2 shows that"
+      - "Table 1 summarizes"
+      - "delve into the intricate tapestry"

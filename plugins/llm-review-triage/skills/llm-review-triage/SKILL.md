@@ -20,7 +20,7 @@ description: >-
 | Step | Reference to Read | CLI Command |
 | :--- | :--- | :--- |
 | **0. Fact-check raw AI review citations/quotes** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" verify-review review.md --tex paper_dir --bib refs.bib --strict` |
-| **1. Scaffold & validate 2-stage triage ledger** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" init-ledger ./reviews/ledger.json` (alias `init-template`) $\to$ `summarize-ledger ./reviews/ledger.json --markdown-out ./reviews/brief.md --strict` |
+| **1. Scaffold & validate 2-stage triage ledger** | [lrm-critic-pathologies-and-ac-triage.md](./references/lrm-critic-pathologies-and-ac-triage.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" init-ledger ./reviews/ledger.json` (alias `init-template`) $\to$ `summarize-ledger ./reviews/ledger.json [--prev-ledger ./reviews/round1.json] --markdown-out ./reviews/brief.md --strict` |
 | **2. Audit post-edit prose diff & invariants** | [anti-hedging-and-soul-preservation.md](./references/anti-hedging-and-soul-preservation.md) | `uv run "<SKILL_DIR>/scripts/audit_review_and_hedging.py" diff-audit before.tex after.tex --lock-invariants --strict` |
 
 *(Write outputs to workspace subdirectories or your session scratch directory—never `/tmp`.)*
@@ -48,7 +48,11 @@ Run `verify-review` first to catch fabricated reviewer `Author (Year)` citations
 3. **Q3 — External Scope & Genre Immunity**: Was this external boundary already disclosed honestly without Abstract overclaiming (`LIMITATION_BOOMERANG`), or does it violate our genre (`GENRE_MISMATCH`)?
 4. **Q4 — First-Order Causal Flip Test**: Is there a `>10%` chance this reverses a primary conclusion, rather than measure-zero overthinking (`OVERTHINKING_NITPICK`)?
 5. **Q5 — Soul & ROI Gate**: Does fixing it yield high `Signal / (Compute + Prose Cost)` without blunting the `kABT` (`LOW_ROI_SCOPE_CREEP` / `DEFENSIVE_HEDGING_TRAP`)?
-- **Ledger `critical_audit` Mapping**: Record Q1 & Q2 in `factual_premise_verified`, Q3 in `not_already_disclosed_or_out_of_scope`, and Q4 & Q5 in `first_order_impact_verified` (plus explanatory `rationale`). Failed any Q1–Q5 $\to$ `survives_scrutiny = false`, `pathology = "<primary_pathology_code>"`, `bucket = "REJECTED_AT_AUDIT"`, `planned_action = "None"` (**zero manuscript edits**).
+- **Ledger `critical_audit`, Anchor & Comprehension Laws**:
+  1. Record `manuscript_fact_check` (Q1), `premise_validity_challenge` (Q2/Q3), `first_order_impact` (Q4/Q5), and boolean `survives_scrutiny`. Failed any Q1–Q5 $\to$ `survives_scrutiny = false`, `pathology_tag = "<CODE>"`, `bucket = "REJECTED_AT_AUDIT"`, `planned_action = "None (0 edits)."`.
+  2. **Do Not Contest a Comprehension Gap (`ILLEGAL_CONTEST_OF_COMPREHENSION_GAP`)**: If a cold-start referee's Step-0 paraphrase misunderstood the claim or protocol (`pathology_tag = "COMPREHENSION_GAP"`), resolve via `CLARIFY_STRUCTURALLY` or `PIVOT_GENRE_OR_THESIS`—never reject at audit.
+  3. **Verifiable In-Manuscript Anchor on `CONTEST` (`UNANCHORED_CONTEST_REJECTION`) & `ESCALATE_TO_AUTHOR`**: Contesting a factual critique (`PHANTOM_OR_MISREAD` / `disposition = "CONTEST"`) requires a non-empty in-manuscript `manuscript_evidence_anchor` (`Section/Eq./Table/Fig./Line`). If refuting facts live outside the manuscript, set `bucket = "ESCALATE_TO_AUTHOR"` with the decision question in `planned_action`.
+  4. **Cross-Round `Settled / Fixed / Churn` State Machine (`--prev-ledger`)**: Tracks `Settled` rejections (`REOPENED_SETTLED_FINDING`), recurring `Fixed` scopes (`UNRESOLVED_PRIOR_FIX`), and blocks flip-flop demands reversing a prior round's applied fix (`CROSS_ROUND_CHURN_DETECTED` $\to$ escalate via `ESCALATE_TO_AUTHOR`).
 
 ### Stage B: Surgical Resolution for Survivors Only (`survives_scrutiny = true`)
 1. **Assign Surviving Bucket**:

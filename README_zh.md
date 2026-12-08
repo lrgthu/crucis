@@ -9,7 +9,7 @@
 
 面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端科研智能体技能套件（Skill Suite）**。
 
-当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`11` 个基于 `uv` 的零配置 Python CLI、`1` 个出版级 Matplotlib 辅助模块与 `1` 个并行证据抽取工作流模板）：
+当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`3` 个无剧透只读子智能体、`12` 个基于 `uv` 的零配置 Python CLI + `1` 个确定性运行时打包器、`1` 个出版级 Matplotlib 辅助模块与 `1` 个并行证据抽取工作流模板）：
 
 ```text
 原始好奇心 / 种子论文 / 实验反常现象
@@ -17,8 +17,8 @@
  ├──► [0. scientific-ideation]   （Stage 0：选题品味、强推论竞争假说与快速证伪预检）
  │     └── scientific-ideation:
  │          • Hamming 破局抓手（Attack Vector）与 Alon 二维「可行性 × 知识增量」帕累托前沿筛选
- │          • Platt 强推论双竞争假说（H1 vs. H2/H0）与 AI 选题七大翻车防御（Si et al. ICLR 2025）
- │          • 精确算子 + 等算力极简基线 + <=4h 关键证伪实验（Kill Condition）+ 迷雾转向预案（`lint_research_ideas.py`）
+ │          • Platt 强推论双竞争假说（H1 vs. H2/H0）、TRIZ 假妥协 vs. 理论不变量边界校验与 AI 选题七大翻车防御（Si et al. ICLR 2025）
+ │          • 精确算子 + 等算力极简基线 + <=4h 关键证伪实验（Kill Condition）+ 迷雾转向预案（`lint_research_ideas.py`, `research_status.py`）
  │
  ├──► [1. research-literature]   （Stage 1：100% 开源学术图谱与源码级证据层 —— 零商业订阅）
  │     ├── scholarly-graph-audit:
@@ -28,7 +28,7 @@
  │     │    • 零幻觉 .bib 核验器（拦截伪造引用、预警撤稿论文、预印本自动升级正式发表版）
  │     └── literature-evidence-workflow:
  │          • 多视角迭代深挖检索与正/负种子滚雪球收敛协议（吸收 Undermind 方法论）
- │          • 本地 arXiv .tar.gz LaTeX 源码解包 + 并行子智能体结构化证据矩阵（吸收 Elicit）
+ │          • 本地 arXiv .tar.gz LaTeX 源码解包 + 只读并行子智能体结构化证据矩阵（`srs-evidence-extractor` / `srs-synthesizer` / `not_run != 0 findings`）
  │
  ├──► [2. scientific-computing]  （Stage 2：可复现科学计算工程与 Google 规范科研 Python）
  │     └── scientific-computing:
@@ -42,8 +42,8 @@
        │    • 反向文献按需联动（写 Intro/Related Work、H1->H2 主线转向及定稿 .bib 核验时自动拉起 [1]，纯润色走零延迟快车道）
        │    • 反补丁全局复盘重写协议（新实验迭代后零数据/公式/引文退化的整体重构）
        │    • 叙事光谱诊断（Olson `AAA/ABT/DHY`）、Dobzhansky 核心母题、`iABT->cABT->kABT` 浓缩、阴性结果重构与学术报告编排
-       │    • 全文 `P1/P2` 协议、随机/零参数硬地板体裁熔断、$t=0$ 尺度对称与公式—正文概念双向锁（`compile_manuscript_metrics.py`）
-       │    • 多根 `Companion Table~S*` 跨表语义核验、同列更优基线扫描与异构纯 PDF 盲审隔离打包（`lint_manuscript_visuals.py`）
+       │    • Stage 0 -> Stage 3 预注册漂移对账（`check-prereg`）、全文 `P1/P2` 协议、随机/零参数硬地板体裁熔断与 $t=0$ 尺度/概念双向锁（`compile_manuscript_metrics.py`）
+       │    • 多根 `Companion Table~S*` 跨表语义核验、同列更优基线扫描与 `Paraphrase-First` 无剧透纯 PDF 盲审（`srs-blind-referee`, `lint_manuscript_visuals.py`）
        │    • 宏观叙事结构（Schimel OCAR / 预示型 OCAR / 基金 ABDCE / Nature LDR / 沙漏对称 / Rebuttal 回复）
        │    • 读者预期句法力学（Gopen & Swan Topic -> 强动作动词 -> Stress 闭合 + SCFL + De-Slop 去 AI 腔）
        └── scientific-figures:
@@ -54,8 +54,8 @@
 
  [独立按需插件: llm-review-triage] （插件自身 0 常驻规则文件 —— 仅在面对外部大模型审稿意见或调用 `/llm-review-triage` 时激活）
   └── llm-review-triage:
-       • Pre-Gate -1 附表反证掀桌预检 + 灵魂锚点锁死 + 诚实外部局限回旋镖免疫（严禁拿附表免责声明掩盖主线自相矛盾）
-       • 多轮收敛门禁（Round 1 实质采纳 -> Round 2 仅限客观 Bug -> Round >= 3 硬停损，保留致命证伪熔断豁免）+ 中英双语防御性限定词与补丁疤痕 Diff 审计（`audit_review_and_hedging.py`）
+       • Pre-Gate -1 附表反证掀桌预检 + 灵魂锚点锁死 + 读者理解鸿沟（`COMPREHENSION_GAP`）不可抗辩规则 + `CONTEST` 正文证据锚点与 `ESCALATE_TO_AUTHOR` 升级分流
+       • 跨轮 `Settled / Fixed / Churn` 状态机（`--prev-ledger` 拦截多轮翻烧饼退改）+ Round >= 3 硬停损 + 中英双语防御性限定词 Diff 审计（`audit_review_and_hedging.py`）
 ```
 
 ---
@@ -76,29 +76,31 @@
 
 ```text
 scientific-research-skills/
-├── .claude-plugin/marketplace.json      # Claude Code 插件市场清单
+├── .claude-plugin/{marketplace.json, agents/srs-*.md} # Claude Code 市场清单与 `omitClaudeMd: true` 只读子智能体适配层
+├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI 技能与子智能体目录清单
+├── docs/{harnesses.md, claude.md, codex.md} # 跨运行时子智能体防剧透隔离与 Artifact-First 交付指南
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # 可选全局常驻 Stage 0–3 科研路由 (--pin-global)
-├── scripts/install.sh                   # 跨宿主安装脚本 (antigravity | claude | codex | gemini | cursor | all)
+├── scripts/{install.sh, pack_runtime.py}# 跨宿主安装脚本与确定性白名单 ZIP 打包器
 └── plugins/
     ├── scientific-ideation/             # Plugin 0: 选题品味、强推论与帕累托筛选
     │   ├── plugin.json · rules/AGENTS.md
-    │   └── skills/scientific-ideation/{SKILL.md, references/*, scripts/lint_research_ideas.py}
+    │   └── skills/scientific-ideation/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{lint_research_ideas.py, research_status.py}}
     ├── research-literature/             # Plugin 1: 学术引文图谱、撤稿审计与源码证据矩阵
-    │   ├── plugin.json · rules/AGENTS.md
+    │   ├── plugin.json · rules/AGENTS.md · agents/{srs-evidence-extractor.md, srs-synthesizer.md}
     │   └── skills/
-    │       ├── scholarly-graph-audit/{SKILL.md, scripts/{scholarly_graph.py, render_citation_map.py}}
-    │       └── literature-evidence-workflow/{SKILL.md, references/*, scripts/{unpack_paper_corpus.py, compile_evidence_matrix.py}}
+    │       ├── scholarly-graph-audit/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, scripts/{scholarly_graph.py, render_citation_map.py}}
+    │       └── literature-evidence-workflow/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{unpack_paper_corpus.py, compile_evidence_matrix.py}}
     ├── scientific-computing/            # Plugin 2: 可复现科学计算与 Google 规范 Python
     │   ├── plugin.json · rules/AGENTS.md
-    │   └── skills/scientific-computing/{SKILL.md, references/*, scripts/{scaffold_research_project.py, audit_scientific_python.py}}
+    │   └── skills/scientific-computing/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{scaffold_research_project.py, audit_scientific_python.py}}
     ├── scientific-writing/              # Plugin 3: 学术论文架构重构与出版级图表工程
-    │   ├── plugin.json · rules/AGENTS.md
+    │   ├── plugin.json · rules/AGENTS.md · agents/srs-blind-referee.md
     │   └── skills/
-    │       ├── scientific-writing/{SKILL.md, references/*, scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}}
-    │       └── scientific-figures/{SKILL.md, references/*, resources/publication_rcparams.py, scripts/figure_asset_atlas.py}
+    │       ├── scientific-writing/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}}
+    │       └── scientific-figures/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, resources/publication_rcparams.py, scripts/figure_asset_atlas.py}
     └── llm-review-triage/               # 独立按需插件: AI 外审意见 Area-Chair 分诊与护魂盾
         ├── plugin.json                  # (无 rules/AGENTS.md -> 插件自身 0 常驻规则文件)
-        └── skills/llm-review-triage/{SKILL.md, references/*, scripts/audit_review_and_hedging.py}
+        └── skills/llm-review-triage/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/audit_review_and_hedging.py}
 ```
 
 ---
@@ -106,7 +108,7 @@ scientific-research-skills/
 ## 安装方式
 
 ### 前置依赖：`uv`
-所有 11 个独立 Python CLI 脚本均采用 [PEP 723](https://peps.python.org/pep-0723/) 内联依赖声明，通过 `uv` 自动隔离运行，无需手动建虚拟环境或 `pip install`（`evidence_matrix_workflow_template.py` 专供支持 `run_workflow` 的宿主并行编排调用）：
+所有 12 个独立技能 Python CLI 脚本（外加 `scripts/pack_runtime.py` 运行时打包器）均采用 [PEP 723](https://peps.python.org/pep-0723/) 内联依赖声明，通过 `uv` 自动隔离运行，无需手动建虚拟环境或 `pip install`（`evidence_matrix_workflow_template.py` 专供支持 `run_workflow` 的宿主并行编排调用；跨宿主子智能体防剧透隔离参数详见 [docs/harnesses.md](./docs/harnesses.md)）：
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
@@ -178,23 +180,25 @@ SCICOMP_CLI="plugins/scientific-computing/skills/scientific-computing/scripts"
 uv run "$SCICOMP_CLI/scaffold_research_project.py" ./my-experiment --author "Your Lab"
 uv run "$SCICOMP_CLI/audit_scientific_python.py" --strict ./my-experiment
 
-# 6. 第 0 环候选 Idea 强推论完整性校验、反黑话扫描与 Alon 帕累托决策表生成
-IDEATION_CLI="plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
-uv run "$IDEATION_CLI" --init-template ./ideation/candidate_ideas.json
-uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json --markdown-out ./ideation/ideation_murder_board.md --strict
+# 6. 工作区全生命周期阶段自动探测 + 第 0 环候选 Idea 强推论/TRIZ 校验与 Alon 帕累托决策表生成
+IDEATION_DIR="plugins/scientific-ideation/skills/scientific-ideation/scripts"
+uv run "$IDEATION_DIR/research_status.py" . --markdown
+uv run "$IDEATION_DIR/lint_research_ideas.py" --init-template ./ideation/candidate_ideas.json
+uv run "$IDEATION_DIR/lint_research_ideas.py" ./ideation/candidate_ideas.json --markdown-out ./ideation/ideation_murder_board.md --strict
 
-# 7. 独立外审意见原文/引文核查、Area-Chair 分诊与改稿前后“防免责声明体”中英双语 Diff 审计
+# 7. 独立外审意见原文/引文核查、Area-Chair 分诊（多轮传 --prev-ledger 防翻烧饼）与改稿前后中英双语 Diff 审计
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
 uv run "$TRIAGE_CLI" verify-review ./reviews/llm_review.md --tex ./manuscript --bib references.bib --strict
 uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --lock-invariants --strict
 
-# 8. 单源结果编译 LaTeX \Metric{...} 宏、统计检验 statcheck/GRIM、图表资产路由/渲染审计与全文静态门禁
+# 8. Stage 0 -> Stage 3 预注册对账、单源编译 LaTeX \Metric{...} 宏、statcheck/GRIM、图表路由与纯 PDF 盲审隔离打包
 METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
 uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+uv run "$METRICS_CLI" check-prereg ./ideation/candidate_ideas.json ./results/metrics_registry.json --candidate-id idea_1_mechanism --tex ./manuscript --strict
 uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict
 uv run "$METRICS_CLI" statcheck ./manuscript --check-grim --strict
 uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json

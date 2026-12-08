@@ -1,0 +1,6 @@
+interface:
+  display_name: "Scholarly Graph Audit"
+  short_description: "Map citation lineages, audit retractions, and verify .bib"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.svg"
+  brand_color: "#0EA5E9"

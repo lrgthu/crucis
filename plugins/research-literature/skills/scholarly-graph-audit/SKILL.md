@@ -13,7 +13,7 @@ description: >-
 Operates a **100% open scholarly graph stack** (Semantic Scholar Graph + SPECTER2, OpenAlex, Crossref + Retraction Watch, OpenReview API v2, and arXiv `.tar.gz`/single-`.tex` LaTeX source parsing) backed by a 7-day SQLite HTTP cache (`~/.cache/research-literature/http_cache.sqlite3`; pass `--no-cache` for pure in-memory zero-disk runs).
 
 - **Works Keyless Out of the Box**: Scripts load `~/.env` only (never untrusted `./.env`) and fall back across Semantic Scholar $\to$ OpenAlex $\to$ Crossref (DOI) $\to$ arXiv $\to$ OpenReview API v2 when public pools throttle. Never block on unset keys, and never print secret values from `~/.env`.
-- **Script Root**: Set `SCRIPT_DIR="<SKILL_DIR>/scripts"` and write outputs to `./literature/` or your session scratch directory (**never `/tmp`**).
+- **Script Root & `Artifact-First` Delivery**: Set `SCRIPT_DIR="<SKILL_DIR>/scripts"` and write JSON/HTML/`.bib` outputs directly to `./literature/` or your session scratch directory (**never `/tmp`**), reporting concise summary counts and clickable paths rather than dumping raw BibTeX or JSON blobs into chat.
 
 ---
 

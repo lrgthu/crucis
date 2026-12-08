@@ -70,6 +70,28 @@ BUZZWORD_SLOP_RE = re.compile(
     re.IGNORECASE,
 )
 
+THEORETICAL_IMPOSSIBILITY_RE = re.compile(
+    r"\b(?:violat(?:e|es|ing)|break(?:s|ing)?|circumvent(?:s|ing)?|bypass(?:es|ing)?|"
+    r"exceed(?:s|ing)?|beat(?:s|ing)?|overcom(?:e|es|ing))\s+(?:the\s+|universal\s+)?"
+    r"(?:shannon(?:'s)?\s+(?:capacity|limit|bound)|fano(?:'s)?\s+(?:inequality|bound)|"
+    r"data[- ]processing\s+inequality|bayes(?:[- ]optimal)?\s+(?:error|risk|bound|limit)|"
+    r"cram[eé]r[- ]rao\s+(?:lower\s+)?bound|no[- ]free[- ]lunch(?:\s+theorem)?|"
+    r"heisenberg(?:'s)?\s+uncertainty|second\s+law\s+of\s+thermodynamics|halting\s+problem)\b",
+    re.IGNORECASE,
+)
+
+COMPROMISE_TENSION_RE = re.compile(
+    r"(?:\b(?:vs\.?|versus|without|while|against|trade[- ]?off|at\s+fixed|at\s+matched)\b|"
+    r"<->|↔|牺牲|兼顾|同时|矛盾|权衡)",
+    re.IGNORECASE,
+)
+
+PRESCRIPTIVE_LIABILITY_ARCHETYPES = frozenset({
+    "prescriptive_method",
+    "algorithmic_mechanism",
+    "systems_or_regime_shift",
+})
+
 STOPWORDS = frozenset({
     "the",
     "and",
@@ -120,6 +142,12 @@ _STARTER_TEMPLATE: dict[str, Any] = {
                 "Layerwise key matrices exhibit rapid singular-value decay while "
                 "hard eviction zeroes out low-score orthogonal directions."
             ),
+            "false_compromise_targeted": (
+                "Multi-hop dormant-key recall vs. fixed per-token KV memory footprint"
+            ),
+            "secondary_liabilities": [
+                "Adds O(r * d_k) Frequent-Directions sketch update cost on evicted blocks and degrades when evicted keys approach isotropic white noise."
+            ],
             "competing_hypotheses": [
                 "H1 (Dormant Subspace Loss): Recall drops because evicted tokens carry unique key directions queried only at hop >= 2.",
                 "H2 (Logit Entropy Dilution): Recall drops from softmax denominator growth even when exact keys remain in cache.",
@@ -168,6 +196,10 @@ _STARTER_TEMPLATE: dict[str, Any] = {
                 "Exact counterfactual cache injection separates missing-key errors "
                 "from attention-score calibration errors without retraining."
             ),
+            "false_compromise_targeted": "No false compromise detected",
+            "secondary_liabilities": [
+                "Requires bridge-token ground-truth annotations on controlled multi-hop slices; diagnostic probe rather than a deployment compressor."
+            ],
             "competing_hypotheses": [
                 "H1 (Calibration Bottleneck): Injecting ground-truth bridge tokens into evicted caches still fails without position-aware temperature scaling.",
                 "H2 (Pure Eviction Bottleneck): Restoring bridge tokens alone recovers >= 95% of short-context accuracy.",
@@ -358,15 +390,126 @@ def _check_scoop_window_match(
     return []
 
 
+def _audit_triz_and_liabilities(
+    cand: Mapping[str, Any], cid: str
+) -> list[dict[str, str]]:
+    """Distinguishes theoretical invariants from TRIZ false compromises and checks secondary liabilities."""
+    issues: list[dict[str, str]] = []
+    law_text = " ".join(
+        str(cand.get(k) or "")
+        for k in ("title", "c_abt", "attack_vector", "proposed_operator", "false_compromise_targeted")
+        if isinstance(cand.get(k), str)
+    )
+    imp_match = THEORETICAL_IMPOSSIBILITY_RE.search(law_text)
+    if imp_match:
+        issues.append({
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "THEORETICAL_INVARIANT_VIOLATION",
+            "message": (
+                f"Detected claim to break an immutable theoretical bound (`{imp_match.group(0)}`); "
+                "relax a modeling assumption explicitly rather than contesting mathematical invariants."
+            ),
+        })
+
+    raw_fc = cand.get("false_compromise_targeted")
+    fc_active = False
+    if raw_fc is not None:
+        if not isinstance(raw_fc, str) or len(raw_fc.strip()) < 12:
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "VAGUE_OR_MISSING_SPEC",
+                "message": "`false_compromise_targeted` must be a string (>=12 chars) or `'No false compromise detected'`.",
+            })
+        else:
+            fc_clean = raw_fc.strip()
+            is_none_sentinel = fc_clean.lower().startswith("no false compromise")
+            fc_active = not is_none_sentinel
+            if fc_active and not COMPROMISE_TENSION_RE.search(fc_clean):
+                issues.append({
+                    "candidate_id": cid,
+                    "severity": "WARNING",
+                    "code": "MALFORMED_FALSE_COMPROMISE",
+                    "message": "State `false_compromise_targeted` as `'Parameter X vs. Parameter Y'` or `'No false compromise detected'`.",
+                })
+
+    raw_liab = cand.get("secondary_liabilities")
+    if raw_liab is not None:
+        valid_str = isinstance(raw_liab, str) and len(raw_liab.strip()) >= 15
+        valid_list = (
+            isinstance(raw_liab, list)
+            and len(raw_liab) > 0
+            and all(isinstance(x, str) and len(x.strip()) >= 10 for x in raw_liab)
+        )
+        if not (valid_str or valid_list):
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "VAGUE_OR_MISSING_SPEC",
+                "message": "`secondary_liabilities` must be a concrete string (>=15 chars) or non-empty list of strings (>=10 chars each).",
+            })
+    elif fc_active and str(cand.get("archetype") or "") in PRESCRIPTIVE_LIABILITY_ARCHETYPES:
+        issues.append({
+            "candidate_id": cid,
+            "severity": "WARNING",
+            "code": "UNDECLARED_SECONDARY_LIABILITY",
+            "message": "Candidate targets a technical false compromise without declaring `secondary_liabilities` (compute, memory, calibration sensitivity, or failure regime).",
+        })
+    return issues
+
+
+def _audit_crucial_experiment(
+    cand: Mapping[str, Any], cid: str, max_hours: float
+) -> list[dict[str, str]]:
+    """Validates `crucial_experiment` setup, metric, quantitative kill threshold, and runtime cap."""
+    crucial = cand.get("crucial_experiment")
+    if not isinstance(crucial, Mapping):
+        return [{
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "MISSING_CRUCIAL_EXPERIMENT",
+            "message": "Missing `crucial_experiment` object.",
+        }]
+    issues: list[dict[str, str]] = []
+    for c_field, min_len in (("setup", 8), ("metric", 4)):
+        c_val = _req_str(crucial, c_field)
+        if c_val is None or len(c_val) < min_len:
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "VAGUE_OR_MISSING_SPEC",
+                "message": f"`crucial_experiment.{c_field}` must be a string (>={min_len} chars).",
+            })
+    kill = _req_str(crucial, "kill_condition")
+    if kill is None or len(kill) < 20 or not QUANT_KILL_RE.search(kill):
+        issues.append({
+            "candidate_id": cid,
+            "severity": "ERROR",
+            "code": "MISSING_KILL_CONDITION",
+            "message": "`crucial_experiment.kill_condition` must be a quantitative falsification threshold (>=20 chars with explicit numeric/metric bound).",
+        })
+    hours = crucial.get("estimated_hours")
+    if not _is_real_num(hours) or not 0.0 < float(hours) <= max_hours:
+        issues.append({
+            "candidate_id": cid,
+            "severity": "WARNING",
+            "code": "CRUCIAL_TEST_TOO_SLOW",
+            "message": f"`estimated_hours={hours!r}` is non-finite or exceeds `{max_hours}h` fast-falsification budget.",
+        })
+    return issues
+
+
 def _audit_candidate_fields(
     cand: Mapping[str, Any],
     cid: str,
     max_hours: float,
     weekly_focus_hours: float | None = None,
 ) -> list[dict[str, str]]:
-    """Checks prior-art grounding, crucial-experiment kill rules, scoop window, and slop."""
+    """Checks prior-art grounding, crucial-experiment kill rules, scoop window, TRIZ, and slop."""
     issues = _audit_candidate_core(cand, cid)
     issues.extend(_check_scoop_window_match(cand, cid, weekly_focus_hours))
+    issues.extend(_audit_triz_and_liabilities(cand, cid))
 
     prior = cand.get("verified_prior_art")
     if (
@@ -380,41 +523,7 @@ def _audit_candidate_fields(
             "code": "UNGROUNDED_PRIOR_ART",
             "message": "`verified_prior_art` must be a non-empty list where every entry is a canonical arXiv, DOI, OpenAlex (`W...`), OpenReview, 40-hex `s2:`, PMID, or PMCID.",
         })
-
-    crucial = cand.get("crucial_experiment")
-    if not isinstance(crucial, Mapping):
-        issues.append({
-            "candidate_id": cid,
-            "severity": "ERROR",
-            "code": "MISSING_CRUCIAL_EXPERIMENT",
-            "message": "Missing `crucial_experiment` object.",
-        })
-    else:
-        for c_field, min_len in (("setup", 8), ("metric", 4)):
-            c_val = _req_str(crucial, c_field)
-            if c_val is None or len(c_val) < min_len:
-                issues.append({
-                    "candidate_id": cid,
-                    "severity": "ERROR",
-                    "code": "VAGUE_OR_MISSING_SPEC",
-                    "message": f"`crucial_experiment.{c_field}` must be a string (>={min_len} chars).",
-                })
-        kill = _req_str(crucial, "kill_condition")
-        if kill is None or len(kill) < 20 or not QUANT_KILL_RE.search(kill):
-            issues.append({
-                "candidate_id": cid,
-                "severity": "ERROR",
-                "code": "MISSING_KILL_CONDITION",
-                "message": "`crucial_experiment.kill_condition` must be a quantitative falsification threshold (>=20 chars with explicit numeric/metric bound).",
-            })
-        hours = crucial.get("estimated_hours")
-        if not _is_real_num(hours) or not 0.0 < float(hours) <= max_hours:
-            issues.append({
-                "candidate_id": cid,
-                "severity": "WARNING",
-                "code": "CRUCIAL_TEST_TOO_SLOW",
-                "message": f"`estimated_hours={hours!r}` is non-finite or exceeds `{max_hours}h` fast-falsification budget.",
-            })
+    issues.extend(_audit_crucial_experiment(cand, cid, max_hours))
 
     combined_text = " ".join(
         str(cand.get(k) or "")
@@ -515,6 +624,12 @@ def _build_ranked_entries(
         raw_crucial = cand.get("crucial_experiment")
         crucial = raw_crucial if isinstance(raw_crucial, Mapping) else {}
         est_h = crucial.get("estimated_hours")
+        raw_liab = cand.get("secondary_liabilities")
+        liab_list = (
+            [x.strip() for x in raw_liab if isinstance(x, str) and x.strip()]
+            if isinstance(raw_liab, list)
+            else ([raw_liab.strip()] if isinstance(raw_liab, str) and raw_liab.strip() else [])
+        )
         ranked.append({
             "id": str(cand.get("id") or f"idea_{idx + 1}"),
             "source_index": idx,
@@ -524,6 +639,8 @@ def _build_ranked_entries(
             "is_pareto_optimal": tier == 1,
             "composite_score": composite,
             "scores": sdict,
+            "false_compromise_targeted": str(cand.get("false_compromise_targeted") or ""),
+            "secondary_liabilities": liab_list,
             "kill_condition": str(crucial.get("kill_condition") or ""),
             "estimated_hours": float(est_h) if _is_real_num(est_h) else None,
             "cloud_pivot_plan": str(cand.get("cloud_pivot_plan") or ""),
@@ -717,6 +834,31 @@ def audit_portfolio(payload: Any) -> dict[str, Any]:
     }
 
 
+def _render_candidate_card(item: Mapping[str, Any], raw: Mapping[str, Any]) -> list[str]:
+    """Formats one ranked candidate card for the Stage-0 Murder-Board Markdown brief."""
+    valid_hyps = [h.strip() for h in (raw.get("competing_hypotheses") or []) if isinstance(h, str) and h.strip()]
+    card = [
+        f"### `{item['id']}` — {item['title']}",
+        f"- **`cABT`**: {raw.get('c_abt', '')}",
+        f"- **Hamming Attack Vector**: {raw.get('attack_vector', '')}",
+    ]
+    if item.get("false_compromise_targeted"):
+        card.append(f"- **False Compromise Targeted**: {item['false_compromise_targeted']}")
+    card.extend([
+        f"- **Proposed Operator**: {raw.get('proposed_operator', '')}",
+        f"- **Iso-Compute Baseline**: {raw.get('compute_matched_baseline', '')}",
+    ])
+    if item.get("secondary_liabilities"):
+        card.append(f"- **Secondary Liabilities**: {'; '.join(item['secondary_liabilities'])}")
+    card.extend([
+        f"- **Competing Hypotheses**: {'; '.join(valid_hyps)}",
+        f"- **Kill Condition (`Experimentum Crucis`)**: {item['kill_condition']}",
+        f"- **Cloud Pivot ($A \\to \\text{{Cloud}} \\to C$)**: {item['cloud_pivot_plan']}",
+        "",
+    ])
+    return card
+
+
 def render_markdown_brief(
     payload: Mapping[str, Any], report: Mapping[str, Any]
 ) -> str:
@@ -739,12 +881,8 @@ def render_markdown_brief(
             f"**{item['composite_score']:.2f}** | {item['estimated_hours']} |"
         )
 
-    raw_list = [
-        c for c in (payload.get("candidates") or []) if isinstance(c, Mapping)
-    ]
-    cand_by_id = {
-        str(c.get("id") or f"idea_{i + 1}"): c for i, c in enumerate(raw_list)
-    }
+    raw_list = [c for c in (payload.get("candidates") or []) if isinstance(c, Mapping)]
+    cand_by_id = {str(c.get("id") or f"idea_{i + 1}"): c for i, c in enumerate(raw_list)}
     lines.extend(["", "## 2. Strong Inference & Crucial Falsification Cards", ""])
     for item in report["ranked_candidates"]:
         src_idx = item.get("source_index")
@@ -753,22 +891,7 @@ def render_markdown_brief(
             if isinstance(src_idx, int) and 0 <= src_idx < len(raw_list)
             else cand_by_id.get(item["id"], {})
         )
-        valid_hyps = [
-            h.strip()
-            for h in (raw.get("competing_hypotheses") or [])
-            if isinstance(h, str) and h.strip()
-        ]
-        lines.extend([
-            f"### `{item['id']}` — {item['title']}",
-            f"- **`cABT`**: {raw.get('c_abt', '')}",
-            f"- **Hamming Attack Vector**: {raw.get('attack_vector', '')}",
-            f"- **Proposed Operator**: {raw.get('proposed_operator', '')}",
-            f"- **Iso-Compute Baseline**: {raw.get('compute_matched_baseline', '')}",
-            f"- **Competing Hypotheses**: {'; '.join(valid_hyps)}",
-            f"- **Kill Condition (`Experimentum Crucis`)**: {item['kill_condition']}",
-            f"- **Cloud Pivot ($A \\to \\text{{Cloud}} \\to C$)**: {item['cloud_pivot_plan']}",
-            "",
-        ])
+        lines.extend(_render_candidate_card(item, raw))
 
     if report["issues"]:
         lines.extend(["## 3. Audit Findings", ""])

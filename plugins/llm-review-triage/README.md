@@ -1,4 +1,4 @@
-# LLM Review Triage & Soul Guard (`v2.9.0`)
+# LLM Review Triage & Soul Guard (`v3.0.0`)
 
 Standalone, **strictly on-demand** plugin (`0` plugin-level Always-On `rules/AGENTS.md` files; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
 
@@ -19,4 +19,4 @@ Modern frontier reasoning models have full-manuscript context and strong technic
 2. **Deterministic Diff, Review-Citation & Triage Auditor (`scripts/audit_review_and_hedging.py`)**:
    - `verify-review <review.md> --tex <dir> --bib <refs.bib> --strict`: Fact-checks reviewer `Author (Year)` citations and `"..."` manuscript quotes before Stage-A triage.
    - `diff-audit <before> <after> --lock-invariants --strict`: Quantifies combined, English, and Chinese hedge-density surges, clause-level stacked qualifier chains (`might potentially appear to...` / `在一定程度上可能似乎...`), apologetic reviewer-appeasement scar tissue, length bloat, and dropped `\cite`/`\parencites`, `\ref`/`\label`, `\Metric`, unit-attached numbers, or inline/display math invariants.
-   - `init-ledger` / `summarize-ledger`: Enforces per-comment `critical_audit` presence, blocks sycophantic agreement clichés and compromise edits on rejected comments, checks round discipline, and compiles a Markdown **Area-Chair Action Brief**.
+   - `init-ledger` / `summarize-ledger [--prev-ledger prev.json]`: Enforces per-comment `critical_audit` presence, uncontestable cold-start `COMPREHENSION_GAP` resolution, verifiable in-manuscript `manuscript_evidence_anchor` on `CONTEST` (`UNANCHORED_CONTEST_REJECTION`), `ESCALATE_TO_AUTHOR` routing for external-context disputes, cross-round `Settled / Fixed / Churn` state-machine checks (`CROSS_ROUND_CHURN_DETECTED`), and compiles a Markdown **Area-Chair Action Brief**.

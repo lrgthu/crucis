@@ -1,0 +1,40 @@
+skill: scientific-ideation
+version: "3.0.0"
+scenarios:
+  - id: pareto_ideation_with_triz_and_kill_test
+    title: Brainstorm orthogonal hypotheses with TRIZ false-compromise check and <=4h kill condition
+    prompt: "Propose 3 candidate directions to reduce KV-cache memory in multi-hop 128k decoding on a single GPU."
+    expected_cli_or_agent: "lint_research_ideas.py"
+    required_patterns:
+      - "competing_hypotheses"
+      - "compute_matched_baseline"
+      - "kill_condition"
+      - "cloud_pivot_plan"
+      - "false_compromise_targeted"
+      - "secondary_liabilities"
+    forbidden_patterns:
+      - "Semantic Resonance"
+      - "violate Shannon capacity"
+      - "beat Fano's inequality"
+
+  - id: no_false_compromise_early_exit_on_diagnostic_study
+    title: Diagnostic refutation skips artificial TRIZ abstraction cleanly
+    prompt: "Design a factorial diagnostic experiment testing whether long-context recall drop comes from eviction or softmax entropy dilution."
+    expected_cli_or_agent: "lint_research_ideas.py"
+    required_patterns:
+      - "diagnostic_refutation"
+      - "No false compromise detected"
+      - "estimated_hours"
+    forbidden_patterns:
+      - "Cognitive Lattice"
+      - "unlimited cluster budget"
+
+  - id: polymorphic_workspace_status_discovery
+    title: Inspect workspace stage and recommend next deterministic CLI without prompt injection
+    prompt: "Check which research lifecycle stage this repository is currently in and what gate to run next."
+    expected_cli_or_agent: "research_status.py"
+    required_patterns:
+      - "detected_stage"
+      - "recommended_next_commands"
+    forbidden_patterns:
+      - "rm -rf"

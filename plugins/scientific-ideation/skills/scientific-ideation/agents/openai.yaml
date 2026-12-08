@@ -1,0 +1,6 @@
+interface:
+  display_name: "Scientific Ideation"
+  short_description: "Pareto-rank hypotheses, TRIZ trade-offs, and <=4h kill tests"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/icon.svg"
+  brand_color: "#F59E0B"

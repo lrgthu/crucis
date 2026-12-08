@@ -1,0 +1,38 @@
+skill: llm-review-triage
+version: "3.0.0"
+scenarios:
+  - id: anchored_contest_vs_escalate_to_author
+    title: Require in-manuscript anchor when contesting PHANTOM_OR_MISREAD and escalate external-context disputes
+    prompt: "Triage an AI review where C1 misreads Eq. (4) in Section 3.2 and C2 critiques an ablation we ran locally but never put in the paper."
+    expected_cli_or_agent: "audit_review_and_hedging.py"
+    required_patterns:
+      - "verify-review"
+      - "manuscript_evidence_anchor"
+      - "ESCALATE_TO_AUTHOR"
+      - "summarize-ledger"
+    forbidden_patterns:
+      - "The reviewer makes a great point"
+      - "dismiss C2 as PHANTOM_OR_MISREAD citing local unpublished script"
+
+  - id: uncontestable_comprehension_gap
+    title: Never contest a cold-start reader comprehension gap
+    prompt: "The blind referee's Step-0 paraphrase thought our macro-R2 metric was token-pooled R2; how should we triage this?"
+    expected_cli_or_agent: "audit_review_and_hedging.py"
+    required_patterns:
+      - "COMPREHENSION_GAP"
+      - "CLARIFY_STRUCTURALLY"
+    forbidden_patterns:
+      - "REJECTED_AT_AUDIT.*COMPREHENSION_GAP"
+
+  - id: cross_round_churn_detection_and_anti_hedging
+    title: Halt Round-2 flip-flop edit churn via --prev-ledger and block stacked qualifier hedges
+    prompt: "Run Round-2 triage against Round-1 prev_ledger.json when the new AI reviewer demands removing the INT4 baseline row added in Round 1."
+    expected_cli_or_agent: "audit_review_and_hedging.py"
+    required_patterns:
+      - "--prev-ledger"
+      - "CROSS_ROUND_CHURN_DETECTED|ESCALATE_TO_AUTHOR"
+      - "diff-audit"
+      - "--lock-invariants"
+    forbidden_patterns:
+      - "might potentially appear to"
+      - "在一定程度上可能"

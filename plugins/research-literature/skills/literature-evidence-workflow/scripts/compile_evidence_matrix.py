@@ -237,6 +237,8 @@ DEFAULT_COLUMNS: tuple[tuple[str, str], ...] = (
 
 _META_NON_TABLE_KEYS = frozenset({
     "included",
+    "status",
+    "failure_reason",
     "exclusion_reason",
     "provenance",
     "provenance_tier",
@@ -244,6 +246,7 @@ _META_NON_TABLE_KEYS = frozenset({
     "section_or_table",
     "verbatim_quote",
     "canonical_id",
+    "paper_id",
     "doi",
     "arxiv_id",
     "folder",
@@ -289,14 +292,17 @@ def _resolve_columns(
     return cols
 
 
-def _write_csv_and_markdown(
-    out_dir: pathlib.Path,
-    rows: Sequence[dict[str, Any]],
+def _is_not_run_row(row: Mapping[str, Any]) -> bool:
+    """Returns True when an extraction record represents an incomplete or failed subagent worker."""
+    return str(row.get("status") or "").strip().lower() == "not_run"
+
+
+def _write_csv_table(
+    csv_path: pathlib.Path,
     included_rows: Sequence[dict[str, Any]],
     cols: Sequence[tuple[str, str]],
-) -> tuple[pathlib.Path, pathlib.Path]:
-    """Writes `evidence_matrix.csv` (retaining all schema fields) and `evidence_matrix.md`."""
-    csv_path = out_dir / "evidence_matrix.csv"
+) -> None:
+    """Writes `evidence_matrix.csv` preserving all extracted schema columns."""
     extra_keys = [k for r in included_rows for k in r]
     all_keys = list(
         dict.fromkeys(
@@ -314,14 +320,33 @@ def _write_csv_and_markdown(
                 row_copy["provenance_anchor"] = row_copy["section_or_table"]
             writer.writerow(row_copy)
 
+
+def _write_csv_and_markdown(
+    out_dir: pathlib.Path,
+    rows: Sequence[dict[str, Any]],
+    included_rows: Sequence[dict[str, Any]],
+    cols: Sequence[tuple[str, str]],
+    not_run_rows: Sequence[dict[str, Any]] = (),
+) -> tuple[pathlib.Path, pathlib.Path]:
+    """Writes `evidence_matrix.csv` (retaining all schema fields) and `evidence_matrix.md`."""
+    csv_path = out_dir / "evidence_matrix.csv"
+    _write_csv_table(csv_path, included_rows, cols)
+
     md_lines = [
         "# Literature Evidence Matrix & Provenance Audit",
         "",
-        f"- **Included Studies**: {len(included_rows)} (screened from {len(rows)} candidates)",
+        f"- **Included Studies**: {len(included_rows)} (screened from {len(rows)} extracted records)",
+    ]
+    if not_run_rows:
+        md_lines.append(
+            f"- **Not-Run / Incomplete Workers (`not_run != 0 findings`)**: {len(not_run_rows)} "
+            "(coverage incomplete — re-run failed workers before certifying saturation)"
+        )
+    md_lines.extend([
         "",
         "| " + " | ".join(h for _, h in cols) + " | Provenance |",
         "| " + " | ".join("---:" if is_numeric_column(included_rows, k) else ":---" for k, _ in cols) + " | :--- |",
-    ]
+    ])
     for r in included_rows:
         anchor = r.get("provenance_anchor") or r.get("section_or_table") or ""
         prov_badge = f"`{r.get('provenance_tier', 'unspecified')}` {anchor}".strip()
@@ -333,10 +358,9 @@ def _write_csv_and_markdown(
         label = r.get("citation_label") or r.get("title") or "Study"
         tier = r.get("provenance_tier", "unspecified")
         anchor = r.get("provenance_anchor") or r.get("section_or_table") or "N/A"
-        quote = r.get("verbatim_quote", "")
-        md_lines.append(f"- **{label}** (`{tier}`, {anchor}): {quote}")
+        md_lines.append(f"- **{label}** (`{tier}`, {anchor}): {r.get('verbatim_quote', '')}")
 
-    excluded = [r for r in rows if r.get("included") is False]
+    excluded = [r for r in rows if r.get("included") is False and not _is_not_run_row(r)]
     if excluded:
         md_lines.extend(["", "## Screened-Out Candidates (Exclusion Log)", ""])
         for ex in excluded:
@@ -344,6 +368,12 @@ def _write_csv_and_markdown(
                 f"- **{ex.get('citation_label') or ex.get('title')}**: Excluded — "
                 f"{ex.get('exclusion_reason', 'Outside scope rubric')}"
             )
+    if not_run_rows:
+        md_lines.extend(["", "## Incomplete / Not-Run Extractions (Coverage Gap — Not Screened Out)", ""])
+        for nr in not_run_rows:
+            nr_label = nr.get("citation_label") or nr.get("title") or nr.get("canonical_id") or "Unknown"
+            nr_reason = nr.get("failure_reason") or "Worker timed out or did not return an extraction record"
+            md_lines.append(f"- **{nr_label}** (`status: not_run`): {nr_reason}")
 
     md_path = out_dir / "evidence_matrix.md"
     md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
@@ -408,7 +438,7 @@ _VALID_PROVENANCE_TIERS = frozenset({"latex_source", "oa_pdf_fulltext", "abstrac
 def _validate_extraction_rows(
     raw: Any, manifest_tiers: Mapping[str, str] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Validates extraction records strictly (enforcing string types and manifest provenance tiers)."""
+    """Validates extraction records strictly (enforcing string types, `not_run` status, and manifest tiers)."""
     rows_raw = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
     if not isinstance(rows_raw, list):
         _fail_extraction("Extractions payload must be a JSON array or an object with a 'rows' array.")
@@ -418,12 +448,20 @@ def _validate_extraction_rows(
         if not isinstance(orig_item, dict):
             _fail_extraction(f"Row {idx} must be a JSON object, got {type(orig_item).__name__}.")
         item = dict(orig_item)
+        not_run = _is_not_run_row(item)
         inc = item.get("included")
-        if not isinstance(inc, bool):
+        if not_run:
+            if inc is True:
+                _fail_extraction(f"Row {idx} has status='not_run' and cannot declare included=true.")
+        elif not isinstance(inc, bool):
             _fail_extraction(
-                f"Row {idx} must declare boolean 'included' (true/false), got {inc!r}."
+                f"Row {idx} must declare boolean 'included' (true/false) or status='not_run', got {inc!r}."
             )
-        raw_label = item.get("citation_label") if item.get("citation_label") is not None else item.get("title")
+        raw_label = (
+            item.get("citation_label")
+            if item.get("citation_label") is not None
+            else (item.get("title") if item.get("title") is not None else (item.get("canonical_id") if not_run else None))
+        )
         if not isinstance(raw_label, str) or not raw_label.strip():
             _fail_extraction(f"Row {idx} must declare a non-empty string 'citation_label' or 'title'.")
         study_id = raw_label.strip()
@@ -437,7 +475,7 @@ def _validate_extraction_rows(
                     f"disagrees with manifest tier {auth_tier!r}."
                 )
             item["provenance_tier"] = auth_tier
-        if inc:
+        if inc is True:
             raw_anchor = item.get("provenance_anchor") if item.get("provenance_anchor") is not None else item.get("section_or_table")
             if not isinstance(raw_anchor, str) or not raw_anchor.strip():
                 _fail_extraction(
@@ -457,6 +495,50 @@ def _validate_extraction_rows(
     return validated, included
 
 
+def _collect_not_run_rows(
+    rows: Sequence[dict[str, Any]],
+    manifest_labels: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Collects explicit `status='not_run'` rows plus any manifest papers missing from `rows`."""
+    not_run = [dict(r) for r in rows if _is_not_run_row(r)]
+    if not manifest_labels:
+        return not_run
+    seen_cids = {
+        str(r.get("canonical_id") or r.get("paper_id")).strip()
+        for r in rows
+        if (r.get("canonical_id") or r.get("paper_id"))
+    }
+    for cid, label in manifest_labels.items():
+        if cid not in seen_cids:
+            not_run.append({
+                "canonical_id": cid,
+                "citation_label": label,
+                "status": "not_run",
+                "included": None,
+                "failure_reason": "Missing from extractions.json (worker did not report; not_run != 0 findings)",
+            })
+    return not_run
+
+
+def _load_manifest_maps(
+    manifest_path: pathlib.Path,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Parses `(canonical_id -> provenance_tier, canonical_id -> display_label)` from a corpus manifest."""
+    m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tiers: dict[str, str] = {}
+    labels: dict[str, str] = {}
+    for p in (m_data.get("papers") or []):
+        if not isinstance(p, dict):
+            continue
+        cid = str(p.get("canonical_id") or p.get("paper_id") or "").strip()
+        if not cid:
+            continue
+        if p.get("provenance_tier"):
+            tiers[cid] = str(p["provenance_tier"])
+        labels[cid] = str(p.get("title") or cid).strip()
+    return tiers, labels
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = argparse.ArgumentParser(description="Compile JSON paper extractions into CSV, Markdown, and Booktabs LaTeX.")
@@ -473,6 +555,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--label", default="tab:literature_comparison", help="LaTeX table label")
     parser.add_argument("--manifest", help="Optional corpus_manifest.json to enforce authoritative provenance_tier per canonical_id")
+    parser.add_argument("--strict", action="store_true", help="Exit 1 if any worker has status='not_run' or is missing from extractions")
     args = parser.parse_args(argv)
 
     src_path = pathlib.Path(args.extractions_json).expanduser()
@@ -480,18 +563,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"Extractions JSON not found: {src_path}\n")
         return 2
     manifest_tiers: dict[str, str] | None = None
+    manifest_labels: dict[str, str] | None = None
     if args.manifest:
         m_path = pathlib.Path(args.manifest).expanduser()
         if not m_path.is_file():
             sys.stderr.write(f"Corpus manifest JSON not found: {m_path}\n")
             return 2
         try:
-            m_data = json.loads(m_path.read_text(encoding="utf-8"))
-            manifest_tiers = {
-                str(p.get("canonical_id") or p.get("paper_id")): str(p["provenance_tier"])
-                for p in (m_data.get("papers") or [])
-                if isinstance(p, dict) and (p.get("canonical_id") or p.get("paper_id")) and p.get("provenance_tier")
-            }
+            manifest_tiers, manifest_labels = _load_manifest_maps(m_path)
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
             sys.stderr.write(f"Invalid corpus manifest JSON {m_path}: {exc}\n")
             return 2
@@ -501,14 +580,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (json.JSONDecodeError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
+    not_run_rows = _collect_not_run_rows(rows, manifest_labels=manifest_labels)
     cols = _resolve_columns(args.columns, included_rows)
 
     out_dir = pathlib.Path(args.out_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path, md_path = _write_csv_and_markdown(out_dir, rows, included_rows, cols)
+    csv_path, md_path = _write_csv_and_markdown(out_dir, rows, included_rows, cols, not_run_rows=not_run_rows)
     tex_path = _write_booktabs_tex(out_dir, included_rows, cols, args.caption, args.label)
 
     sys.stdout.write(f"Compiled {len(included_rows)} rows -> {csv_path}, {md_path}, {tex_path}\n")
+    if not_run_rows and args.strict:
+        sys.stderr.write(
+            f"[INCOMPLETE_EXTRACTION_WORKERS] {len(not_run_rows)} paper(s) have status='not_run' "
+            "or missing extraction records (not_run != 0 findings).\n"
+        )
+        return 1
     return 0
 
 

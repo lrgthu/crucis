@@ -405,7 +405,58 @@ check_antigravity_plugin_integrity() {
     fi
     skill_count=$((skill_count + 1))
   done
+  if [[ -d "$REPO_ROOT/plugins/$pname/agents" ]]; then
+    for af in "$REPO_ROOT/plugins/$pname/agents/"*.md; do
+      [[ -f "$af" ]] || continue
+      [[ -s "$pd/agents/$(basename "$af")" ]] || return 1
+    done
+  fi
   [[ "$skill_count" -gt 0 ]]
+}
+
+install_claude_agents() {
+  local src_agents="$REPO_ROOT/.claude-plugin/agents"
+  local dest_agents="$HOME/.claude/agents"
+  [[ -d "$src_agents" ]] || return 0
+  mkdir -p "$dest_agents"
+  for af in "$src_agents/"*.md; do
+    [[ -f "$af" ]] || continue
+    local aname target_f tmp_f
+    aname="$(basename "$af")"
+    target_f="$dest_agents/$aname"
+    if [[ ( -e "$target_f" || -L "$target_f" ) && "$FORCE_OVERWRITE" != "true" ]]; then
+      if [[ -L "$target_f" ]] || ! grep -q "scientific-research-skills-managed" "$target_f" 2>/dev/null; then
+        echo "[claude] ERROR: Refusing to overwrite unmanaged or symlinked agent file: $target_f (pass --force to replace)" >&2
+        exit 1
+      fi
+    fi
+    tmp_f="$dest_agents/.srs_agent_${aname}_$$"
+    STAGE_TRACKER+=("$tmp_f")
+    cp "$af" "$tmp_f"
+    mv "$tmp_f" "$target_f"
+    echo "[claude] Synced subagent -> $target_f"
+  done
+}
+
+check_claude_agents() {
+  local dest_agents="$HOME/.claude/agents"
+  local required="$1"
+  local missing=0
+  for af in "$REPO_ROOT/.claude-plugin/agents/"*.md; do
+    [[ -f "$af" ]] || continue
+    local aname
+    aname="$(basename "$af")"
+    if [[ -s "$dest_agents/$aname" ]]; then
+      echo "  [PRESENT] $dest_agents/$aname"
+    else
+      [[ "$required" == "true" ]] && echo "  [MISSING] $dest_agents/$aname"
+      missing=$((missing + 1))
+    fi
+  done
+  if [[ "$required" == "true" && "$missing" -gt 0 ]]; then
+    return 1
+  fi
+  return 0
 }
 
 run_health_check() {
@@ -457,6 +508,7 @@ run_health_check() {
   fi
   if [[ "$TARGET_EXPLICIT" == "false" || "$req_claude" == "true" ]]; then
     check_flat_runtime "claude" "$HOME/.claude/skills" "$req_claude" || failures=$((failures + 1))
+    check_claude_agents "$req_claude" || failures=$((failures + 1))
   fi
   if [[ "$TARGET_EXPLICIT" == "false" || "$req_codex" == "true" ]]; then
     check_flat_runtime "codex" "$HOME/.codex/skills" "$req_codex" || failures=$((failures + 1))
@@ -530,6 +582,7 @@ case "$TARGET" in
     ;;
   claude)
     install_flat_skills "claude" "$HOME/.claude/skills"
+    install_claude_agents
     if [[ "$PIN_GLOBAL" == "true" ]]; then
       upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0 "false"
     fi
@@ -553,6 +606,7 @@ case "$TARGET" in
       upsert_router_block "gemini" "$HOME/.gemini/GEMINI.md" 0 "false"
     fi
     install_flat_skills "claude" "$HOME/.claude/skills"
+    install_claude_agents
     if [[ "$PIN_GLOBAL" == "true" ]]; then
       upsert_router_block "claude" "$HOME/.claude/CLAUDE.md" 0 "false"
     fi

@@ -14,10 +14,11 @@ description: >-
 
 ## Task Routing & Executable CLI
 
-| Task | Reference to Read | CLI Command (`<SKILL_DIR>/scripts/lint_research_ideas.py`) |
+| Task | Reference to Read | CLI Command (`<SKILL_DIR>/scripts/`) |
 | :--- | :--- | :--- |
+| **Inspect workspace lifecycle stage & next gates** | — | `uv run "<SKILL_DIR>/scripts/research_status.py" . --markdown` |
 | **Scouting directions & Pareto ranking** | [problem-taste-and-pareto-selection.md](./references/problem-taste-and-pareto-selection.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" --init-template ./ideation/ideas_spec.json` |
-| **Hypothesis forks & anti-slop filtering** | [strong-inference-and-anti-slop-audit.md](./references/strong-inference-and-anti-slop-audit.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --strict` |
+| **Hypothesis forks, TRIZ & anti-slop filtering** | [strong-inference-and-anti-slop-audit.md](./references/strong-inference-and-anti-slop-audit.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --strict` |
 | **Kill test, Murder Board & Cloud Pivot** | [crucial-experiment-and-murder-board.md](./references/crucial-experiment-and-murder-board.md) | `uv run "<SKILL_DIR>/scripts/lint_research_ideas.py" ./ideation/ideas_spec.json --markdown-out ./ideation/murder_board.md --strict` |
 
 *(Save outputs in workspace subdirectories or your session scratch directory—never `/tmp`. `--markdown-out` always writes the latest audit brief even when `--strict` exits non-zero.)*
@@ -39,13 +40,14 @@ description: >-
 - **Single-Idea Critique Mode ($K = 1\text{–}2$)**: When the user asks to stress-test a specific raw idea, encode that idea plus its strongest simpler alternative (`exact_simplification` or `diagnostic_refutation`) for head-to-head comparison.
 - **Portfolio Generation Mode ($K = 3\text{–}5$)**: Span **orthogonal mechanistic axes** across the 7 valid archetypes (`prescriptive_method`, `algorithmic_mechanism`, `diagnostic_refutation`, `benchmark_audit`, `exact_simplification`, `scaling_or_boundary_law`, `systems_or_regime_shift`) so no two candidates share the same lever.
 
-### Phase 3: Strong Inference & Anti-Slop Gate (`Platt 1964 · Lipton & Steinhardt 2018`)
-Every candidate must specify all 5 elements or be rewritten/cut:
+### Phase 3: Strong Inference, TRIZ False-Compromise & Anti-Slop Gate (`Platt 1964 · Lipton & Steinhardt 2018`)
+Every candidate must specify all 6 elements or be rewritten/cut:
 1. **1-Sentence Jargon-Free `cABT`**: `[What works] AND [Exact regime where & why it breaks] BUT [Falsifiable single mechanism] THEREFORE`.
 2. **Competing Hypotheses ($H_1$ vs. $H_2$ / $H_0$)**: $\ge 2$ mutually exclusive explanations ($H_1$: proposed mechanism; $H_2$: implicit regularization, extra compute, or tuning artifact; $H_0$: null effect under matched protocol).
 3. **Exact Mathematical / Algorithmic Operator**: Concrete objective, tensor operator, or diagnostic probe—zero anthropomorphic or sci-fi labels (*"Semantic Resonance"*, *"Cognitive Lattice"*).
-4. **Single Causal Lever**: Strip un-ablated multi-loss bundles.
-5. **Iso-Compute Simple Baseline**: Strongest trivial baseline given identical parameters, tokens, FLOPs, and tuning budget.
+4. **TRIZ False-Compromise vs. Theoretical-Invariant Separation**: Distinguish immutable mathematical/information-theoretic bounds (`THEORETICAL_INVARIANT_VIOLATION`—never claim to beat Fano, Shannon, or Bayes limits without explicitly relaxing an assumption) from solvable technical false compromises (`false_compromise_targeted`: `"Parameter X vs. Parameter Y"`, or `"No false compromise detected"` on pure diagnostic/boundary studies so you never manufacture artificial abstractions), and disclose honest `secondary_liabilities` (compute, memory, calibration sensitivity, or failure regime; `UNDECLARED_SECONDARY_LIABILITY`).
+5. **Single Causal Lever**: Strip un-ablated multi-loss bundles.
+6. **Iso-Compute Simple Baseline**: Strongest trivial baseline given identical parameters, tokens, FLOPs, and tuning budget.
 
 ### Phase 4: Pairwise Murder Board, Alon Pareto Ranking & Cloud Pivot
 1. **Calibrate Numeric Scores via Pairwise Comparisons**: Assign `feasibility`, `knowledge_gain`, `attack_clarity`, and `scoop_safety` (`1–10`) ONLY *after* comparing candidates head-to-head on hidden oracle risk, kill-test clarity, and #1 Area-Chair weakness—never from unanchored single-idea LLM excitement.

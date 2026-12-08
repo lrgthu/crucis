@@ -100,23 +100,53 @@ Instructions:
     )
 
 
+async def _extract_with_single_retry(paper):
+    """Runs one paper extractor with 1 automatic retry; stamps failures `status='not_run'` (`not_run != 0 findings`)."""
+    last_err = "worker returned empty result"
+    for attempt in (1, 2):
+        try:
+            res = await build_extractor(paper)
+            if isinstance(res, dict) and isinstance(res.get("included"), bool):
+                locked = dict(res)
+                locked["status"] = "completed"
+                locked["canonical_id"] = paper["canonical_id"]
+                locked["provenance_tier"] = paper["provenance_tier"]
+                return locked
+        except (RuntimeError, TimeoutError, ValueError, TypeError, KeyError, OSError) as exc:
+            last_err = f"attempt {attempt} failed: {exc}"
+            log(f"Extractor retry warning for {paper['canonical_id']}: {last_err}")
+    return {
+        "status": "not_run",
+        "included": None,
+        "canonical_id": paper["canonical_id"],
+        "citation_label": paper.get("title") or paper["canonical_id"],
+        "provenance_tier": paper["provenance_tier"],
+        "failure_reason": f"Worker did not complete ({last_err}); not_run != excluded.",
+    }
+
+
 async def _run_batched_extractions():
-    """Executes bounded parallel extraction batches and locks manifest provenance fields."""
+    """Executes bounded parallel extraction batches and preserves explicit `not_run` accounting."""
     collected = []
     for offset in range(0, len(papers), batch_size):
         batch_papers = papers[offset : offset + batch_size]
-        batch_rows = await parallel(batch_papers, build_extractor)
-        for src_paper, extracted in zip(batch_papers, batch_rows):
-            locked = dict(extracted)
-            locked["canonical_id"] = src_paper["canonical_id"]
-            locked["provenance_tier"] = src_paper["provenance_tier"]
-            collected.append(locked)
+        batch_rows = await parallel(batch_papers, _extract_with_single_retry)
+        collected.extend(batch_rows)
     return collected
 
 
 EXTRACTED_ROWS = await _run_batched_extractions()
+NOT_RUN_COUNT = sum(1 for r in EXTRACTED_ROWS if r.get("status") == "not_run")
 
 output_json_path.parent.mkdir(parents=True, exist_ok=True)
-output_json_path.write_text(json.dumps({"rows": EXTRACTED_ROWS}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-log(f"Saved {len(EXTRACTED_ROWS)} extracted records -> {output_json_path}")
+output_json_path.write_text(
+    json.dumps(
+        {"rows": EXTRACTED_ROWS, "not_run_count": NOT_RUN_COUNT},
+        indent=2,
+        ensure_ascii=False,
+    )
+    + "\n",
+    encoding="utf-8",
+)
+log(f"Saved {len(EXTRACTED_ROWS)} records ({NOT_RUN_COUNT} not_run) -> {output_json_path}")
 print(str(output_json_path))  # sci-lint: ignore

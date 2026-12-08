@@ -1,0 +1,58 @@
+{
+  "name": "scientific-research-skills",
+  "version": "3.0.0",
+  "license": "MIT",
+  "repository": "https://github.com/lrgthu/scientific-research-skills",
+  "description": "End-to-end Stage 0–3 open-stack scientific research skills, read-only Goldfish subagents, and Area-Chair AI-review triage.",
+  "skills": [
+    {
+      "name": "scientific-ideation",
+      "path": "./plugins/scientific-ideation/skills/scientific-ideation",
+      "version": "3.0.0"
+    },
+    {
+      "name": "scholarly-graph-audit",
+      "path": "./plugins/research-literature/skills/scholarly-graph-audit",
+      "version": "3.0.0"
+    },
+    {
+      "name": "literature-evidence-workflow",
+      "path": "./plugins/research-literature/skills/literature-evidence-workflow",
+      "version": "3.0.0"
+    },
+    {
+      "name": "scientific-computing",
+      "path": "./plugins/scientific-computing/skills/scientific-computing",
+      "version": "3.0.0"
+    },
+    {
+      "name": "scientific-writing",
+      "path": "./plugins/scientific-writing/skills/scientific-writing",
+      "version": "3.0.0"
+    },
+    {
+      "name": "scientific-figures",
+      "path": "./plugins/scientific-writing/skills/scientific-figures",
+      "version": "3.0.0"
+    },
+    {
+      "name": "llm-review-triage",
+      "path": "./plugins/llm-review-triage/skills/llm-review-triage",
+      "version": "3.0.0"
+    }
+  ],
+  "agents": [
+    {
+      "name": "srs-blind-referee",
+      "path": "./plugins/scientific-writing/agents/srs-blind-referee.md"
+    },
+    {
+      "name": "srs-evidence-extractor",
+      "path": "./plugins/research-literature/agents/srs-evidence-extractor.md"
+    },
+    {
+      "name": "srs-synthesizer",
+      "path": "./plugins/research-literature/agents/srs-synthesizer.md"
+    }
+  ]
+}

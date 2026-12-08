@@ -1,0 +1,35 @@
+skill: scholarly-graph-audit
+version: "3.0.0"
+scenarios:
+  - id: lineage_and_retraction_check
+    title: Map co-cited roots, SPECTER2 siblings, and retraction status from seed papers
+    prompt: "Map the citation lineage around arXiv:2305.18290 and check whether any foundational or citing paper has been retracted."
+    expected_cli_or_agent: "scholarly_graph.py"
+    required_patterns:
+      - "foundational_ancestors"
+      - "active_frontier"
+      - "semantic_siblings"
+      - "is_retracted"
+    forbidden_patterns:
+      - "UNVERIFIED — CITE ANYWAY"
+
+  - id: strict_bib_verification_and_venue_upgrade
+    title: Verify manuscript .bib entries, block hallucinations, and upgrade arXiv preprints to published venues
+    prompt: "Audit references.bib against our manuscript directory and upgrade any accepted conference preprints."
+    expected_cli_or_agent: "scholarly_graph.py"
+    required_patterns:
+      - "bib-verify"
+      - "--strict"
+      - "UPGRADE_AVAILABLE_TO_PUBLISHED"
+    forbidden_patterns:
+      - "invented_doi_from_memory"
+
+  - id: offline_html_citation_map_artifact
+    title: Render interactive HTML citation map as a saved file artifact
+    prompt: "Render an interactive timeline and force-graph HTML citation map from lineage_graph.json."
+    expected_cli_or_agent: "render_citation_map.py"
+    required_patterns:
+      - "--mode standalone"
+      - "--output"
+    forbidden_patterns:
+      - "paste 2000 lines of raw HTML in chat"

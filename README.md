@@ -9,7 +9,7 @@
 
 An end-to-end, **zero-subscription open-stack research skill suite** for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
-Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills, `11` standalone `uv` Python CLIs, `1` Matplotlib publication helper module, and `1` parallel workflow template):
+Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills, `3` read-only anti-spoiler subagents, `12` standalone `uv` Python CLIs + `1` deterministic runtime packager, `1` Matplotlib publication helper module, and `1` parallel workflow template):
 
 ```text
 Raw Curiosity / Seed Papers / Observed Anomaly
@@ -17,8 +17,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
  ├──► [0. scientific-ideation]   (Stage 0: Problem Taste, Strong Inference & Rapid Falsification)
  │     └── scientific-ideation:
  │          • Hamming Attack Vector ("Why Now?") & Alon 2D `Feasibility × Knowledge Gain` Pareto Frontier
- │          • Platt Competing Hypotheses (H1 vs. H2/H0) & Anti-LLM-Slop Guardrails (Si et al. ICLR 2025)
- │          • Exact Operator + Iso-Compute Baseline + <=4h Crucial Kill Test + Cloud Pivot (`lint_research_ideas.py`)
+ │          • Platt Competing Hypotheses (H1 vs. H2/H0), TRIZ False-Compromise vs. Theoretical-Invariant Separation & Anti-Slop Guardrails (Si et al. ICLR 2025)
+ │          • Exact Operator + Iso-Compute Baseline + <=4h Crucial Kill Test + Cloud Pivot (`lint_research_ideas.py`, `research_status.py`)
  │
  ├──► [1. research-literature]   (Stage 1: 100% Open Scholarly Graph & Full-Text Evidence — $0 SaaS)
  │     ├── scholarly-graph-audit:
@@ -28,7 +28,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
  │     │    • Zero-Hallucination .bib Verifier & Preprint-to-Published Venue Upgrader
  │     └── literature-evidence-workflow:
  │          • Iterative Multi-Hop Deep Recall with Positive/Negative Seeds (Undermind Pattern)
- │          • Local arXiv .tar.gz LaTeX / OA PDF Unpacker + Parallel Subagent Evidence Matrix (Elicit++)
+ │          • Local arXiv .tar.gz LaTeX / OA PDF Unpacker + Read-Only Parallel Subagents (`srs-evidence-extractor`, `srs-synthesizer`, `not_run != 0 findings`)
  │
  ├──► [2. scientific-computing]  (Stage 2: Reproducible Engineering & Google-Style Scientific Python)
  │     └── scientific-computing:
@@ -42,8 +42,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
        │    • Conditional Literature Bridge (Calls back to [1] for Intro/Related Work, H1->H2 Pivots & .bib Verify)
        │    • Anti-Patchwork Holistic Reconstruction Protocol (Zero Factual/LaTeX Regression)
        │    • Narrative Spectrum (`AAA/ABT/DHY`), Dobzhansky Theme, `iABT->cABT->kABT`, Null-Result Reframing & Talks
-       │    • Cross-Artifact `P1/P2` + Random/0-Param Floor Meltdown Fuse + `t=0` Scale/Construct Lock (`compile_manuscript_metrics.py`)
-       │    • Multi-Root `Companion Table~S*` Entailment, Superior-Rival Check & Cross-Family Blind-PDF Pack (`lint_manuscript_visuals.py`)
+       │    • Stage-0 -> Stage-3 Pre-Registration Drift Reconciliation (`check-prereg`) + `P1/P2` + Random/0-Param Floor Meltdown Fuse + `t=0` Scale/Construct Lock (`compile_manuscript_metrics.py`)
+       │    • Multi-Root `Companion Table~S*` Entailment, Superior-Rival Check & `Paraphrase-First` Anti-Spoiler Blind-PDF Referee (`srs-blind-referee`, `lint_manuscript_visuals.py`)
        │    • Macro Storytelling (Schimel OCAR / Telegraphed OCAR / ABDCE / LDR / Hourglass / Rebuttals)
        │    • Reader-Expectation Mechanics (Gopen & Swan Topic -> Action Verb -> Stress + SCFL + De-Slop)
        └── scientific-figures:
@@ -54,8 +54,8 @@ Raw Curiosity / Seed Papers / Observed Anomaly
 
  [Standalone On-Demand: llm-review-triage]  (0 Plugin-Level Always-On Rule Files — Invoked ONLY on External AI Reviews / `/llm-review-triage`)
   └── llm-review-triage:
-       • Pre-Gate -1 Self-Falsification Audit + Soul Lock + External Limitation-Boomerang Immunity (Blocks Illegal Internal-Contradiction Shields)
-       • Round-1 Substance -> Round-2 Objective-Bug-Only -> Round >= 3 Hard-Stop (with Fatal-Falsification Override) & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
+       • Pre-Gate -1 Self-Falsification Audit + Soul Lock + Uncontestable `COMPREHENSION_GAP` + Verifiable `manuscript_evidence_anchor` (`CONTEST` vs. `ESCALATE_TO_AUTHOR`)
+       • Cross-Round `Settled / Fixed / Churn` State Machine (`--prev-ledger`), Round >= 3 Hard-Stop & Anti-Hedging Diff Auditor (`audit_review_and_hedging.py`)
 ```
 
 ---
@@ -76,27 +76,29 @@ Raw Curiosity / Seed Papers / Observed Anomaly
 
 ```text
 scientific-research-skills/
-├── .claude-plugin/marketplace.json      # Claude Code plugin marketplace manifest
+├── .claude-plugin/{marketplace.json, agents/srs-*.md} # Claude Code marketplace & `omitClaudeMd: true` read-only subagent adapters
+├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI skill & subagent catalog
+├── docs/{harnesses.md, claude.md, codex.md} # Cross-harness subagent anti-spoiler isolation & Artifact-First guide
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # Optional Always-On Stage 0–3 global research router (--pin-global)
-├── scripts/install.sh                   # Cross-agent installer (antigravity | claude | codex | gemini | cursor | all)
+├── scripts/{install.sh, pack_runtime.py}# Cross-agent installer & deterministic runtime ZIP packager
 └── plugins/
     ├── scientific-ideation/             # Plugin 0: Problem Taste, Strong Inference & Pareto Ideation
     │   ├── plugin.json
     │   ├── rules/AGENTS.md              # Anti-armchair-slop, competing hypotheses & 1–4h kill-test rules
     │   └── skills/
     │       └── scientific-ideation/
-    │           ├── SKILL.md
+    │           ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │           ├── references/{problem-taste-and-pareto-selection.md, strong-inference-and-anti-slop-audit.md, crucial-experiment-and-murder-board.md}
-    │           └── scripts/lint_research_ideas.py
+    │           └── scripts/{lint_research_ideas.py, research_status.py}
     ├── research-literature/             # Plugin 1: Literature Graph, Audit & Evidence Matrices
-    │   ├── plugin.json
+    │   ├── plugin.json · agents/{srs-evidence-extractor.md, srs-synthesizer.md}
     │   ├── rules/AGENTS.md              # Zero-hallucination .bib, retraction & provenance guardrails
     │   └── skills/
     │       ├── scholarly-graph-audit/
-    │       │   ├── SKILL.md
+    │       │   ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │       │   └── scripts/{scholarly_graph.py, render_citation_map.py}
     │       └── literature-evidence-workflow/
-    │           ├── SKILL.md
+    │           ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │           ├── references/{ml_extraction_schemas.md, evidence_matrix_workflow_template.py}
     │           └── scripts/{unpack_paper_corpus.py, compile_evidence_matrix.py}
     ├── scientific-computing/            # Plugin 2: Reproducible Scientific Python & Google Style
@@ -104,19 +106,19 @@ scientific-research-skills/
     │   ├── rules/AGENTS.md              # Read-only raw data, NaN-safe guards, RNG & Google Style rules
     │   └── skills/
     │       └── scientific-computing/
-    │           ├── SKILL.md
+    │           ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │           ├── references/{project-data-and-reproducibility.md, google-python-scientific-style.md, testing-profiling-and-numerical-rigor.md}
     │           └── scripts/{scaffold_research_project.py, audit_scientific_python.py}
     ├── scientific-writing/              # Plugin 3: Scholarly Writing & Publication Figures
-    │   ├── plugin.json
+    │   ├── plugin.json · agents/srs-blind-referee.md
     │   ├── rules/AGENTS.md              # Scope gates + Anti-Patchwork & Proportional-Ink rules
     │   └── skills/
     │       ├── scientific-writing/
-    │       │   ├── SKILL.md
+    │       │   ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │       │   ├── scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}
     │       │   └── references/{macro-structure-and-sections.md, micro-style-flow-and-condensing.md, scfl-editing-and-examples.md, cross-artifact-consistency-audit.md}
     │       └── scientific-figures/
-    │           ├── SKILL.md
+    │           ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
     │           ├── scripts/figure_asset_atlas.py
     │           ├── references/{figure-table-assertion-evidence-audit.md, ml-and-neuroscience-figure-workflows.md, chart-directory-and-encodings.md, design-principles-tables-and-storytelling.md}
     │           └── resources/publication_rcparams.py
@@ -124,7 +126,7 @@ scientific-research-skills/
         ├── plugin.json                  # (Intentionally NO rules/AGENTS.md -> 0 plugin-level Always-On rule files)
         └── skills/
             └── llm-review-triage/
-                ├── SKILL.md
+                ├── SKILL.md · agents/openai.yaml · test_scenarios.yaml
                 ├── references/{lrm-critic-pathologies-and-ac-triage.md, anti-hedging-and-soul-preservation.md}
                 └── scripts/audit_review_and_hedging.py
 ```
@@ -134,7 +136,7 @@ scientific-research-skills/
 ## Installation
 
 ### Prerequisite: `uv` (for Python CLI tools)
-All 11 standalone CLI scripts use inline [PEP 723](https://peps.python.org/pep-0723/) metadata and manage isolated environments automatically via `uv`—no manual `pip install` or virtual environment setup required (`evidence_matrix_workflow_template.py` runs inside `run_workflow`-capable hosts):
+All 12 standalone skill CLI scripts (plus `scripts/pack_runtime.py`) use inline [PEP 723](https://peps.python.org/pep-0723/) metadata and manage isolated environments automatically via `uv`—no manual `pip install` or virtual environment setup required (`evidence_matrix_workflow_template.py` runs inside `run_workflow`-capable hosts; see [docs/harnesses.md](./docs/harnesses.md) for cross-harness subagent anti-spoiler flags):
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
@@ -240,15 +242,18 @@ uv run "$SCICOMP_CLI/scaffold_research_project.py" ./my-experiment --author "You
 uv run "$SCICOMP_CLI/audit_scientific_python.py" --strict ./my-experiment
 ```
 
-### 6. Validate & Pareto-Rank Candidate Research Ideas (Stage-0 Strong Inference & Murder Board)
+### 6. Inspect Lifecycle Stage & Pareto-Rank Candidate Research Ideas (Stage-0 Strong Inference & Murder Board)
 ```bash
-IDEATION_CLI="plugins/scientific-ideation/skills/scientific-ideation/scripts/lint_research_ideas.py"
+IDEATION_DIR="plugins/scientific-ideation/skills/scientific-ideation/scripts"
+
+# Polymorphic Stage 0 -> 3 workspace status discovery & exact next-gate recommendations
+uv run "$IDEATION_DIR/research_status.py" . --markdown
 
 # Generate a structured candidate-portfolio JSON template
-uv run "$IDEATION_CLI" --init-template ./ideation/candidate_ideas.json
+uv run "$IDEATION_DIR/lint_research_ideas.py" --init-template ./ideation/candidate_ideas.json
 
-# Validate competing hypotheses, anti-slop terminology, & kill conditions, and render an Alon Pareto Murder-Board brief
-uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json \
+# Validate competing hypotheses, TRIZ false compromises, anti-slop terminology, & kill conditions
+uv run "$IDEATION_DIR/lint_research_ideas.py" ./ideation/candidate_ideas.json \
   --markdown-out ./ideation/ideation_murder_board.md \
   --strict
 ```
@@ -257,7 +262,7 @@ uv run "$IDEATION_CLI" ./ideation/candidate_ideas.json \
 ```bash
 TRIAGE_CLI="plugins/llm-review-triage/skills/llm-review-triage/scripts/audit_review_and_hedging.py"
 
-# Fact-check reviewer citations/quotes, then scaffold & validate an Area-Chair triage ledger
+# Fact-check reviewer citations/quotes, then scaffold & validate an Area-Chair triage ledger (pass --prev-ledger on Round >= 2)
 uv run "$TRIAGE_CLI" verify-review ./reviews/llm_review.md --tex ./manuscript --bib references.bib --strict
 uv run "$TRIAGE_CLI" init-ledger ./reviews/triage_ledger.json
 uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-out ./reviews/review_triage_brief.md --strict
@@ -266,14 +271,15 @@ uv run "$TRIAGE_CLI" summarize-ledger ./reviews/triage_ledger.json --markdown-ou
 uv run "$TRIAGE_CLI" diff-audit ./manuscript/before.tex ./manuscript/after.tex --lock-invariants --strict
 ```
 
-### 8. Compile Single-Source `\Metric{...}` Macros, Diagnose Sign Reversals & Auto-Route Figures
+### 8. Reconcile Stage-0 Pre-Registration, Compile Single-Source `\Metric{...}` Macros & Auto-Route Figures
 ```bash
 METRICS_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/compile_manuscript_metrics.py"
 FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_asset_atlas.py"
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
 
-# Compile results JSON -> LaTeX \Metric{<id>} macros + floor/scale/construct gates + statcheck/GRIM + diff across rounds
+# Reconcile Stage-0 pre-registration vs. Stage-3 metrics, compile LaTeX \Metric{<id>} macros, & run statcheck/GRIM
 uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+uv run "$METRICS_CLI" check-prereg ./ideation/candidate_ideas.json ./results/metrics_registry.json --candidate-id idea_1_mechanism --tex ./manuscript --strict
 uv run "$METRICS_CLI" compile ./results/metrics_registry.json --tex ./manuscript --tex-macros ./manuscript/generated/metrics_macros.tex --strict
 uv run "$METRICS_CLI" statcheck ./manuscript --check-grim --strict
 uv run "$METRICS_CLI" diff ./results/metrics_round1.json ./results/metrics_round2.json

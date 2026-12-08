@@ -45,7 +45,7 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
 
 ### Step 2.2 — Structured Screening & Extraction ([ml_extraction_schemas.md](./references/ml_extraction_schemas.md))
 - **$\le 4$ Core Papers**: Read `fulltext.tex` / `tables.tex` directly and run **Whiteboard X-Ray Decomposition**: label each component `Load-bearing` (ablation-proven primary driver), `Contributing` (minor gain), `Decoration` (un-ablated ornament), or `Unestablished` (never guess internal flaws on `[abstract-only]` / `[metadata-only]` items!), and trace 1 small-number micro-example per core equation.
-- **$5\text{–}30+$ Papers**: Fan out one subagent per manifest entry (or run [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) in hosts supporting `run_workflow` with `Args={"manifest_path", "research_question", "inclusion_rubric", "output_json_path", "batch_size"}`) using the exact JSON schema in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md), paginating `>800`-line `fulltext.tex` files and recording exact `provenance_anchor` + `verbatim_quote` per included row.
+- **$5\text{–}30+$ Papers**: Fan out one read-only **`srs-evidence-extractor`** subagent per manifest entry coordinated via **`srs-synthesizer`** (or run [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) in hosts supporting `run_workflow` with `Args={"manifest_path", "research_question", "inclusion_rubric", "output_json_path", "batch_size"}`) using the exact JSON schema in [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md), paginating `>800`-line `fulltext.tex` files and recording exact `provenance_anchor` + `verbatim_quote` per included row. **Strict `not_run != 0 findings` Law**: Retry failed/timed-out workers at most once and stamp remaining failures `"status": "not_run"` (`"included": null`)—never count failed workers as `"included": false` or 0 findings.
 
 ### Step 2.3 — Compile CSV, Markdown & Booktabs LaTeX (`compile_evidence_matrix.py`)
 ```bash
@@ -55,9 +55,10 @@ uv run "$WORKFLOW_DIR/scripts/compile_evidence_matrix.py" \
   --out-dir ./literature/matrix \
   --columns "citation_label:Study,problem_regime:Regime,core_mechanism:Mechanism,key_assumptions:Assumptions,primary_metric_delta:Headline Result,verified_limitation:Limitation" \
   --caption "Comparison of prior approaches across problem regimes, mechanisms, and verified limitations." \
-  --label "tab:related_work"
+  --label "tab:related_work" \
+  --strict
 ```
-- `--manifest` locks each paper's authoritative `provenance_tier` from `corpus_manifest.json` so downstream extractors cannot self-upgrade `metadata_only`/`abstract_only` records. Emits `evidence_matrix.csv`, `evidence_matrix.md`, and `comparison_table.tex` (`booktabs` + `tabularx`).
+- `--manifest` locks each paper's authoritative `provenance_tier` from `corpus_manifest.json` and detects any manifest paper missing from `extractions.json`; `--strict` exits non-zero (`INCOMPLETE_EXTRACTION_WORKERS`) whenever any paper is `not_run` or missing. Emits `Artifact-First` `evidence_matrix.csv`, `evidence_matrix.md`, and `comparison_table.tex` (`booktabs` + `tabularx`).
 - **Interactive Quantitative Tables (`dataset-curator` + `curated-dataset-viewer`, when installed)**: When curating multi-paper numerical measurement tables requiring interactive filtering, quote inspection, and `.xlsx` export, pair with `dataset-curator` (+ `curated-dataset-viewer` when supported by host IDE).
 
 ---

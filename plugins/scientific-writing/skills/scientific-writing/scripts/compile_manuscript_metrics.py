@@ -51,6 +51,24 @@ VALID_PREDICATES = frozenset({
 
 VALID_GENRES = frozenset({"prescriptive_method", "diagnostic_refutation", "benchmark_audit"})
 
+_PRESCRIPTIVE_ARCHETYPES = frozenset({
+    "prescriptive_method",
+    "algorithmic_mechanism",
+    "exact_simplification",
+    "systems_or_regime_shift",
+})
+_DIAGNOSTIC_ARCHETYPES = frozenset({
+    "diagnostic_refutation",
+    "scaling_or_boundary_law",
+})
+_BASELINE_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "over", "under", "using", "matched",
+    "identical", "total", "bytes", "byte", "token", "tokens", "per", "full",
+    "baseline", "baselines", "model", "models", "method", "methods", "budget",
+    "compute", "iso", "fp16", "bf16", "fp32", "inference", "training",
+    "standard", "simple", "uniform", "fixed", "same", "equal", "versus",
+})
+
 SAFE_METRIC_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
@@ -1474,6 +1492,201 @@ _STARTER_TEMPLATE: Mapping[str, Any] = {
 }
 
 
+def _select_prereg_candidate(
+    ideas_payload: Mapping[str, Any],
+    registry_payload: Mapping[str, Any],
+    candidate_id: str | None,
+) -> Mapping[str, Any]:
+    """Selects the target pre-registered candidate card from a Stage-0 ideas portfolio."""
+    if not isinstance(ideas_payload, Mapping):
+        _fail_registry("Pre-registration ideas payload must be a JSON object.")
+    raw_cands = ideas_payload.get("candidates")
+    cands = [c for c in (raw_cands or []) if isinstance(c, Mapping)] if isinstance(raw_cands, list) else []
+    if not cands:
+        raise ValueError("Pre-registration ideas payload contains zero valid candidates.")
+    prereg_meta = registry_payload.get("preregistration")
+    reg_cid = (
+        registry_payload.get("preregistered_candidate_id")
+        or (prereg_meta.get("candidate_id") if isinstance(prereg_meta, Mapping) else None)
+    )
+    target_id = str(candidate_id or reg_cid or "").strip()
+    if not target_id:
+        if len(cands) == 1:
+            return cands[0]
+        raise ValueError(
+            "Multiple Stage-0 candidates exist; pass `--candidate-id` or set `preregistered_candidate_id`."
+        )
+    for cand in cands:
+        if str(cand.get("id") or "").strip() == target_id:
+            return cand
+    raise ValueError(f"Candidate id {target_id!r} not found in Stage-0 ideas specification.")
+
+
+def _audit_prereg_genre_and_kill(
+    cand: Mapping[str, Any],
+    registry_payload: Mapping[str, Any],
+    compiled: Mapping[str, Any],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Reconciles Stage-0 archetype and kill condition against Stage-3 paper_genre and floor gates."""
+    arch = str(cand.get("archetype") or "").strip()
+    ms_genre = str(compiled["paper_genre"])
+    prereg_meta = registry_payload.get("preregistration")
+    pivot_note = str(
+        registry_payload.get("pivot_rationale")
+        or (prereg_meta.get("pivot_rationale") if isinstance(prereg_meta, Mapping) else "")
+        or ""
+    ).strip()
+    findings: list[dict[str, Any]] = []
+    status = "ALIGNED"
+    kill_codes = {
+        "GENRE_MELTDOWN_TO_DIAGNOSTIC",
+        "INSUFFICIENT_FLOOR_SEPARATION",
+        "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
+        "ADVERSE_HELDOUT_DYNAMICAL_ENDPOINT",
+    }
+    floor_failed = compiled.get("recommended_genre_pivot") is not None or any(
+        w.get("code") in kill_codes for w in compiled.get("warnings", [])
+    )
+    if arch in _PRESCRIPTIVE_ARCHETYPES and ms_genre == "prescriptive_method" and floor_failed:
+        status = "KILL_TRIGGERED_UNPIVOTED"
+        findings.append({
+            "code": "PREREG_KILL_CONDITION_TRIGGERED",
+            "blocking": True,
+            "message": (
+                "Stage-0 prescriptive candidate failed primary floor/endpoint gate; "
+                "execute pre-registered `cloud_pivot_plan` and pause for author sign-off."
+            ),
+        })
+    elif arch in _PRESCRIPTIVE_ARCHETYPES and ms_genre in {"diagnostic_refutation", "benchmark_audit"}:
+        if len(pivot_note) >= 15:
+            status = "CLOUD_PIVOT_EXECUTED"
+        else:
+            status = "UNDECLARED_PIVOT"
+            findings.append({
+                "code": "UNDECLARED_GENRE_PIVOT",
+                "blocking": True,
+                "message": (
+                    f"Manuscript pivoted from Stage-0 `{arch}` to `{ms_genre}` without recording "
+                    "`pivot_rationale` (>=15 chars) for author sign-off."
+                ),
+            })
+    elif arch in (_DIAGNOSTIC_ARCHETYPES | {"benchmark_audit"}) and ms_genre == "prescriptive_method":
+        status = "POST_HOC_ESCALATION"
+        findings.append({
+            "code": "PREREG_HYPOTHESIS_CONTRADICTION",
+            "blocking": True,
+            "message": f"Stage-0 pre-registered `{arch}`, yet Stage-3 escalated post-hoc to `prescriptive_method`.",
+        })
+    return status, findings
+
+
+def _audit_prereg_baselines_and_metrics(
+    cand: Mapping[str, Any],
+    registry_payload: Mapping[str, Any],
+    compiled: Mapping[str, Any],
+    tex_text: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Checks compute-matched baseline continuity and flags undisclosed post-hoc metric substitutions."""
+    findings: list[dict[str, Any]] = []
+    base_spec = str(cand.get("compute_matched_baseline") or "")
+    base_tokens = sorted({
+        tok for tok in re.findall(r"[a-z0-9][a-z0-9_-]{2,}", base_spec.lower())
+        if tok not in _BASELINE_STOPWORDS and not tok.isdigit()
+    })
+    eval_bases = registry_payload.get("evaluated_baselines")
+    has_base_evidence_source = eval_bases is not None or bool(tex_text and tex_text.strip())
+    if base_tokens and has_base_evidence_source:
+        haystack = " ".join([
+            " ".join(str(x) for x in eval_bases) if isinstance(eval_bases, Sequence) and not isinstance(eval_bases, (str, bytes)) else "",
+            tex_text or "",
+            json.dumps(registry_payload.get("protocols", {}), ensure_ascii=False),
+            " ".join(compiled["metrics"].keys()),
+        ]).lower()
+        if not any(tok in haystack for tok in base_tokens):
+            findings.append({
+                "code": "DROPPED_COMPUTE_MATCHED_BASELINE",
+                "blocking": True,
+                "expected_baseline_tokens": base_tokens,
+                "message": (
+                    f"Pre-registered compute-matched baseline ({base_spec!r}) is absent from "
+                    "manuscript/evaluated_baselines; run it or request explicit author sign-off."
+                ),
+            })
+
+    post_hoc = [
+        {"claim_id": c["id"], "metric_id": c["metric_id"], "confirmed": not c["harking_unconfirmed_warning"]}
+        for c in compiled["claims"]
+        if c["exploratory_post_hoc"]
+    ]
+    raw_pre_m = registry_payload.get("preregistered_metric_ids")
+    justif = str(registry_payload.get("post_hoc_justification") or "").strip()
+    if isinstance(raw_pre_m, Sequence) and not isinstance(raw_pre_m, (str, bytes)):
+        allowed_m = {str(x).strip() for x in raw_pre_m if str(x).strip()}
+        extra_prim = sorted(
+            mid for mid, mrec in compiled["metrics"].items()
+            if mrec["primary_benchmark"] and mid not in allowed_m
+        )
+        if extra_prim and len(justif) < 15:
+            findings.append({
+                "code": "UNDECLARED_POST_HOC_ADDITION",
+                "blocking": True,
+                "added_primary_metrics": extra_prim,
+                "message": (
+                    f"Primary benchmark metrics {extra_prim} were not in `preregistered_metric_ids` "
+                    "and lack `post_hoc_justification` (>=15 chars)."
+                ),
+            })
+    return findings, post_hoc
+
+
+def reconcile_preregistration(
+    ideas_payload: Mapping[str, Any],
+    registry_payload: Mapping[str, Any],
+    *,
+    candidate_id: str | None = None,
+    tex_text: str | None = None,
+    tex_is_latex: bool | None = None,
+) -> dict[str, Any]:
+    """Reconciles Stage-0 pre-registered candidate hypotheses/baselines against Stage-3 metrics.
+
+    Args:
+        ideas_payload: Parsed Stage-0 `ideas_spec.json` portfolio dictionary.
+        registry_payload: Parsed Stage-3 `metrics_registry.json` dictionary.
+        candidate_id: Optional target candidate ID when `ideas_payload` has >=2 ideas.
+        tex_text: Optional flattened manuscript `.tex`/`.md` text for baseline & noun checks.
+        tex_is_latex: Optional boolean indicating whether `tex_text` is LaTeX prose.
+
+    Returns:
+        Structured drift report flagging contradictions, dropped compute-matched
+        baselines, or unpivoted kill conditions requiring human sign-off.
+
+    Raises:
+        ValueError: If candidate selection is ambiguous/missing or registry schema is invalid.
+    """
+    cand = _select_prereg_candidate(ideas_payload, registry_payload, candidate_id)
+    compiled = compile_registry(registry_payload, tex_text=tex_text, tex_is_latex=tex_is_latex)
+    status, genre_findings = _audit_prereg_genre_and_kill(cand, registry_payload, compiled)
+    base_findings, post_hoc = _audit_prereg_baselines_and_metrics(
+        cand, registry_payload, compiled, tex_text
+    )
+    drift_findings = genre_findings + base_findings
+    has_blocking_drift = any(bool(f.get("blocking")) for f in drift_findings)
+    crucial = cand.get("crucial_experiment") if isinstance(cand.get("crucial_experiment"), Mapping) else {}
+    return {
+        "clean": compiled["clean"] and not has_blocking_drift,
+        "registry_clean": compiled["clean"],
+        "requires_author_signoff": has_blocking_drift or status == "CLOUD_PIVOT_EXECUTED",
+        "reconciliation_status": status,
+        "selected_candidate_id": str(cand.get("id") or ""),
+        "preregistered_archetype": str(cand.get("archetype") or ""),
+        "manuscript_genre": compiled["paper_genre"],
+        "kill_condition": str(crucial.get("kill_condition") or ""),
+        "cloud_pivot_plan": str(cand.get("cloud_pivot_plan") or ""),
+        "drift_findings": drift_findings,
+        "post_hoc_additions": post_hoc,
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Constructs the CLI argument parser for compile_manuscript_metrics."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -1500,6 +1713,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_stat.add_argument("--check-grim", action="store_true", help="Also run GRIM integer-granularity check on inline (M, N) pairs")
     p_stat.add_argument("--report", "--output", "-o", dest="report", type=pathlib.Path, default=None, help="Optional JSON report path")
     p_stat.add_argument("--strict", action="store_true", help="Exit 1 if any p-value mismatch is detected")
+
+    p_pre = sub.add_parser("check-prereg", help="Reconcile Stage-0 ideas_spec.json against Stage-3 metrics_registry.json")
+    p_pre.add_argument("ideas_json", type=pathlib.Path, help="Stage-0 ideas_spec.json path")
+    p_pre.add_argument("registry_json", type=pathlib.Path, help="Stage-3 metrics_registry.json path")
+    p_pre.add_argument("--candidate-id", default=None, help="Target candidate id when ideas_json has >=2 candidates")
+    p_pre.add_argument("--tex", type=pathlib.Path, default=None, help="Optional manuscript .tex/.md file or dir")
+    p_pre.add_argument("--report", "--output", "-o", dest="report", type=pathlib.Path, default=None, help="Optional JSON report path")
+    p_pre.add_argument("--strict", action="store_true", help="Exit 1 if any pre-registration drift or registry gate fails")
     return parser
 
 
@@ -1533,6 +1754,31 @@ def _load_tex_target(tex_path: pathlib.Path | None) -> tuple[str | None, bool | 
     return "\n".join(p.read_text(encoding="utf-8", errors="ignore") for p in md_files), False
 
 
+def _run_check_prereg_cli(args: argparse.Namespace) -> int:
+    """Executes the `check-prereg` CLI subcommand."""
+    if not args.ideas_json.is_file():
+        raise FileNotFoundError(f"Ideas JSON not found: {args.ideas_json}")
+    if not args.registry_json.is_file():
+        raise FileNotFoundError(f"Registry JSON not found: {args.registry_json}")
+    with args.ideas_json.open("r", encoding="utf-8") as fh_i:
+        ideas_p = json.load(fh_i)
+    with args.registry_json.open("r", encoding="utf-8") as fh_r:
+        reg_p = json.load(fh_r)
+    ms_txt, ms_is_tex = _load_tex_target(args.tex)
+    prep = reconcile_preregistration(
+        ideas_p,
+        reg_p,
+        candidate_id=args.candidate_id,
+        tex_text=ms_txt,
+        tex_is_latex=ms_is_tex,
+    )
+    if args.report is not None:
+        _write_json(args.report, prep)
+    else:
+        sys.stdout.write(json.dumps(prep, indent=2, ensure_ascii=False) + "\n")
+    return 1 if (args.strict and not prep["clean"]) else 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = build_parser().parse_args(argv)
@@ -1540,6 +1786,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_json(args.output_json, _STARTER_TEMPLATE)
         return 0
     try:
+        if args.command == "check-prereg":
+            return _run_check_prereg_cli(args)
         if args.command == "compile":
             if not args.registry_json.is_file():
                 raise FileNotFoundError(f"Registry JSON not found: {args.registry_json}")

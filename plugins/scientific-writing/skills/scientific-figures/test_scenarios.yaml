@@ -1,0 +1,27 @@
+skill: scientific-figures
+version: "3.0.0"
+scenarios:
+  - id: five_gate_audit_and_cvd_palette_verification
+    title: Audit multi-panel figure geometry, Okabe-Ito CVD safety, and vector typography
+    prompt: "Create a single-column Pareto latency-vs-recall plot with 95% contrast CIs and verify accessibility and font sizes."
+    expected_cli_or_agent: "figure_asset_atlas.py"
+    required_patterns:
+      - "apply_publication_style"
+      - "audit-palette"
+      - "audit-render"
+      - "read_file"
+    forbidden_patterns:
+      - "cmap=['\"]jet['\"]"
+      - "\\.jpeg"
+      - "Mean ± 2·SD"
+
+  - id: figure1_vector_schematic_routing
+    title: Route Figure 1 architecture diagram to vector TikZ/SVG exemplars rather than raster text-to-image PNG
+    prompt: "Design a Figure 1 conceptual schematic contrasting token eviction collapse (a) against residual subspace sketching (b)."
+    expected_cli_or_agent: "figure_asset_atlas.py"
+    required_patterns:
+      - "fig1"
+      - "tikz"
+      - "bioicons"
+    forbidden_patterns:
+      - "uneditable text-to-image PNG"

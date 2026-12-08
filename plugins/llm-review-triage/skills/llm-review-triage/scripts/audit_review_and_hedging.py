@@ -35,6 +35,7 @@ VALID_BUCKETS = frozenset({
     "DO_NOW_SUBSTANCE",
     "CLARIFY_STRUCTURALLY",
     "PIVOT_GENRE_OR_THESIS",
+    "ESCALATE_TO_AUTHOR",
     "IGNORE_LIMITATION_BOOMERANG",
     "IGNORE_OVERTHINKING_OR_HEDGE",
     "REJECTED_AT_AUDIT",
@@ -44,6 +45,11 @@ ACCEPTED_BUCKETS = frozenset({
     "DO_NOW_SUBSTANCE",
     "CLARIFY_STRUCTURALLY",
     "PIVOT_GENRE_OR_THESIS",
+})
+SETTLED_BUCKETS = frozenset({
+    "IGNORE_LIMITATION_BOOMERANG",
+    "IGNORE_OVERTHINKING_OR_HEDGE",
+    "REJECTED_AT_AUDIT",
 })
 NO_OP_PLANS = frozenset({
     "",
@@ -157,6 +163,23 @@ ABSTRACT_MD_RE = re.compile(
     r"(?:^|\n)#+\s*(?:Abstract|摘要)\s*\n(.*?)(?=\n#+\s|\Z)",
     re.DOTALL | re.IGNORECASE,
 )
+_IN_MANUSCRIPT_ANCHOR_RE = re.compile(
+    r"(?:\b(?:sec(?:tion)?|eq(?:uation)?|tab(?:le)?|fig(?:ure)?|alg(?:orithm)?|thm|theorem|"
+    r"lemma|prop(?:osition)?|cor(?:ollary)?|app(?:endix)?|supp(?:lement)?|line|page|"
+    r"abstract|intro(?:duction)?|method|discussion|limitation|caption)s?\b|"
+    r"§|第\s*[0-9一二三四五六七八九十]+\s*[章节部分]|表\s*[0-9S]|图\s*[0-9S]|式\s*\(?[0-9]|附录)",
+    re.IGNORECASE,
+)
+_EXTERNAL_ONLY_ANCHOR_RE = re.compile(
+    r"\b(?:unpublished|unreported|internal\s+log|local\s+script|private\s+repo|"
+    r"slack|email|not\s+in\s+(?:the\s+)?(?:paper|manuscript))\b",
+    re.IGNORECASE,
+)
+_CHURN_REVERSAL_RE = re.compile(
+    r"(?:\b(?:revert|undo|remove\s+the\s+newly|delete\s+the\s+newly|restore\s+original|"
+    r"roll\s*back|switch\s+back|change\s+back)\b|撤回|撤销|删掉刚|删除刚|改回|恢复原)",
+    re.IGNORECASE,
+)
 
 _STARTER_LEDGER: dict[str, Any] = {
     "manuscript_title": "Streaming Residual Key Sketching for Multi-Hop Long-Context Retrieval",
@@ -201,6 +224,7 @@ _STARTER_LEDGER: dict[str, Any] = {
             },
             "bucket": "REJECTED_AT_AUDIT",
             "pathology_tag": "LIMITATION_BOOMERANG",
+            "manuscript_evidence_anchor": "Section 6, lines 412-418 & Abstract",
             "objective_bug": False,
             "rationale": "Failed Q3 (Limitation Boomerang): weaponizes an already-transparent boundary.",
             "planned_action": "None (0 edits).",
@@ -217,6 +241,7 @@ _STARTER_LEDGER: dict[str, Any] = {
             },
             "bucket": "REJECTED_AT_AUDIT",
             "pathology_tag": "DEFENSIVE_HEDGING_TRAP",
+            "manuscript_evidence_anchor": "Table 1 (RULER-128k 5-seed macro-mean)",
             "objective_bug": False,
             "rationale": "Failed Q2 & Q5: formalist hedging demand that would degrade prose clarity.",
             "planned_action": "None (0 edits).",
@@ -826,6 +851,13 @@ def _audit_critical_scrutiny_block(
         ))
 
     plan_norm = str(item.get("planned_action") or "").strip().lower()
+    if bucket == "ESCALATE_TO_AUTHOR":
+        if len(plan_norm) < 8 or plan_norm in NO_OP_PLANS:
+            issues.append(_issue(
+                "MISSING_ESCALATION_QUESTION",
+                f"Comment `{cid}` is in `ESCALATE_TO_AUTHOR` and requires a concrete author decision prompt in `planned_action` (>=8 chars).",
+            ))
+        return issues
     if bucket in ACCEPTED_BUCKETS and not survives:
         issues.append(_issue("UNAUDITED_ACCEPTANCE", f"Comment `{cid}` is in `{bucket}` despite `survives_scrutiny=false`."))
     if survives and bucket in VALID_BUCKETS and bucket not in ACCEPTED_BUCKETS:
@@ -838,6 +870,37 @@ def _audit_critical_scrutiny_block(
             "COMPROMISE_EDIT_ON_REJECTED_COMMENT",
             f"Comment `{cid}` failed Stage-A scrutiny (`survives_scrutiny=false`) but still proposes an action (`{item.get('planned_action')}`); enforce 0 compromise edits.",
         ))
+    return issues
+
+
+def _audit_contest_and_comprehension_rules(
+    item: Mapping[str, Any], cid: str, bucket: str
+) -> list[dict[str, str]]:
+    """Enforces uncontestable comprehension gaps and verifiable in-manuscript anchors on CONTEST."""
+    issues: list[dict[str, str]] = []
+    ptag = str(item.get("pathology_tag") or item.get("pathology") or "").strip().upper()
+    disp = str(item.get("disposition") or "").strip().upper()
+    crit = item.get("critical_audit") if isinstance(item.get("critical_audit"), Mapping) else {}
+    survives = crit.get("survives_scrutiny")
+
+    if ptag == "COMPREHENSION_GAP" and (bucket not in ACCEPTED_BUCKETS or survives is False):
+        issues.append(_issue(
+            "ILLEGAL_CONTEST_OF_COMPREHENSION_GAP",
+            f"Comment `{cid}` is tagged `COMPREHENSION_GAP` yet contested/rejected (`{bucket}`); do not contest a cold-start reader comprehension gap—clarify exposition structurally.",
+        ))
+
+    is_contested_fact = ptag in {"PHANTOM_OR_MISREAD", "ALREADY_ADDRESSED_IN_TEXT"} or disp == "CONTEST"
+    if is_contested_fact and bucket not in ACCEPTED_BUCKETS and bucket != "ESCALATE_TO_AUTHOR":
+        anchor = str(item.get("manuscript_evidence_anchor") or "").strip()
+        if (
+            len(anchor) < 5
+            or _EXTERNAL_ONLY_ANCHOR_RE.search(anchor)
+            or not _IN_MANUSCRIPT_ANCHOR_RE.search(anchor)
+        ):
+            issues.append(_issue(
+                "UNANCHORED_CONTEST_REJECTION",
+                f"Comment `{cid}` contested as `{ptag or disp}` requires a concrete in-manuscript `manuscript_evidence_anchor` (Section/Eq./Table/Fig./Line); route unstated external facts to `ESCALATE_TO_AUTHOR`.",
+            ))
     return issues
 
 
@@ -865,6 +928,7 @@ def _audit_single_comment(
     cid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else "unnamed"
     bucket = item.get("bucket").strip() if isinstance(item.get("bucket"), str) else ""
     issues = _audit_critical_scrutiny_block(item, cid, bucket)
+    issues.extend(_audit_contest_and_comprehension_rules(item, cid, bucket))
     if not isinstance(raw_id, str) or not raw_id.strip():
         issues.append(_issue("MISSING_COMMENT_ID", "Each comment must provide a non-empty string `id`."))
     if not isinstance(raw_sum, str) or len(raw_sum.strip()) < 10:
@@ -926,28 +990,67 @@ def _validate_ledger_soul_and_title(
     return _parse_round_index(soul, issues)
 
 
-def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
-    """Audits an Area-Chair review triage ledger for two-stage scrutiny and soul lock."""
-    if not isinstance(payload, Mapping):
-        return {
-            "clean": False,
-            "manuscript_title": "",
-            "round_index": 1,
-            "counts": {"total_comments": 0, "accepted_actions": 0, "discarded_noise": 0, "accepted_ratio": 0.0, "by_bucket": {}, "errors": 1, "warnings": 0},
-            "issues": [_issue("INVALID_LEDGER_ROOT", "Ledger root must be a JSON object.")],
-        }
-    soul = payload.get("soul_anchor") if isinstance(payload.get("soul_anchor"), Mapping) else {}
+def _audit_cross_round_transitions(
+    comments: Sequence[Any], prev_payload: Mapping[str, Any] | None
+) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    """Tracks Settled / Fixed / Churn cross-round state transitions against a prior round ledger."""
+    if not isinstance(prev_payload, Mapping):
+        return [], []
+    prev_list = [c for c in (prev_payload.get("comments") or []) if isinstance(c, Mapping)]
+    prev_by_id = {str(c.get("id")).strip(): c for c in prev_list if str(c.get("id") or "").strip()}
+    prev_by_locus = {
+        str(c.get("scope_locus")).strip().lower(): c
+        for c in prev_list
+        if str(c.get("scope_locus") or "").strip()
+    }
+    transitions: list[dict[str, str]] = []
     issues: list[dict[str, str]] = []
-    round_idx = _validate_ledger_soul_and_title(payload, soul, issues)
-    raw_comments = payload.get("comments")
-    comments = raw_comments if isinstance(raw_comments, list) else []
-    if not isinstance(raw_comments, list) or not comments:
-        issues.append(_issue("EMPTY_COMMENTS", "Ledger `comments` must be a non-empty JSON array."))
-
-    by_bucket: dict[str, int] = {b: 0 for b in sorted(VALID_BUCKETS)}
     for item in comments:
-        issues.extend(_audit_single_comment(item, round_idx, by_bucket))
+        if not isinstance(item, Mapping):
+            continue
+        cid = str(item.get("id") or "unnamed").strip()
+        bucket = str(item.get("bucket") or "").strip()
+        ref_id = str(item.get("prior_comment_id") or "").strip()
+        locus = str(item.get("scope_locus") or "").strip().lower()
+        prev = prev_by_id.get(ref_id) or (prev_by_locus.get(locus) if locus else None)
+        if prev is None:
+            continue
+        pid = str(prev.get("id") or "").strip()
+        pbucket = str(prev.get("bucket") or "").strip()
+        is_churn = (item.get("reverts_prior_fix") is True) or bool(
+            _CHURN_REVERSAL_RE.search(f"{item.get('summary', '')} {item.get('planned_action', '')}")
+        )
+        if pbucket in SETTLED_BUCKETS and bucket in ACCEPTED_BUCKETS:
+            if not (item.get("objective_bug") is True or item.get("fatal_falsification") is True):
+                transitions.append({"id": cid, "prior_id": pid, "state": "SETTLED_REOPENED"})
+                issues.append(_issue(
+                    "REOPENED_SETTLED_FINDING",
+                    f"Comment `{cid}` re-opens previously settled item `{pid}` without `objective_bug=true` or `fatal_falsification=true`.",
+                    severity="WARNING",
+                ))
+        elif pbucket in ACCEPTED_BUCKETS and is_churn:
+            if bucket == "ESCALATE_TO_AUTHOR":
+                transitions.append({"id": cid, "prior_id": pid, "state": "CHURN_ESCALATED"})
+            elif bucket in ACCEPTED_BUCKETS:
+                transitions.append({"id": cid, "prior_id": pid, "state": "CHURN_BLOCKED"})
+                issues.append(_issue(
+                    "CROSS_ROUND_CHURN_DETECTED",
+                    f"Comment `{cid}` reverses or contradicts prior round's accepted fix `{pid}`; halt automatic oscillation and set bucket to `ESCALATE_TO_AUTHOR`.",
+                ))
+        elif pbucket in ACCEPTED_BUCKETS and bucket in ACCEPTED_BUCKETS:
+            transitions.append({"id": cid, "prior_id": pid, "state": "RECURRING_FIX_REOPENED"})
+            issues.append(_issue(
+                "UNRESOLVED_PRIOR_FIX",
+                f"Comment `{cid}` re-flags scope `{locus or pid}` modified in prior round `{pid}`; verify prior edit landed cleanly.",
+                severity="WARNING",
+            ))
+    return transitions, issues
 
+
+def _verify_appendix_soul_lock(
+    soul: Mapping[str, Any], comments: Sequence[Any], issues: list[dict[str, str]]
+) -> None:
+    """Checks `appendix_vs_abstract_verified` against active `PIVOT_GENRE_OR_THESIS` actions."""
     app_ver = soul.get("appendix_vs_abstract_verified")
     has_active_pivot = any(
         isinstance(it, Mapping)
@@ -963,8 +1066,38 @@ def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
             "`soul_anchor.appendix_vs_abstract_verified` must be boolean `true` (or `false` paired with an approved `PIVOT_GENRE_OR_THESIS` action and zero dismissed self-falsifications).",
         ))
 
+
+def summarize_triage_ledger(
+    payload: Any, prev_payload: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Audits an Area-Chair review triage ledger for two-stage scrutiny, soul lock, and churn."""
+    if not isinstance(payload, Mapping):
+        return {
+            "clean": False,
+            "manuscript_title": "",
+            "round_index": 1,
+            "counts": {"total_comments": 0, "accepted_actions": 0, "escalated_to_author": 0, "discarded_noise": 0, "accepted_ratio": 0.0, "by_bucket": {}, "errors": 1, "warnings": 0},
+            "cross_round_transitions": [],
+            "issues": [_issue("INVALID_LEDGER_ROOT", "Ledger root must be a JSON object.")],
+        }
+    soul = payload.get("soul_anchor") if isinstance(payload.get("soul_anchor"), Mapping) else {}
+    issues: list[dict[str, str]] = []
+    round_idx = _validate_ledger_soul_and_title(payload, soul, issues)
+    raw_comments = payload.get("comments")
+    comments = raw_comments if isinstance(raw_comments, list) else []
+    if not isinstance(raw_comments, list) or not comments:
+        issues.append(_issue("EMPTY_COMMENTS", "Ledger `comments` must be a non-empty JSON array."))
+
+    by_bucket: dict[str, int] = {b: 0 for b in sorted(VALID_BUCKETS)}
+    for item in comments:
+        issues.extend(_audit_single_comment(item, round_idx, by_bucket))
+    transitions, churn_issues = _audit_cross_round_transitions(comments, prev_payload)
+    issues.extend(churn_issues)
+    _verify_appendix_soul_lock(soul, comments, issues)
+
     total = len(comments)
     accepted = sum(by_bucket[b] for b in ACCEPTED_BUCKETS)
+    escalated = by_bucket["ESCALATE_TO_AUTHOR"]
     accepted_ratio = round(accepted / total, 3) if total else 0.0
     if total >= 5 and accepted_ratio > 0.45:
         issues.append(_issue(
@@ -981,12 +1114,14 @@ def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
         "counts": {
             "total_comments": total,
             "accepted_actions": accepted,
-            "discarded_noise": total - accepted,
+            "escalated_to_author": escalated,
+            "discarded_noise": max(0, total - accepted - escalated),
             "accepted_ratio": accepted_ratio,
             "by_bucket": by_bucket,
             "errors": errors,
             "warnings": warnings,
         },
+        "cross_round_transitions": transitions,
         "issues": issues,
     }
 
@@ -994,6 +1129,50 @@ def summarize_triage_ledger(payload: Any) -> dict[str, Any]:
 def _md_cell(val: Any) -> str:
     """Escapes pipe characters and newlines inside Markdown table cells."""
     return str(val or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", "<br>").strip()
+
+
+def _render_rejected_and_escalated_tables(comments: Sequence[Any]) -> list[str]:
+    """Renders escalated-to-author and rejected Stage-A Markdown tables."""
+    out: list[str] = []
+    escalated_items = [
+        it for it in comments if isinstance(it, Mapping) and it.get("bucket") == "ESCALATE_TO_AUTHOR"
+    ]
+    if escalated_items:
+        out.extend([
+            "",
+            "## 4. Escalated to Author (Human Adjudication Required)",
+            "",
+            "| ID | Comment Summary | Author Decision Question |",
+            "| :--- | :--- | :--- |",
+        ])
+        for item in escalated_items:
+            out.append(
+                f"| `{_md_cell(item.get('id'))}` | {_md_cell(item.get('summary'))} | "
+                f"{_md_cell(item.get('planned_action'))} |"
+            )
+
+    rej_sec_num = 5 if escalated_items else 4
+    out.extend([
+        "",
+        f"## {rej_sec_num}. Rejected at Stage-A Audit (`0` Compromise Edits)",
+        "",
+        "| ID | Tag | Anchor | Comment Summary | Stage-A Rejection Grounds |",
+        "| :--- | :--- | :--- | :--- | :--- |",
+    ])
+    for item in comments:
+        crit = item.get("critical_audit") if isinstance(item, Mapping) and isinstance(item.get("critical_audit"), Mapping) else {}
+        if (
+            isinstance(item, Mapping)
+            and item.get("bucket") != "ESCALATE_TO_AUTHOR"
+            and (item.get("bucket") not in ACCEPTED_BUCKETS or crit.get("survives_scrutiny") is not True)
+        ):
+            ptag = item.get("pathology_tag") or item.get("pathology") or item.get("bucket")
+            anc = item.get("manuscript_evidence_anchor") or "—"
+            out.append(
+                f"| `{_md_cell(item.get('id'))}` | `{_md_cell(ptag)}` | {_md_cell(anc)} | "
+                f"{_md_cell(item.get('summary'))} | {_md_cell(item.get('rationale'))} |"
+            )
+    return out
 
 
 def render_ledger_markdown(
@@ -1047,22 +1226,7 @@ def render_ledger_markdown(
                 f"{_md_cell(item.get('summary'))} | {_md_cell(item.get('planned_action'))} |"
             )
 
-    lines.extend([
-        "",
-        "## 4. Rejected at Stage-A Audit (`0` Compromise Edits)",
-        "",
-        "| ID | Tag | Comment Summary | Stage-A Rejection Grounds |",
-        "| :--- | :--- | :--- | :--- |",
-    ])
-    for item in comments:
-        crit = item.get("critical_audit") if isinstance(item, Mapping) and isinstance(item.get("critical_audit"), Mapping) else {}
-        if isinstance(item, Mapping) and (
-            item.get("bucket") not in ACCEPTED_BUCKETS or crit.get("survives_scrutiny") is not True
-        ):
-            lines.append(
-                f"| `{_md_cell(item.get('id'))}` | `{_md_cell(item.get('pathology_tag', item.get('bucket')))}` | "
-                f"{_md_cell(item.get('summary'))} | {_md_cell(item.get('rationale'))} |"
-            )
+    lines.extend(_render_rejected_and_escalated_tables(comments))
     lines.append("")
     return "\n".join(lines)
 
@@ -1079,6 +1243,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sum = sub.add_parser("summarize-ledger", help="Validate and render triage ledger.")
     p_sum.add_argument("ledger_json", type=pathlib.Path)
+    p_sum.add_argument("--prev-ledger", type=pathlib.Path, default=None, help="Optional prior-round ledger JSON for Settled/Fixed/Churn auditing")
     p_sum.add_argument("--output", "-o", type=pathlib.Path, default=None)
     p_sum.add_argument("--markdown-out", type=pathlib.Path, default=None)
     p_sum.add_argument("--strict", action="store_true")
@@ -1121,7 +1286,13 @@ def _dispatch_audit_command(args: argparse.Namespace) -> dict[str, Any]:
             raise FileNotFoundError(f"Ledger file not found: {args.ledger_json}")
         with args.ledger_json.open("r", encoding="utf-8") as handle:
             payload = json.load(handle)
-        report = summarize_triage_ledger(payload)
+        prev_payload: Mapping[str, Any] | None = None
+        if args.prev_ledger is not None:
+            if not args.prev_ledger.is_file():
+                raise FileNotFoundError(f"Previous ledger file not found: {args.prev_ledger}")
+            with args.prev_ledger.open("r", encoding="utf-8") as prev_h:
+                prev_payload = json.load(prev_h)
+        report = summarize_triage_ledger(payload, prev_payload=prev_payload)
         if args.markdown_out is not None and not (args.strict and not report["clean"]):
             md_content = render_ledger_markdown(payload, report)
             args.markdown_out.parent.mkdir(parents=True, exist_ok=True)

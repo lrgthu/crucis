@@ -1,7 +1,7 @@
 {
   "name": "llm-review-triage",
   "displayName": "LLM Review Triage & Soul Guard",
-  "version": "2.9.0",
+  "version": "3.0.0",
   "author": "lrgthu",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Standalone on-demand Area-Chair filter for external LLM / Large Reasoning Model peer reviews: enforces Pre-Gate -1 internal thesis/floor self-falsification checks, reviewer quote/citation fact-checking, and mandatory Stage-A item-by-item critical cross-examination before Stage-B resolution planning, with semantic invariant token locks and bilingual anti-hedging diff auditing.",
