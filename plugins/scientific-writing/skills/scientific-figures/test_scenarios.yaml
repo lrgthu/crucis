@@ -1,5 +1,5 @@
 skill: scientific-figures
-version: "3.0.0"
+version: "1.0.0"
 scenarios:
   - id: five_gate_audit_and_cvd_palette_verification
     title: Audit multi-panel figure geometry, Okabe-Ito CVD safety, and vector typography
@@ -14,6 +14,8 @@ scenarios:
       - "cmap=['\"]jet['\"]"
       - "\\.jpeg"
       - "Mean ± 2·SD"
+    sample_valid_output: "Styled with apply_publication_style('paper'), verified via figure_asset_atlas.py audit-palette and audit-render, and visually inspected PNG with read_file."
+    sample_invalid_output: "Saved plot.jpeg with cmap='jet' and Mean ± 2·SD bars."
 
   - id: figure1_vector_schematic_routing
     title: Route Figure 1 architecture diagram to vector TikZ/SVG exemplars rather than raster text-to-image PNG
@@ -25,3 +27,5 @@ scenarios:
       - "bioicons"
     forbidden_patterns:
       - "uneditable text-to-image PNG"
+    sample_valid_output: "Queried figure_asset_atlas.py fig1, tikz, and bioicons to build an editable vector PDF/SVG schematic."
+    sample_invalid_output: "Generated an uneditable text-to-image PNG with garbled labels."

@@ -1,14 +1,15 @@
-# Crucis — OpenAI Codex CLI & Skill Picker Notes
+# Crucis (`v1.0.0`) — OpenAI Codex CLI & Skill Picker Notes
 
 See [harnesses.md](./harnesses.md) for cross-runtime invariants.
 
-## 1. Zero-Context Worker Isolation (`fork_context: false`)
+## 1. Zero-Context Worker Isolation (`--sandbox read-only` & `fork_context: false`)
 
-When spawning subagents in Codex for blind PDF refereeing (`crucis-blind-referee`) or per-paper evidence extraction (`crucis-evidence-extractor`):
+`./scripts/install.sh --target codex --pin-global` installs all 7 skills (each bundling `agents/openai.yaml` UI picker metadata and `assets/icon.svg`) into `~/.codex/skills/` and pins the global router into `~/.codex/AGENTS.md`. Because Codex custom subagents are configured separately via TOML or per-spawn options rather than Markdown agent auto-registration:
 
-1. Always set `fork_context: false` (or `fork_turns: "none"`) so the worker starts with a clean context window free of parent drafting history.
-2. For blind PDF reviews, set the worker's working directory (`cwd`) directly to the staged `blind_pdf_pack` directory outside your manuscript repository so Codex does not auto-discover parent `AGENTS.md` files.
+1. For cold-start blind PDF reviews (`crucis-blind-referee`), run a clean read-only process rooted directly inside the outside-repository staged pack:
+   `codex exec --sandbox read-only -C ../<project>_blind_pdf_pack "Follow BLIND_REFEREE_PROMPT.md and write nothing; output your full review."`
+2. When spawning in-session subagents in Codex for blind review or per-paper evidence extraction (`crucis-evidence-extractor`), set `fork_context: false` (so parent drafting history is excluded), enforce read-only sandboxing on workers (reserving file writes for the synthesizer/coordinator), and pass the prompt contract from `BLIND_REFEREE_PROMPT.md` or `agents/crucis-*.md`.
 
-## 2. Skill UI Metadata (`agents/openai.yaml`)
+## 2. Portable Codex Distribution Bundle (`crucis-codex.zip`)
 
-Every skill directory ships a self-contained `agents/openai.yaml` and `assets/icon.svg` for Codex / OpenAI skill pickers, and `.codex-plugin/marketplace.json` indexes all 7 skills and 3 read-only subagent personas at the repository root. Install locally via `./scripts/install.sh --target codex --pin-global`.
+`uv run python scripts/pack_runtime.py --target codex --output dist/` builds a self-contained flat bundle containing `skills/<skill>/`, `agents/crucis-*.md` prompt references, `docs/`, and a layout-verified `.codex-plugin/marketplace.json` indexing `./skills/<skill>` and `./agents/crucis-*.md`.

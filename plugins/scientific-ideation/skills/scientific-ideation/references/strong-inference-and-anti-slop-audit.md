@@ -55,3 +55,13 @@ In a blind evaluation of ~300 expert reviews across 100+ researchers (`arXiv:240
    - Before proposing a theoretical bound, apply Lipton & Steinhardt's litmus test: ***"Would I actually rely on this theorem to predict a regime transition or get the system to work?"*** Ban decorative convex/asymptotic bounds detached from the real algorithm.
 4. **Sober Technical Naming Over Suitcase/Anthropomorphic Words (§3.4)**:
    - Ban anthropomorphic terms (*"curiosity module"*, *"consciousness gate"*, *"thought resonance"*) and unpack Minsky **suitcase words** (*"generalization"* $\to$ specify *i.i.d. test risk* vs. *covariate shift* vs. *length extrapolation*; *"interpretability"* $\to$ specify *sparse feature attribution faithfulness* vs. *counterfactual simulatability*).
+
+---
+
+## 4. TRIZ False-Compromise vs. Theoretical-Invariant Separation (`lint_research_ideas.py`)
+
+1. **Respect Theoretical & Information-Theoretic Invariants (`THEORETICAL_INVARIANT_VIOLATION`)**:
+   - Never claim an operator beats Bayes-optimal risk, Fano's inequality, Shannon capacity, or the data-processing inequality unless the proposal explicitly states which assumption is relaxed (`assuming` / `side information` / `relaxing`). Diagnostic candidates *criticizing* prior papers' leaked or impossible claims are permitted.
+2. **Target One Concrete Technical False Compromise (`false_compromise_targeted` + `secondary_liabilities`)**:
+   - On prescriptive candidates (`prescriptive_method`, `algorithmic_mechanism`, `systems_or_regime_shift`, `exact_simplification`), state the two-sided trade-off resolved (`"KV-cache HBM footprint vs. multi-hop recall"`) and disclose honest `secondary_liabilities` (`"O(r^2 d) sketch update cost and rank-underflow below r=8"`).
+   - On pure diagnostic/boundary studies (`diagnostic_refutation`, `benchmark_audit`, `scaling_or_boundary_law`), write `"No false compromise detected"` rather than inventing forced abstractions.

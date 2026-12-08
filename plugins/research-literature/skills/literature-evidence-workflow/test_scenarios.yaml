@@ -1,5 +1,5 @@
 skill: literature-evidence-workflow
-version: "3.0.0"
+version: "1.0.0"
 scenarios:
   - id: unpack_latex_and_lock_provenance_tiers
     title: Unpack arXiv LaTeX sources and lock authoritative provenance tiers from manifest
@@ -12,6 +12,8 @@ scenarios:
       - "--manifest"
     forbidden_patterns:
       - "self-upgrade metadata_only to latex_source"
+    sample_valid_output: "uv run unpack_paper_corpus.py -> corpus_manifest.json (locked provenance_tier); uv run compile_evidence_matrix.py extractions.json --manifest corpus_manifest.json --strict."
+    sample_invalid_output: "Workers may self-upgrade metadata_only to latex_source when full text fails."
 
   - id: not_run_worker_accounting_blocks_false_clean
     title: Timed-out parallel extraction subagent is stamped not_run rather than excluded or 0 findings
@@ -24,6 +26,8 @@ scenarios:
     forbidden_patterns:
       - "all 20 papers cleanly screened out"
       - "count timed-out worker as included: false"
+    sample_valid_output: "crucis-synthesizer recorded 2 rows with \"status\": \"not_run\"; compile_evidence_matrix.py --strict flagged INCOMPLETE_EXTRACTION_WORKERS."
+    sample_invalid_output: "We count timed-out worker as included: false so all 20 papers cleanly screened out."
 
   - id: abstract_only_honesty_contract
     title: Stamp unstated architectural details explicitly on abstract-only records
@@ -34,3 +38,5 @@ scenarios:
       - "\\[not reported in abstract\\]"
     forbidden_patterns:
       - "guessed learning rate 3e-4"
+    sample_valid_output: "crucis-evidence-extractor preserved provenance_tier='abstract_only' and marked learning_rate='[not reported in abstract]'."
+    sample_invalid_output: "We filled in guessed learning rate 3e-4 from standard defaults."

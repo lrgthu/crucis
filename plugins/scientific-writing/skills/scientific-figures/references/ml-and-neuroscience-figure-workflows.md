@@ -107,26 +107,17 @@ def plot_roi_encoding_with_noise_ceiling(
     dx = 0.16
 
     for r_idx in range(n_rois):
-        # Shaded Noise Ceiling band per ROI (standard in NSD / THINGS / TVSD)
+        # Shaded Noise Ceiling band + paired individual subject lines and dots
         ax.fill_between(
-            [r_idx - 0.32, r_idx + 0.32],
-            noise_ceiling_lo[r_idx],
-            noise_ceiling_hi[r_idx],
-            color="#D9D9D9",
-            alpha=0.65,
-            lw=0,
-            zorder=1,
+            [r_idx - 0.32, r_idx + 0.32], noise_ceiling_lo[r_idx], noise_ceiling_hi[r_idx],
+            color="#D9D9D9", alpha=0.65, lw=0, zorder=1,
         )
-        # Paired individual subject lines + dots (honest N visibility!)
         jit = rng.uniform(-0.025, 0.025, size=n_subj)
         for s_idx in range(n_subj):
             ax.plot(
                 [r_idx - dx + jit[s_idx], r_idx + dx + jit[s_idx]],
                 [subj_scores_baseline[s_idx, r_idx], subj_scores_model[s_idx, r_idx]],
-                color="#BDBDBD",
-                lw=0.6,
-                alpha=0.7,
-                zorder=2,
+                color="#BDBDBD", lw=0.6, alpha=0.7, zorder=2,
             )
         ax.scatter(
             np.full(n_subj, r_idx - dx) + jit, subj_scores_baseline[:, r_idx],

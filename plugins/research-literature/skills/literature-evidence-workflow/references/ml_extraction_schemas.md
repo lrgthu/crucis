@@ -1,6 +1,6 @@
 # Structured Evidence Matrix Extraction Schemas (Elicit++ Pattern)
 
-Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(..., schema=EXTRACTION_SCHEMA)` calls (`./evidence_matrix_workflow_template.py`) so every parallel paper-reading worker outputs uniform, provenance-anchored fields without hallucinating missing metrics. Pass `--manifest corpus_manifest.json` to `compile_evidence_matrix.py` so `provenance_tier` is locked from the unpacked corpus manifest.
+Use these strict JSON schemas inside `crucis-evidence-extractor` subagent prompts or `run_workflow` `agent(..., schema=EXTRACTION_SCHEMA)` calls (`./evidence_matrix_workflow_template.py`) so every parallel paper-reading worker outputs uniform, provenance-anchored records with 1-to-1 `canonical_id` reconciliation. Always pass `--manifest corpus_manifest.json --strict` to `compile_evidence_matrix.py` so `provenance_tier` is locked from the unpacked corpus manifest and incomplete workers (`status: "not_run"`) are never confused with excluded papers.
 
 ---
 
@@ -10,6 +10,8 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
 {
   "type": "object",
   "required": [
+    "canonical_id",
+    "status",
     "included",
     "exclusion_reason",
     "citation_label",
@@ -29,6 +31,15 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
     "verbatim_quote"
   ],
   "properties": {
+    "canonical_id": {
+      "type": "string",
+      "description": "Exact canonical_id copied verbatim from corpus_manifest.json (e.g., 'arxiv:2305.18290', 'doi:10.5555/...', or 'local:paper_a1b2c3d4')."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "not_run"],
+      "description": "'ok' when screening/extraction completed; 'not_run' (with failure_reason) if the unpacked source was missing or unreadable."
+    },
     "included": {
       "type": "boolean",
       "description": "True iff the paper satisfies all pre-registered inclusion criteria and none of the exclusion criteria."
@@ -39,7 +50,7 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
     },
     "citation_label": {
       "type": "string",
-      "description": "Compact label with BibTeX key, e.g. 'Rafailov et al. (2023) [\\cite{rafailov2023direct}]'"
+      "description": "Compact label with verified BibTeX key, e.g. 'Rafailov et al. (2023) [\\cite{rafailov2023direct}]'."
     },
     "method_family": {
       "type": "string",
@@ -75,15 +86,15 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
     },
     "primary_metric_delta": {
       "type": "string",
-      "description": "Headline effect size / delta over named baseline (or '[not reported in abstract]' if abstract_only)."
+      "description": "Headline effect size / delta over named baseline (or '[not reported in abstract]' if abstract_only / metadata_only)."
     },
     "compute_or_complexity": {
       "type": "string",
-      "description": "Asymptotic complexity, GPU hours, or memory overhead if stated; else 'Not stated'."
+      "description": "Asymptotic complexity, GPU hours, or memory overhead if stated; else '[not reported in abstract]' or 'Not stated'."
     },
     "verified_limitation": {
       "type": "string",
-      "description": "Failure mode, boundary condition, or limitation stated in paper Discussion/Appendix or citing audit."
+      "description": "Failure mode, boundary condition, or limitation stated inside the paper's own text, tables, or appendix (external citing-paper limitation contexts are audited separately via `scholarly_graph.py citation-audit`)."
     },
     "provenance_tier": {
       "type": "string",
@@ -91,11 +102,11 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
     },
     "provenance_anchor": {
       "type": "string",
-      "description": "Required non-empty section/table/equation/page anchor when included is true (e.g. 'Sec. 4.2, Table 2' or '[Page 6]'); may be '' when included is false."
+      "description": "Required non-empty section/table/equation/page anchor when included is true (e.g. 'Sec. 4.2, Table 2' or '[Page 6]'); '' when included is false."
     },
     "verbatim_quote": {
       "type": "string",
-      "description": "Required 1-2 verbatim sentences from source text when included is true; may be '' when included is false."
+      "description": "Required non-empty 1-2 verbatim sentences from unpacked source text when included is true; '' when included is false."
     }
   }
 }
@@ -105,12 +116,13 @@ Use these strict JSON schemas inside subagent prompts or `run_workflow` `agent(.
 
 ## 2. Empirical / Natural & Biomedical Science Schema
 
-Swap columns via `--columns "citation_label:Study,system_or_cohort:System,intervention:Intervention,effect_size:Effect Size,confounders:Caveats"` in `compile_evidence_matrix.py`:
+Swap display columns via `--columns "citation_label:Study,system_or_cohort:System,intervention:Intervention,effect_size:Effect Size,confounders:Caveats"` in `compile_evidence_matrix.py`, while retaining the mandatory identity and provenance keys:
 
-- `citation_label`: First author, year, and verified key
+- `canonical_id`, `status` (`"ok" | "not_run"`), `included`, `exclusion_reason`
+- `citation_label`: First author, year, and verified BibTeX key
 - `study_design`: Experimental / observational / simulation / clinical phase
 - `system_or_cohort`: Organism, cell line, dataset, or patient sample size $N$
 - `intervention`: Perturbation, assay, or treatment variable
-- `effect_size`: Fold-change, $R^2$, hazard ratio, or $\Delta$ with CI (never bare $p$-values alone!)
-- `confounders`: Controls, batch effects, or scope limitations
+- `effect_size`: Fold-change, $R^2$, hazard ratio, or $\Delta$ with CI (never bare $p$-values alone)
+- `confounders`: Controls, batch effects, or author-reported scope limitations
 - `provenance_tier`, `provenance_anchor`, `verbatim_quote`

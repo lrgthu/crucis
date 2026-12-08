@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Cross-Agent Installer, Global Pinner & Health Check Script for scientific-research-skills
+# Cross-Agent Installer, Global Pinner & Health Check Script for Crucis (scientific-research-skills)
 # Supports: Antigravity, Gemini CLI, Claude Code, Codex CLI, and Cursor.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,10 +15,21 @@ PIN_GLOBAL="false"
 FORCE_OVERWRITE="false"
 
 STAGE_TRACKER=()
+BACKUP_RESTORE_PAIRS=()
 cleanup_staging() {
+  if [[ "${#BACKUP_RESTORE_PAIRS[@]}" -gt 0 ]]; then
+    for pair in "${BACKUP_RESTORE_PAIRS[@]}"; do
+      [[ -z "$pair" ]] && continue
+      local bdir="${pair%%|*}"
+      local fdir="${pair#*|}"
+      if [[ -n "$bdir" && ( -e "$bdir" || -L "$bdir" ) && ! -e "$fdir" && ! -L "$fdir" ]]; then
+        mv "$bdir" "$fdir" 2>/dev/null || true
+      fi
+    done
+  fi
   if [[ "${#STAGE_TRACKER[@]}" -gt 0 ]]; then
     for d in "${STAGE_TRACKER[@]}"; do
-      [[ -n "$d" && -e "$d" ]] && rm -rf "$d" || true
+      [[ -n "$d" && ( -e "$d" || -L "$d" ) ]] && rm -rf "$d" || true
     done
   fi
 }
@@ -48,10 +59,10 @@ Usage: ./scripts/install.sh [--target antigravity|gemini|claude|codex|cursor|all
 
 Options:
   --target, -t       Destination agent runtime (default: antigravity)
-  --pin-global, -p   Pin the Default Scientific Research Router into global Always-On rules
+  --pin-global, -p   Pin the Crucis Default Scientific Research Router into global Always-On rules
                      (~/.gemini/config/rules/AGENTS.md, ~/.gemini/GEMINI.md, ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/.cursor/rules/)
-  --force, -f        Overwrite an existing target directory even if unmanaged
-  --check, -c        Verify prerequisites (uv), installed plugins/skills, and global pin state
+  --force, -f        Overwrite an existing target directory even if unmanaged or locally extended
+  --check, -c        Verify prerequisites (uv), installed plugins/skills/scripts, and global pin state
   --help, -h         Show this help message
 EOF
 }
@@ -111,7 +122,7 @@ START_TAG = "<!-- scientific-research-skills:start -->"
 END_TAG = "<!-- scientific-research-skills:end -->"
 MDC_FRONTMATTER = (
     "---\n"
-    "description: Unified Global Scientific Research Operating Protocol (Stages 0-3)\n"
+    "description: Crucis Unified Global Scientific Research Operating Protocol (Stages 0-3)\n"
     "globs:\n"
     "alwaysApply: true\n"
     "---\n\n"
@@ -121,13 +132,12 @@ label, rule_path_s, block_path_s, max_bytes_s, is_mdc_s = sys.argv[1:6]
 is_mdc = is_mdc_s == "true"
 raw_path = pathlib.Path(rule_path_s)
 if raw_path.is_symlink():
-    resolved_target = pathlib.Path(os.path.realpath(raw_path))
-    if not resolved_target.parent.is_dir():
+    if not raw_path.exists():
         sys.stderr.write(
-            f"[{label}] ERROR: Refusing to clobber dangling symlink {raw_path} -> {resolved_target} (target parent missing).\n"
+            f"[{label}] ERROR: Refusing to write through dangling symlink {raw_path}.\n"
         )
         raise SystemExit(1)
-    target_path = resolved_target
+    target_path = pathlib.Path(os.path.realpath(raw_path))
 else:
     target_path = raw_path
     target_path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,14 +227,12 @@ is_known_existing_dir() {
   local dir_path="$1"
   local expected_name="$2"
   local src_dir="$3"
-  if [[ -L "$dir_path" ]]; then
+  local sig_script
+  sig_script="$(skill_signature_script "$expected_name")"
+  if [[ -L "$dir_path" || ! -d "$dir_path" ]]; then
     return 1
   fi
-  if [[ -f "$dir_path/$MANAGED_MARKER" ]] && grep -q "^scientific-research-skills$" "$dir_path/$MANAGED_MARKER"; then
-    return 0
-  fi
-  # Legacy pre-v2.7 upgrade path: verify exact canonical identity AND ensure zero unknown user files exist!
-  python3 - "$dir_path" "$expected_name" "$src_dir" "$REPO_CANONICAL_URL" <<'PY'
+  python3 - "$dir_path" "$expected_name" "$src_dir" "$REPO_CANONICAL_URL" "$MANAGED_MARKER" "$sig_script" <<'PY'
 import json
 import pathlib
 import sys
@@ -233,20 +241,42 @@ dir_p = pathlib.Path(sys.argv[1])
 expected_name = sys.argv[2]
 src_p = pathlib.Path(sys.argv[3])
 repo_url = sys.argv[4]
+marker_name = sys.argv[5]
+sig_script = sys.argv[6]
+
+for item in dir_p.rglob("*"):
+    if item.is_symlink():
+        raise SystemExit(1)
 
 src_rels = {
-    str(p.relative_to(src_p))
+    p.relative_to(src_p).as_posix()
     for p in src_p.rglob("*")
-    if p.is_file() and "__pycache__" not in p.parts
+    if p.is_file() and "__pycache__" not in p.parts and p.name != ".DS_Store"
+}
+# Legacy srs-*.md agent names from pre-Crucis installs are allowed during upgrade
+legacy_allowed = {
+    marker_name,
+    "test_scenarios.yaml",
+    "agents/srs-blind-referee.md",
+    "agents/srs-evidence-extractor.md",
+    "agents/srs-synthesizer.md",
+}
+allowed_rels = src_rels | legacy_allowed | {
+    r for r in src_rels if r.endswith("test_scenarios.yaml")
 }
 dest_rels = {
-    str(p.relative_to(dir_p))
+    p.relative_to(dir_p).as_posix()
     for p in dir_p.rglob("*")
     if p.is_file() and "__pycache__" not in p.parts and p.name != ".DS_Store"
 }
-# Refuse to auto-wipe if ANY extra user file exists outside our known repo tree
-if not dest_rels or not dest_rels.issubset(src_rels):
+if not dest_rels or not dest_rels.issubset(allowed_rels):
     raise SystemExit(1)
+
+marker_p = dir_p / marker_name
+if marker_p.is_file():
+    lines = [ln.strip() for ln in marker_p.read_text(encoding="utf-8", errors="ignore").splitlines()]
+    if "scientific-research-skills" in lines:
+        raise SystemExit(0)
 
 pjson = dir_p / "plugin.json"
 if pjson.is_file():
@@ -259,9 +289,55 @@ if pjson.is_file():
     raise SystemExit(1)
 
 skill_md = dir_p / "SKILL.md"
-if skill_md.is_file() and f"name: {expected_name}" in skill_md.read_text(encoding="utf-8", errors="ignore"):
-    raise SystemExit(0)
+if skill_md.is_file() and sig_script:
+    sig_p = dir_p / sig_script
+    if (
+        f"name: {expected_name}" in skill_md.read_text(encoding="utf-8", errors="ignore")
+        and sig_p.is_file()
+        and "# /// script" in sig_p.read_text(encoding="utf-8", errors="ignore")
+    ):
+        raise SystemExit(0)
 raise SystemExit(1)
+PY
+}
+
+prepare_staged_runtime_dir() {
+  local label="$1"
+  local stage_dir="$2"
+  python3 - "$label" "$stage_dir" "$REPO_ROOT/scripts/pack_runtime.py" <<'PY'
+import importlib.util
+import os
+import pathlib
+import sys
+
+label = sys.argv[1]
+stage_p = pathlib.Path(sys.argv[2])
+packer_p = pathlib.Path(sys.argv[3])
+
+for item in list(stage_p.rglob("*")):
+    if not item.exists() and not item.is_symlink():
+        continue
+    if item.name in {".DS_Store", "test_scenarios.yaml"} and item.is_file():
+        item.unlink()
+
+if label == "antigravity":
+    spec = importlib.util.spec_from_file_location("pack_runtime", packer_p)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    agents_dir = stage_p / "agents"
+    if agents_dir.is_dir():
+        for af in sorted(agents_dir.glob("*.md")):
+            converted = mod.rewrite_antigravity_agent_markdown(
+                af.read_text(encoding="utf-8"), af.stem
+            )
+            af.write_text(converted, encoding="utf-8")
+
+for fp in stage_p.rglob("*"):
+    if fp.is_file():
+        rel_parts = fp.relative_to(stage_p).parts
+        is_exec = fp.suffix.lower() in {".py", ".sh"} and "scripts" in rel_parts
+        os.chmod(fp, 0o755 if is_exec else 0o644)
 PY
 }
 
@@ -275,19 +351,21 @@ atomic_sync_dir() {
   mkdir -p "$dest_parent"
   if [[ ( -e "$final_dir" || -L "$final_dir" ) && "$FORCE_OVERWRITE" != "true" ]]; then
     if ! is_known_existing_dir "$final_dir" "$item_name" "$src_dir"; then
-      echo "[$label] ERROR: Refusing to overwrite unmanaged, modified, or symlinked path: $final_dir (pass --force to replace)" >&2
+      echo "[$label] ERROR: Refusing to overwrite unmanaged, locally extended, or symlinked path: $final_dir (pass --force to replace)" >&2
       exit 1
     fi
   fi
 
   local stage_dir="$dest_parent/.srs_stage_${item_name}_$$"
   local backup_dir="$dest_parent/.srs_prev_${item_name}_$$"
-  STAGE_TRACKER+=("$stage_dir" "$backup_dir")
+  STAGE_TRACKER+=("$stage_dir")
   rm -rf "$stage_dir" "$backup_dir"
   cp -R "$src_dir" "$stage_dir"
   find "$stage_dir" -name "__pycache__" -type d -prune -exec rm -rf {} +
+  prepare_staged_runtime_dir "$label" "$stage_dir"
   printf "scientific-research-skills\n" > "$stage_dir/$MANAGED_MARKER"
 
+  BACKUP_RESTORE_PAIRS+=("$backup_dir|$final_dir")
   if [[ -e "$final_dir" || -L "$final_dir" ]]; then
     mv "$final_dir" "$backup_dir"
   fi
@@ -303,6 +381,30 @@ atomic_sync_dir() {
   fi
 }
 
+verify_installed_skill_tree() {
+  local src_skill="$1"
+  local dst_skill="$2"
+  python3 - "$src_skill" "$dst_skill" <<'PY'
+import pathlib
+import sys
+
+src_p = pathlib.Path(sys.argv[1])
+dst_p = pathlib.Path(sys.argv[2])
+if not dst_p.is_dir() or dst_p.is_symlink():
+    raise SystemExit(1)
+for item in src_p.rglob("*"):
+    if not item.is_file():
+        continue
+    if "__pycache__" in item.parts or item.name in {".DS_Store", "test_scenarios.yaml"}:
+        continue
+    rel = item.relative_to(src_p)
+    target = dst_p / rel
+    if not target.is_file() or target.is_symlink() or target.stat().st_size == 0:
+        raise SystemExit(1)
+raise SystemExit(0)
+PY
+}
+
 check_flat_runtime() {
   local label="$1"
   local base_dir="$2"
@@ -311,10 +413,9 @@ check_flat_runtime() {
   local present=0
 
   for rel in "${FLAT_SKILL_REL_PATHS[@]}"; do
-    local sname sig
+    local sname
     sname="$(basename "$rel")"
-    sig="$(skill_signature_script "$sname")"
-    if [[ -s "$base_dir/$sname/SKILL.md" && -n "$sig" && -s "$base_dir/$sname/$sig" ]]; then
+    if verify_installed_skill_tree "$REPO_ROOT/$rel" "$base_dir/$sname"; then
       echo "  [PRESENT] $base_dir/$sname"
       present=$((present + 1))
     else
@@ -350,6 +451,10 @@ p = pathlib.Path(sys.argv[1])
 req = sys.argv[2] == "true"
 expected_block = pathlib.Path(sys.argv[3]).read_text(encoding="utf-8").strip()
 max_bytes = int(sys.argv[4])
+
+if p.is_symlink() and not p.exists():
+    print(f"  [DANGLING SYMLINK] {p}")
+    raise SystemExit(1)
 
 if not p.is_file():
     if req:
@@ -393,25 +498,37 @@ PY
 check_antigravity_plugin_integrity() {
   local pd="$1"
   local pname="$2"
-  [[ -s "$pd/plugin.json" ]] || return 1
-  local skill_count=0
-  for sdir in "$REPO_ROOT/plugins/$pname/skills/"*; do
-    [[ -d "$sdir" ]] || continue
-    local sname sig
-    sname="$(basename "$sdir")"
-    sig="$(skill_signature_script "$sname")"
-    if [[ ! -s "$pd/skills/$sname/SKILL.md" || -z "$sig" || ! -s "$pd/skills/$sname/$sig" ]]; then
-      return 1
-    fi
-    skill_count=$((skill_count + 1))
-  done
-  if [[ -d "$REPO_ROOT/plugins/$pname/agents" ]]; then
-    for af in "$REPO_ROOT/plugins/$pname/agents/"*.md; do
-      [[ -f "$af" ]] || continue
-      [[ -s "$pd/agents/$(basename "$af")" ]] || return 1
-    done
-  fi
-  [[ "$skill_count" -gt 0 ]]
+  python3 - "$REPO_ROOT/plugins/$pname" "$pd" "$pname" <<'PY'
+import json
+import pathlib
+import sys
+
+src_plugin = pathlib.Path(sys.argv[1])
+dst_plugin = pathlib.Path(sys.argv[2])
+pname = sys.argv[3]
+
+pj = dst_plugin / "plugin.json"
+if not pj.is_file() or pj.is_symlink():
+    raise SystemExit(1)
+try:
+    src_meta = json.loads((src_plugin / "plugin.json").read_text(encoding="utf-8"))
+    dst_meta = json.loads(pj.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(1)
+if dst_meta.get("name") != pname or dst_meta.get("version") != src_meta.get("version"):
+    raise SystemExit(1)
+
+for item in src_plugin.rglob("*"):
+    if not item.is_file():
+        continue
+    if "__pycache__" in item.parts or item.name in {".DS_Store", "test_scenarios.yaml"}:
+        continue
+    rel = item.relative_to(src_plugin)
+    target = dst_plugin / rel
+    if not target.is_file() or target.is_symlink() or target.stat().st_size == 0:
+        raise SystemExit(1)
+raise SystemExit(0)
+PY
 }
 
 install_claude_agents() {
@@ -453,7 +570,7 @@ check_claude_agents() {
     [[ -f "$af" ]] || continue
     local aname
     aname="$(basename "$af")"
-    if [[ -s "$dest_agents/$aname" ]]; then
+    if [[ -s "$dest_agents/$aname" && ! -L "$dest_agents/$aname" ]]; then
       echo "  [PRESENT] $dest_agents/$aname"
     else
       [[ "$required" == "true" ]] && echo "  [MISSING] $dest_agents/$aname"

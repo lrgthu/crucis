@@ -92,7 +92,52 @@ registry = {
         "unit_denominators": summary["subject_sst"],
         "ci95_lo": summary["ci95"][0], "ci95_hi": summary["ci95"][1],
     }],
-    "claims": [{"id": "C1", "metric_id": "nsd_v4_delta_r2", "predicate": "ci_excludes_zero"}],
+    "claims": [
+        {
+            "id": "C1",
+            "statement": "Model improves macro-averaged V4 encoding R^2 over the 0-param ridge prior.",
+            "metric_id": "nsd_v4_delta_r2",
+            "predicate": "ci95_lo_gt_threshold",
+            "threshold": 0.0,
+        }
+    ],
+}
+```
+*(Supported claim predicates: `ci95_lo_gt_threshold`, `ci95_hi_lt_threshold`, `gt_threshold`, `lt_threshold`.)*
+
+3b. **Matched Stage-0 $\leftrightarrow$ Stage-3 Pre-Registration Reconciliation (`check-prereg`)**:
+   When a Stage-0 `ideas_spec.json` pre-registration exists (e.g., candidate `"idea_1_mechanism"` evaluating `RULER-32k` 2-hop KV-cache recall against `"SnapKV"`, `"H2O"`, and `"INT4 KV quantization"`), bind the same study's Stage-3 `metrics_registry.json` and run `compile_manuscript_metrics.py check-prereg ./ideation/ideas_spec.json ./results/metrics_registry.json --strict`:
+
+```json
+{
+  "paper_genre": "prescriptive_method",
+  "preregistered_candidate_id": "idea_1_mechanism",
+  "preregistered_metric_ids": ["ruler_32k_2hop_recall_gain_pp"],
+  "evaluated_baselines": ["SnapKV", "H2O", "INT4 KV quantization"],
+  "provenance": {"git_sha": "a1b2c3d", "source_script": "scripts/eval_ruler32k.py"},
+  "protocols": {
+    "P1": {
+      "dataset": "RULER-32k", "cohort_id": "llama3_8b_ruler500",
+      "mask": "500 stratified 2-hop needle probes at 16% KV budget",
+      "feature_rank": 32, "split": "official held-out evaluation seeds",
+      "aggregation": "macro mean across 5 evaluation seeds (percentage points)",
+      "seeds_n": 5, "uncertainty": "paired bootstrap 95% CI",
+      "source_artifact": "results/ruler32k_kv_sketch_p1.json"
+    }
+  },
+  "metrics": [{
+    "id": "ruler_32k_2hop_recall_gain_pp", "protocol_id": "P1", "digits": 2,
+    "primary_benchmark": true, "primary_estimator": "macro",
+    "uniform_random_floor": 0.0, "zero_param_prior_floor": 1.2,
+    "holm_p_vs_floor": 0.004,
+    "unit_deltas": [7.4, 8.1, 6.9, 7.8, 7.3],
+    "ci95_lo": 6.98, "ci95_hi": 7.98
+  }],
+  "claims": [{
+    "id": "C_ruler", "metric_id": "ruler_32k_2hop_recall_gain_pp",
+    "statement": "Rank-32 key sketching improves RULER-32k 2-hop recall by >5 pp over INT4 KV.",
+    "predicate": "ci95_lo_gt_threshold", "threshold": 5.0
+  }]
 }
 ```
 

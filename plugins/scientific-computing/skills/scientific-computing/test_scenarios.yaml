@@ -1,5 +1,5 @@
 skill: scientific-computing
-version: "3.0.0"
+version: "1.0.0"
 scenarios:
   - id: immutable_raw_data_and_provenance_scaffold
     title: Scaffold reproducible research repo with 0444 data/raw, isolated default_rng, and provenance sidecars
@@ -13,6 +13,8 @@ scenarios:
     forbidden_patterns:
       - "np\\.random\\.seed\\("
       - "result1\\.csv"
+    sample_valid_output: "scaffold_research_project.py created immutable data/raw, np.random.default_rng(seed), *_provenance.json, and passed audit_scientific_python.py --strict."
+    sample_invalid_output: "Called np.random.seed(42) globally and overwrote data/raw/result1.csv."
 
   - id: nan_safe_preconditions_and_analytical_floors
     title: Enforce NaN-safe negated bounds, analytical random/0-param floors, and t=0 scale symmetry
@@ -26,3 +28,5 @@ scenarios:
     forbidden_patterns:
       - "assert 0\\.0 <= p <= 1\\.0"
       - "bare except:"
+    sample_valid_output: "audit_scientific_python.py verified `if not 0.0 <= p <= 1.0: raise ValueError(...)` plus uniform_random_floor and zero_param_prior_floor."
+    sample_invalid_output: "Used `assert 0.0 <= p <= 1.0` and a bare except: block."

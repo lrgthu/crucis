@@ -57,12 +57,12 @@ Before **any** comment is allowed into solution/response planning, interrogate i
 
 ### P6. Multi-Round Contractive Relaxation (`RECURSIVE_SOUL_DRIFT`)
 - **Mechanism**: Every round of `Draft -> LRM Critic -> Revise` applies a risk-minimizing smoothing operator:
-  - **Round 1** catches 85%+ of real mathematical typos, missing baseline controls, and genuine clarity gaps.
-  - **Round 2** catches minor residual inconsistencies from Round-1 edits, while starting to nitpick stylistic edges.
-  - **Round 3+** enters **contractive drift**: because the real flaws are gone, the fresh stateless critic attacks your remaining bold hooks, demands caveats on the caveats you added in Round 2, and nudges your terminology toward generic LLM-preferred phrasing.
+  - **Round 1** surfaces the primary real mathematical typos, missing baseline controls, and genuine clarity gaps.
+  - **Round 2** catches residual inconsistencies from Round-1 edits or cold-start pure-PDF comprehension gaps, while starting to nitpick stylistic edges.
+  - **Round 3+** enters **contractive drift**: because the first-order flaws are gone, the fresh stateless critic attacks your remaining bold hooks, demands caveats on the caveats you added in Round 2, and nudges your terminology toward generic LLM-preferred phrasing.
 - **Hard Stopping & Anti-Monoculture Protocol**:
   - Cap proactive full-manuscript AI review at **1 substantive round + 1 cold-start cross-family pure-PDF blind review (`--stage-blind-pdf-pack`) + 1 deterministic CLI pass**—never run 5–20 rounds of a single model family reading full source + JSON macros (which induces decimal-auditor tunnel vision and shared blind spots).
-  - Enforce strict round progression: `round_index == 1` accepts surviving high-ROI substance; `round_index == 2` freezes stylistic/hedging prose and accepts **only** verifiable objective bugs (`objective_bug = true`, blocking non-bug edits via `ROUND_2_NON_BUG_EDIT`); `round_index >= 3` enforces a **hard convergence stop** (`ROUND_3_DRIFT_RISK`), overridden **only** by `objective_bug = true` or fatal empirical self-falsifications (`fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
+  - Enforce strict round progression: `round_index == 1` accepts surviving high-ROI substance; `round_index == 2` freezes stylistic/hedging prose and accepts **only** verifiable objective bugs (`objective_bug = true`), cold-start `COMPREHENSION_GAP` clarifications (`CLARIFY_STRUCTURALLY`), or verified fatal self-falsification pivots (`ROUND_2_NON_BUG_EDIT` / `UNGROUNDED_LATE_ROUND_PIVOT`); `round_index >= 3` enforces a **hard convergence stop** (`ROUND_3_DRIFT_RISK`), overridden **only** by `objective_bug = true`, `COMPREHENSION_GAP` in `CLARIFY_STRUCTURALLY`, or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`.
 
 ---
 
@@ -78,3 +78,55 @@ Frontier reasoning models *are* extraordinary at specific analytical tasks where
    - Catching that Section 4 calls $\tau$ a temperature while Algorithm 1 uses $\tau$ as a threshold, or that Table 2's subgroup rank contradicts a generalization in Figure 3's caption.
 4. **`[G4] True Reader-Expectation Bottlenecks`**:
    - Identifying a genuine logical leap between two paragraphs where an unstated step existed only in the author's head, or an acronym/notation used 2 pages before its definition.
+
+---
+
+## 3. Ledger Disposition Contract & Minimal 2-Round `--prev-ledger` Example
+
+`audit_review_and_hedging.py summarize-ledger --strict` enforces three hard disposition invariants plus a cross-round `Settled / Fixed / Churn` state machine:
+
+1. **`COMPREHENSION_GAP` Is Uncontestable (`ILLEGAL_CONTEST_OF_COMPREHENSION_GAP`)**:
+   - Cold-start Step-0 (`0A`/`0B`) paraphrase misreads must set `survives_scrutiny: true` and `bucket: "CLARIFY_STRUCTURALLY"` (or `"PIVOT_GENRE_OR_THESIS"`), including in `round_index >= 2`.
+2. **In-Manuscript Anchor Required on Every Rejection (`UNANCHORED_CONTEST_REJECTION`)**:
+   - Any rejected/ignored/contested critique (`bucket` in `{"REJECTED_AT_AUDIT", "IGNORE_OVERTHINKING"}` or `disposition: "CONTEST"`) requires a concrete `manuscript_evidence_anchor` citing an in-paper locator (`Section 3.2`, `Eq. (4)`, `Table S2`, `Fig. 2b`, `Line 148`).
+3. **Out-of-Manuscript Facts & Cross-Round Flip-Flops Escalate (`ESCALATE_TO_AUTHOR`)**:
+   - When refuting evidence lives only in local training logs or when Round 2 demands undoing a Round-1 fix (`CROSS_ROUND_CHURN_DETECTED`), set `bucket: "ESCALATE_TO_AUTHOR"` and state an explicit decision question (`?` or `whether ...`) in `planned_action`.
+
+### Minimal Runnable 2-Round Ledger Pair (`--prev-ledger`)
+Link comments across rounds via `prior_comment_id` (explicit ID in prior round), shared `scope_locus` (`"Section 4.1 / Table 2"`), or preserved comment `id` (`"C1"`):
+
+```json
+{
+  "round_1_comment": {
+    "id": "C1",
+    "scope_locus": "Table 2 / Baseline Grid",
+    "summary": "Add matched 5-point LR sweep for SnapKV in Table 2.",
+    "critical_audit": {
+      "manuscript_fact_check": "Verified Table 2 used default LR for SnapKV.",
+      "premise_validity_challenge": "Premise holds; fair iso-tuning requires matched LR grid.",
+      "first_order_impact": "Could shift baseline recall by 2-4 pp.",
+      "survives_scrutiny": true
+    },
+    "pathology_tag": "NONE_GENUINE_ISSUE",
+    "objective_bug": true,
+    "bucket": "DO_NOW_SUBSTANCE",
+    "planned_action": "Run 5-point LR grid for SnapKV and update Table 2."
+  },
+  "round_2_flip_flop_comment": {
+    "id": "C1_r2",
+    "prior_comment_id": "C1",
+    "scope_locus": "Table 2 / Baseline Grid",
+    "summary": "Remove the tuned SnapKV grid and revert Table 2 to author defaults.",
+    "critical_audit": {
+      "manuscript_fact_check": "Table 2 reports tuned SnapKV per Round-1 fix C1.",
+      "premise_validity_challenge": "Reverting tuned baseline contradicts Round-1 C1.",
+      "first_order_impact": "Creates cross-round revision churn.",
+      "survives_scrutiny": false
+    },
+    "pathology_tag": "GENRE_MISMATCH",
+    "manuscript_evidence_anchor": "Section 4.1, Table 2 caption",
+    "bucket": "ESCALATE_TO_AUTHOR",
+    "planned_action": "Confirm whether to keep the Round-1 iso-tuned SnapKV grid in Table 2 and report default-LR numbers in Table S2?"
+  }
+}
+```

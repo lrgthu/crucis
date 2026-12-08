@@ -45,13 +45,13 @@ description: >-
 2. **Conditioning**: Use `linalg.solve` / `cho_solve` (never `inv(A) @ b`), `logsumexp` / `log1p` / `expm1`, and `float64` accumulators for large reductions.
 3. **Provenance Sidecars**: Write an atomic `*_provenance.json` sidecar (git commit + dirty flag, `cli_args`, resolved config, seed, `library_versions`, input SHA-256) alongside config-hashed semantic output filenames (`spectral_loss_seed42_a1b2c3d4.json`, never `result1.json`).
 
-### Phase 4: Analytical Oracles, Random/0-Param Floors & Scale Symmetry
-1. **3-Layer `pytest` Suite**: Test *(a) closed-form analytical limits*, *(b) conservation/equivariance/finiteness invariants* (`assert_allclose(..., rtol, atol)`, never float `==`), and *(c) a `<5s` synthetic end-to-end smoke test* (plus single-batch overfit for ML models). Turn every bug into a regression test first.
-2. **Benchmark Validity Gates**:
+### Phase 4: 5-Layer Verification Stack, Random/0-Param Floors & Scale Symmetry
+1. **Layers 1–4 — `pytest` Analytical, Invariant, Convergence & Reference-Oracle Suite**: Test *(1) closed-form analytical limits*, *(2) conservation/equivariance/finiteness invariants* (`assert_allclose(..., rtol, atol)`, never float `==`), *(3) synthetic parameter recovery / single-batch overfit*, and *(4) a simple pure-Python/NumPy reference oracle* + `<5s` end-to-end toy smoke test (Layer 5a). Turn every bug into a regression test first.
+2. **Layer 5b — Benchmark Validity Gates**:
    - Emit **Exact Uniform Random expectation** (tie-averaged analytical formula) and **0-parameter priors** in evaluation JSONs; check feature `n_unique > 1` and `IQR` per stratum so clamped features (`n_unique == 1`) cannot masquerade as learned signal.
    - Equalize `t=0` dispersion/entropy before sharing temperatures or thresholds across objectives with distinct ranges (`[0, 1]` vs. `[0, \infty)`), and name JSON keys after exact math operators (`mean_clipped_ratio`, never overclaimed construct labels).
-3. **Static Audit Gate**: Run `audit_scientific_python.py <target> --strict` and resolve all findings.
+3. **Static AST Audit Gate**: Run `audit_scientific_python.py <target> --strict` and resolve all findings.
 
 ### Phase 5: Profile Before Optimizing & Downstream Handoff
 1. Profile bottlenecks first (`cProfile` / `pyinstrument` / `torch.profiler`), retain the readable implementation in `tests/` as a **reference oracle**, and verify vectorized/JIT kernels via `assert_allclose`.
-2. **Stage-2 $\to$ Stage-3 Registry & Pre-Registration Handoff**: Aggregate provenance-stamped `results/` outputs into a `metrics_registry.json` (`compile_manuscript_metrics.py init-template` schema: `provenance` + `preregistered_candidate_id` + `evaluated_baselines` + 8-tuple `protocols` + `metrics` with `uniform_random_floor`/`zero_param_prior_floor` + `claims`) to drive `scientific-figures` and `scientific-writing` (`compile_manuscript_metrics.py check-prereg` & `compile ... --strict`).
+2. **Stage-2 $\to$ Stage-3 Registry & Pre-Registration Handoff**: Aggregate provenance-stamped `results/` outputs into a `metrics_registry.json` (`compile_manuscript_metrics.py init-template` schema: `provenance` + `preregistered_candidate_id` + `preregistered_metric_ids` + `evaluated_baselines` + 8-tuple `protocols` + `metrics` with `uniform_random_floor`/`zero_param_prior_floor` + `claims`) to drive `scientific-figures` and `scientific-writing` (`compile_manuscript_metrics.py check-prereg` & `compile ... --strict`).

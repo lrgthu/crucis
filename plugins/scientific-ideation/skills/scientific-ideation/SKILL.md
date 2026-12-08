@@ -45,7 +45,9 @@ Every candidate must specify all 6 elements or be rewritten/cut:
 1. **1-Sentence Jargon-Free `cABT`**: `[What works] AND [Exact regime where & why it breaks] BUT [Falsifiable single mechanism] THEREFORE`.
 2. **Competing Hypotheses ($H_1$ vs. $H_2$ / $H_0$)**: $\ge 2$ mutually exclusive explanations ($H_1$: proposed mechanism; $H_2$: implicit regularization, extra compute, or tuning artifact; $H_0$: null effect under matched protocol).
 3. **Exact Mathematical / Algorithmic Operator**: Concrete objective, tensor operator, or diagnostic probe—zero anthropomorphic or sci-fi labels (*"Semantic Resonance"*, *"Cognitive Lattice"*).
-4. **TRIZ False-Compromise vs. Theoretical-Invariant Separation**: Distinguish immutable mathematical/information-theoretic bounds (`THEORETICAL_INVARIANT_VIOLATION`—never claim to beat Fano, Shannon, or Bayes limits without explicitly relaxing an assumption) from solvable technical false compromises (`false_compromise_targeted`: `"Parameter X vs. Parameter Y"`, or `"No false compromise detected"` on pure diagnostic/boundary studies so you never manufacture artificial abstractions), and disclose honest `secondary_liabilities` (compute, memory, calibration sensitivity, or failure regime; `UNDECLARED_SECONDARY_LIABILITY`).
+4. **TRIZ False-Compromise vs. Theoretical-Invariant Separation**:
+   - Never claim to violate mathematical or information-theoretic bounds (Fano, Shannon, Bayes, DPI; `THEORETICAL_INVARIANT_VIOLATION`) without explicitly relaxing an underlying assumption (refuting *prior* papers' boundary violations is allowed).
+   - Target a concrete technical trade-off (`false_compromise_targeted`: `"Parameter X vs. Parameter Y"`, or `"No false compromise detected"` on pure diagnostic/boundary studies) and disclose honest `secondary_liabilities` (`UNDECLARED_SECONDARY_LIABILITY`).
 5. **Single Causal Lever**: Strip un-ablated multi-loss bundles.
 6. **Iso-Compute Simple Baseline**: Strongest trivial baseline given identical parameters, tokens, FLOPs, and tuning budget.
 
@@ -55,5 +57,5 @@ Every candidate must specify all 6 elements or be rewritten/cut:
 3. **Pre-Register Cloud Pivot & Floor-Inversion Trigger ($A \to \text{Cloud} \to C$)**: State the publishable boundary/diagnostic finding ($C$) preserved if $H_1$ fails. If evaluation later shows trained baselines + your operator fail to beat **Exact Uniform Random** or **0-Parameter Priors**, pivot immediately from `"prescriptive_method"` to `"diagnostic_refutation"` or `"benchmark_audit"` (both accepted directly as `paper_genre` in Stage-3 `compile_manuscript_metrics.py`).
 
 ### Phase 5: $\le 4\text{h}$ Crucial Experiment Handoff (`Stage 0 → Stage 2`)
-1. Define the **Crucial Experiment (*Experimentum Crucis*)**: minimal synthetic or real slice runnable in `<= 4.0` hours (`constraints.max_crucial_test_hours`; values `> 4.0` emit `EXTENDED_CRUCIAL_TEST_BUDGET`, hard cap `24.0`), exact metric, and quantitative **Kill Condition** (explicit numeric threshold/comparison).
+1. Define the **Crucial Experiment (*Experimentum Crucis*)**: minimal synthetic or real slice runnable in `<= 4.0` hours (`constraints.max_crucial_test_hours`; values `> 4.0` emit `RELAXED_CRUCIAL_HOUR_BUDGET`, hard cap `24.0`), exact metric, and quantitative **Kill Condition** (explicit numeric threshold/comparison or structured `kill_criteria`).
 2. Once approved, load `scientific-computing` (`SKILL.md`) to implement the seeded falsification test first.

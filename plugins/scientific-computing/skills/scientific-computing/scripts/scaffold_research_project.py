@@ -36,12 +36,18 @@ _RESERVED_SCI_PACKAGES = frozenset({
     "ruff",
     "matplotlib",
     "torch",
+    "jax",
     "pandas",
+    "polars",
     "sklearn",
+    "scikit_learn",
+    "xgboost",
+    "lightgbm",
     "h5py",
     "src",
     "scripts",
     "tests",
+    "test",
 })
 
 _PROVENANCE_TEMPLATE = '''r"""Machine-readable provenance capture for reproducible computational runs."""
@@ -61,7 +67,8 @@ from typing import Any
 
 _NON_SEMANTIC_NAME_RE = re.compile(
     r"^(?:fig(?:ure)?[_-]?\\d+[a-z]?|tab(?:le)?[_-]?\\d+[a-z]?|"
-    r"result[_-]?\\d+|output[_-]?\\d+|temp[_-]?\\d+|test_out[_-]?\\d+)\\.",
+    r"result[_-]?\\d+|output[_-]?\\d+|temp[_-]?\\d+|test_out[_-]?\\d+)"
+    r"(?:[_-](?:provenance|trajectory|metrics|summary))?\\.",
     re.IGNORECASE,
 )
 
@@ -175,7 +182,8 @@ def write_provenance_json(
     Raises:
         ValueError: If output_path uses a numbered placeholder filename.
     """
-    if _NON_SEMANTIC_NAME_RE.match(output_path.name):
+    probe_name = output_path.name.lstrip(".")
+    if _NON_SEMANTIC_NAME_RE.match(probe_name):
         raise ValueError(
             f"Refusing non-semantic filename {output_path.name!r}; name artifacts "
             "by scientific content rather than manuscript order."
@@ -302,7 +310,7 @@ _DRIVER_TEMPLATE = '''#!/usr/bin/env python3
 r"""End-to-end driver script producing tidy CSV results and a provenance sidecar."""
 
 # __PEP723_OPEN__
-# requires-python = ">=3.10"
+# requires-python = __PYTHON_REQ__
 # dependencies = [
 #   "numpy>=1.26",
 # ]
@@ -316,8 +324,10 @@ import csv
 import dataclasses
 import hashlib
 import json
+import os
 import pathlib
 import sys
+import time
 
 import numpy as np
 
@@ -353,6 +363,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     """Executes simulation and writes tidy CSV + provenance JSON sidecar."""
     args = parse_args(argv)
+    out_dir = args.output_dir.expanduser().resolve()
+    raw_dir = (_REPO_ROOT / "data" / "raw").resolve()
+    if out_dir == raw_dir or out_dir.is_relative_to(raw_dir):
+        msg = f"Refusing output inside immutable data/raw: {out_dir}\\n"
+        sys.stderr.write(msg)
+        return 2
     cfg = core.SimulationConfig(
         num_steps=args.num_steps,
         dt_seconds=args.dt_seconds,
@@ -363,36 +379,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     init_pos = np.array([-1.0, 0.0, 1.5], dtype=np.float64)
     traj = core.simulate_ornstein_uhlenbeck(init_pos, cfg, rng=rng)
 
-    args.output_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     cfg_dict = dataclasses.asdict(cfg)
     cfg_digest = hashlib.sha256(
         json.dumps(cfg_dict, sort_keys=True).encode("utf-8")
     ).hexdigest()[:8]
     stem = f"ornstein_uhlenbeck_seed{args.seed}_{cfg_digest}"
-    csv_path = args.output_dir / f"{stem}_trajectory.csv"
-    prov_path = args.output_dir / f"{stem}_provenance.json"
-    tmp_csv = args.output_dir / f".{stem}_trajectory.csv.tmp"
-    tmp_prov = args.output_dir / f".{stem}_provenance.json.tmp"
-    with tmp_csv.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["step", "time_s", "particle_id", "position_m"])
-        for step_idx in range(traj.shape[0]):
-            time_s = step_idx * cfg.dt_seconds
-            for pid in range(traj.shape[1]):
-                writer.writerow(
-                    [step_idx, f"{time_s:.12g}", pid, f"{traj[step_idx, pid]:.12g}"]
-                )
-    raw_cli = list(sys.argv[1:]) if argv is None else list(argv)
-    prov_record = provenance.build_provenance_record(
-        config=cfg_dict,
-        seed=args.seed,
-        run_name=stem,
-        repo_dir=_REPO_ROOT,
-        cli_args=raw_cli,
-    )
-    provenance.write_provenance_json(tmp_prov, prov_record)
-    tmp_csv.replace(csv_path)
-    tmp_prov.replace(prov_path)
+    csv_path = out_dir / f"{stem}_trajectory.csv"
+    prov_path = out_dir / f"{stem}_provenance.json"
+    unique_tag = f"{os.getpid()}_{time.time_ns()}"
+    tmp_csv = out_dir / f".{stem}_trajectory.csv.{unique_tag}.tmp"
+    tmp_prov = out_dir / f".{stem}_provenance.json.{unique_tag}.tmp"
+    try:
+        with tmp_csv.open("w", encoding="utf-8", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(["step", "time_s", "particle_id", "position_m"])
+            for step_idx in range(traj.shape[0]):
+                time_s = step_idx * cfg.dt_seconds
+                for pid in range(traj.shape[1]):
+                    writer.writerow(
+                        [step_idx, f"{time_s:.12g}", pid, f"{traj[step_idx, pid]:.12g}"]
+                    )
+        raw_cli = list(sys.argv[1:]) if argv is None else list(argv)
+        prov_record = provenance.build_provenance_record(
+            config=cfg_dict,
+            seed=args.seed,
+            run_name=stem,
+            repo_dir=_REPO_ROOT,
+            cli_args=raw_cli,
+        )
+        provenance.write_provenance_json(tmp_prov, prov_record)
+        tmp_csv.replace(csv_path)
+        tmp_prov.replace(prov_path)
+    finally:
+        for leftover in (tmp_csv, tmp_prov):
+            if leftover.exists():
+                leftover.unlink(missing_ok=True)
     return 0
 
 
@@ -761,6 +783,7 @@ def build_file_map(spec: ScaffoldSpec) -> dict[str, str]:
         f"src/{spec.pkg_name}/core.py": _CORE_TEMPLATE,
         "scripts/run_pipeline.py": (
             _DRIVER_TEMPLATE.replace("__PKG_NAME__", spec.pkg_name)
+            .replace("__PYTHON_REQ__", _toml_basic_string(spec.python_req))
             .replace("__PEP723_OPEN__", "/// script")
             .replace("__PEP723_CLOSE__", "///")
         ),
@@ -867,39 +890,74 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+_PY_SPEC_CLAUSE_RE = re.compile(
+    r"^(>=|<=|==|!=|~=|>|<)\s*(\d+)(?:\.(\d+))?(?:\.(\d+|\*))?$"
+)
+
+
+def _sanitize_author_name(raw_author: str) -> str:
+    """Strips control/newline characters from `--author` and enforces non-empty value."""
+    cleaned = re.sub(r"[\r\n\t\x00-\x1f\x7f]+", " ", raw_author).strip()
+    if not cleaned:
+        raise ValueError("author must be a non-empty single-line string.")
+    return cleaned
+
+
 def _validate_python_req(python_req: str) -> str:
-    """Validates `requires-python` syntax and enforces Python >= 3.10 compatibility."""
+    """Validates PEP 440 `requires-python` clauses and enforces Python >= 3.10 compatibility."""
     clean = python_req.strip()
     if not clean:
         raise ValueError("python_req must be non-empty (e.g. '>=3.10').")
-    for m in re.finditer(r"3\.(\d+)", clean):
-        if int(m.group(1)) < 10:
-            raise ValueError(
-                f"Scaffolded templates require Python >= 3.10, got {python_req!r}."
-            )
-    if re.search(r"(?:^|[<>=!~,\s])[012]\.\d+", clean):
+    clauses = [c.strip() for c in clean.split(",")]
+    if any(not c for c in clauses):
+        raise ValueError(f"Malformed requires-python specifier: {python_req!r}.")
+    has_min_310 = False
+    for clause in clauses:
+        m = _PY_SPEC_CLAUSE_RE.match(clause)
+        if not m:
+            raise ValueError(f"Invalid PEP 440 requires-python clause {clause!r} in {python_req!r}.")
+        op = m.group(1)
+        major = int(m.group(2))
+        minor = int(m.group(3)) if m.group(3) is not None else 0
+        ver = (major, minor)
+        if op in {">=", "==", "~="}:
+            if ver < (3, 10):
+                raise ValueError(f"Scaffolded templates require Python >= 3.10, got {python_req!r}.")
+            has_min_310 = True
+        elif op == ">":
+            if (major < 3) or (major == 3 and minor < 9):
+                raise ValueError(f"Scaffolded templates require Python >= 3.10, got {python_req!r}.")
+            has_min_310 = True
+        elif (op == "<" and ver <= (3, 10)) or (op == "<=" and ver < (3, 10)):
+            raise ValueError(f"Upper bound {clause!r} excludes Python >= 3.10 in {python_req!r}.")
+    if not has_min_310:
         raise ValueError(
-            f"Scaffolded templates require Python >= 3.10, got {python_req!r}."
+            f"requires-python must declare a >=3.10 lower bound (e.g. '>=3.10'), got {python_req!r}."
         )
-    return clean
+    return ", ".join(clauses)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     args = parse_cli(argv)
-    python_req = _validate_python_req(args.python_req)
-    project_dir = args.project_dir.resolve()
-    pkg_name = derive_package_name(args.name or project_dir.name)
-    dist_name = pkg_name.replace("_", "-")
-    spec = ScaffoldSpec(
-        project_dir=project_dir,
-        dist_name=dist_name,
-        pkg_name=pkg_name,
-        author=args.author,
-        license_id=args.license_id,
-        python_req=python_req,
-    )
-    written = scaffold_project(spec, force=args.force)
+    try:
+        python_req = _validate_python_req(args.python_req)
+        author = _sanitize_author_name(args.author)
+        project_dir = args.project_dir.expanduser().resolve()
+        pkg_name = derive_package_name(args.name or project_dir.name)
+        dist_name = pkg_name.replace("_", "-")
+        spec = ScaffoldSpec(
+            project_dir=project_dir,
+            dist_name=dist_name,
+            pkg_name=pkg_name,
+            author=author,
+            license_id=args.license_id,
+            python_req=python_req,
+        )
+        written = scaffold_project(spec, force=args.force)
+    except (ValueError, FileExistsError, IsADirectoryError) as exc:
+        sys.stderr.write(f"{exc}\n")
+        return 2
     summary = {
         "project_dir": str(project_dir),
         "dist_name": dist_name,

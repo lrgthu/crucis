@@ -2,9 +2,9 @@
 r"""Unpacks candidate papers into a structured local full-text/LaTeX corpus for Elicit-style extraction.
 
 Provenance Priority Hierarchy:
-1. arXiv `.tar.gz` LaTeX source -> flattens `\input{}` / `\include{}` into `fulltext.tex` + extracts `tables.tex`
+1. arXiv `.tar.gz` LaTeX source (or local `.tex`/`.tar.gz`) -> flattens `\input{}` / `\include{}` into `fulltext.tex` + extracts `tables.tex`
 2. Open-Access PDF or local `.pdf` -> extracts page-anchored `[Page N]` text via `pypdf` into `fulltext.txt`
-3. Abstract-only fallback -> writes `abstract_only.txt` stamped `PROVENANCE_TIER: abstract_only`
+3. Abstract/Metadata-only fallback -> writes `abstract_only.txt` or `metadata_only.txt` stamped with locked `PROVENANCE_TIER`
 """
 
 # /// script
@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -42,6 +44,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("unpack_corpus")
 
 MAX_ARCHIVE_TOTAL_BYTES = 150 * 1024 * 1024
+MAX_PDF_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_SINGLE_MEMBER_BYTES = 32 * 1024 * 1024
 MIN_SUBSTANTIVE_TEX_CHARS = 64
 
@@ -52,7 +55,8 @@ ARXIV_RE = re.compile(
 )
 INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
 TABLE_RE = re.compile(
-    r"(\\begin\{(?:table\*?|wraptable|longtable|supertabular)\}.*?\\end\{(?:table\*?|wraptable|longtable|supertabular)\})",
+    r"(\\begin\{(?:table\*?|sidewaystable\*?|wraptable|longtable|supertabular)\}.*?"
+    r"\\end\{(?:table\*?|sidewaystable\*?|wraptable|longtable|supertabular)\})",
     re.DOTALL,
 )
 _URL_SPAN_RE = re.compile(r"\\(?:url|href)\{[^{}]*\}")
@@ -60,6 +64,61 @@ _SUPP_STEM_RE = re.compile(
     r"^(?:supp|supplement|supplemental|supplementary|appendix|si|sm)(?:[_-].*)?$",
     re.IGNORECASE,
 )
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
+
+
+def _is_safe_public_http_url(url: str) -> bool:
+    """Rejects non-HTTP(S), loopback, link-local, RFC1918, and internal hostnames (SSRF guard)."""
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if host in {"localhost", "ip6-localhost"} or host.endswith(_BLOCKED_HOST_SUFFIXES):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    return not (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _download_bounded_bytes(
+    client: httpx.Client, url: str, max_bytes: int
+) -> bytes | None:
+    """Streams an HTTP GET response while enforcing public-host checks and `max_bytes` cap."""
+    if not _is_safe_public_http_url(url):
+        logger.warning("Blocked non-public or unsupported URL: %s", url)
+        return None
+    try:
+        with client.stream("GET", url) as resp:
+            if resp.status_code != 200 or not _is_safe_public_http_url(str(resp.url)):
+                return None
+            cl_hdr = resp.headers.get("Content-Length")
+            if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > max_bytes:
+                logger.warning("Response Content-Length %s exceeds %d B cap for %s", cl_hdr, max_bytes, url)
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_bytes(chunk_size=65536):
+                total += len(chunk)
+                if total > max_bytes:
+                    logger.warning("Streamed download exceeded %d B cap for %s", max_bytes, url)
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except httpx.HTTPError as exc:
+        logger.warning("Download failed for %s: %s", url, exc)
+        return None
 
 
 def _load_dotenv_if_present() -> None:
@@ -169,12 +228,36 @@ def flatten_tex_tree(
     return INPUT_RE.sub(_repl, content)
 
 
+def _extract_single_tex_fallback(
+    content: bytes, raw_root: pathlib.Path
+) -> list[pathlib.Path]:
+    """Decompresses single-file gzip or raw `.tex` bytes into `raw_root/main.tex`."""
+    payload: bytes | None = None
+    if content[:2] == b"\x1f\x8b":
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(content)) as gz:
+                decompressed = gz.read(MAX_SINGLE_MEMBER_BYTES + 1)
+            if len(decompressed) <= MAX_SINGLE_MEMBER_BYTES:
+                payload = decompressed
+        except OSError:
+            return []
+    elif len(content) <= MAX_SINGLE_MEMBER_BYTES:
+        payload = content
+    if payload is None or not _looks_like_latex_bytes(payload):
+        return []
+    main_p = (raw_root / "main.tex").resolve()
+    if not main_p.is_relative_to(raw_root):
+        return []
+    main_p.write_bytes(payload)
+    return [main_p]
+
+
 def _extract_safe_tex_archive(content: bytes, raw_dir: pathlib.Path) -> list[pathlib.Path]:
-    """Extracts `.tex`/`.bib`/`.bbl`/`.sty` files with strict magic-byte, path, and size guards."""
-    if not content or len(content) > MAX_ARCHIVE_TOTAL_BYTES:
+    """Extracts `.tex`/`.bib`/`.bbl`/`.sty` files streamingly with strict path and size guards."""
+    if not content or len(content) > MAX_ARCHIVE_TOTAL_BYTES or content.lstrip()[:5] == b"%PDF-":
         return []
-    if content.lstrip()[:5] == b"%PDF-":
-        return []
+    if raw_dir.is_symlink():
+        raise ValueError(f"Refusing to extract into symlinked directory: {raw_dir}")
     raw_root = raw_dir.resolve()
     shutil.rmtree(raw_root, ignore_errors=True)
     raw_root.mkdir(parents=True, exist_ok=True)
@@ -182,7 +265,10 @@ def _extract_safe_tex_archive(content: bytes, raw_dir: pathlib.Path) -> list[pat
     total_written = 0
     try:
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:*") as tf:
-            for member in tf.getmembers():
+            while True:
+                member = tf.next()
+                if member is None:
+                    break
                 if not member.isfile() or member.size < 0 or member.size > MAX_SINGLE_MEMBER_BYTES:
                     continue
                 rel = pathlib.Path(member.name)
@@ -208,24 +294,7 @@ def _extract_safe_tex_archive(content: bytes, raw_dir: pathlib.Path) -> list[pat
                 if dest.suffix.lower() == ".tex":
                     tex_files.append(dest)
     except tarfile.TarError:
-        payload: bytes | None = None
-        if content[:2] == b"\x1f\x8b":
-            try:
-                with gzip.GzipFile(fileobj=io.BytesIO(content)) as gz:
-                    decompressed = gz.read(MAX_SINGLE_MEMBER_BYTES + 1)
-                if len(decompressed) <= MAX_SINGLE_MEMBER_BYTES:
-                    payload = decompressed
-            except OSError:
-                return []
-        elif len(content) <= MAX_SINGLE_MEMBER_BYTES:
-            payload = content
-        if payload is None or not _looks_like_latex_bytes(payload):
-            return []
-        main_p = (raw_root / "main.tex").resolve()
-        if not main_p.is_relative_to(raw_root):
-            return []
-        main_p.write_bytes(payload)
-        tex_files.append(main_p)
+        return _extract_single_tex_fallback(content, raw_root)
     return tex_files
 
 
@@ -246,24 +315,12 @@ def _select_primary_root_tex(tex_files: Sequence[pathlib.Path]) -> pathlib.Path:
     )
 
 
-def unpack_arxiv_source(
-    client: httpx.Client, arxiv_id: str, paper_dir: pathlib.Path
-) -> dict[str, Any] | None:
-    """Downloads and flattens an arXiv e-print tarball into `fulltext.tex` and `tables.tex`."""
-    url = f"https://arxiv.org/e-print/{arxiv_id}"
-    try:
-        resp = client.get(url)
-        if resp.status_code != 200 or not resp.content:
-            return None
-    except httpx.HTTPError as exc:
-        logger.warning("arXiv e-print download failed for %s: %s", arxiv_id, exc)
-        return None
-
+def _flatten_tex_archive_bytes(content: bytes, paper_dir: pathlib.Path) -> dict[str, Any] | None:
+    """Extracts and flattens raw TeX/tarball bytes into `fulltext.tex` and `tables.tex`."""
     raw_dir = paper_dir / "raw_tex"
-    tex_files = _extract_safe_tex_archive(resp.content, raw_dir)
+    tex_files = _extract_safe_tex_archive(content, raw_dir)
     if not tex_files:
         return None
-
     root_tex = _select_primary_root_tex(tex_files)
     visited: set[pathlib.Path] = set()
     unresolved: list[str] = []
@@ -282,7 +339,6 @@ def unpack_arxiv_source(
 
     full_tex_path = paper_dir / "fulltext.tex"
     full_tex_path.write_text(flattened, encoding="utf-8")
-
     tables = TABLE_RE.findall(flattened)
     tables_path = paper_dir / "tables.tex"
     tables_body = (
@@ -291,7 +347,6 @@ def unpack_arxiv_source(
         else "% Zero table environments found in flattened LaTeX source.\n"
     )
     tables_path.write_text(tables_body, encoding="utf-8")
-
     return {
         "provenance_tier": "latex_source",
         "primary_text_path": str(full_tex_path),
@@ -300,6 +355,18 @@ def unpack_arxiv_source(
         "char_count": len(flattened),
         "unresolved_tex_includes": unresolved,
     }
+
+
+def unpack_arxiv_source(
+    client: httpx.Client, arxiv_id: str, paper_dir: pathlib.Path
+) -> dict[str, Any] | None:
+    """Downloads and flattens an arXiv e-print tarball into `fulltext.tex` and `tables.tex`."""
+    payload = _download_bounded_bytes(
+        client, f"https://arxiv.org/e-print/{arxiv_id}", MAX_ARCHIVE_TOTAL_BYTES
+    )
+    if not payload:
+        return None
+    return _flatten_tex_archive_bytes(payload, paper_dir)
 
 
 def extract_pdf_bytes_to_text(pdf_bytes: bytes, paper_dir: pathlib.Path) -> dict[str, Any] | None:
@@ -329,9 +396,9 @@ def extract_pdf_bytes_to_text(pdf_bytes: bytes, paper_dir: pathlib.Path) -> dict
 
 
 def _title_word_overlap(q: str, cand: str) -> float:
-    """Computes token Jaccard similarity between a title query and candidate title."""
-    wq = {w for w in re.findall(r"[a-z0-9]{2,}", q.lower())}
-    wc = {w for w in re.findall(r"[a-z0-9]{2,}", cand.lower())}
+    """Computes Unicode-aware token Jaccard similarity between a title query and candidate title."""
+    wq = {w for w in re.findall(r"[\w]{2,}", q.lower(), flags=re.UNICODE)}
+    wc = {w for w in re.findall(r"[\w]{2,}", cand.lower(), flags=re.UNICODE)}
     if not wq or not wc:
         return 0.0
     return len(wq & wc) / len(wq | wc)
@@ -368,7 +435,11 @@ def _parse_openalex_work(
     pos = {p: word for word, plist in inv.items() for p in plist}
     abstract = " ".join(pos[i] for i in sorted(pos)) if pos else None
     oa_short = str(w.get("id") or "").split("/")[-1]
-    cid = f"doi:{raw_doi}" if raw_doi else (f"arxiv:{arxiv_id}" if arxiv_id else f"oa:{oa_short}")
+    cid = (
+        f"doi:{raw_doi.lower()}"
+        if raw_doi
+        else (f"arxiv:{arxiv_id.lower()}" if arxiv_id else f"openalex:{oa_short}")
+    )
     return {
         "title": w.get("title") or (f"arXiv:{arxiv_id}" if arxiv_id else fallback_str),
         "authors": authors,
@@ -385,13 +456,24 @@ def _parse_openalex_work(
 def _looks_like_local_path_arg(s: str) -> bool:
     """Detects local filesystem path arguments so typos are never sent to external APIs."""
     low = s.lower()
-    if low.startswith(("http://", "https://", "arxiv:", "doi:", "10.", "oa:", "s2:", "pmid:", "pmcid:", "openreview:")):
+    if low.startswith(("http://", "https://", "arxiv:", "doi:", "10.", "oa:", "openalex:", "s2:", "pmid:", "pmcid:", "openreview:")):
         return False
     if extract_arxiv_id(s) is not None:
         return False
     if s.startswith(("/", "./", "../", "~")):
         return True
     return low.endswith((".pdf", ".tar.gz", ".tgz", ".gz", ".tex"))
+
+
+def _local_canonical_id(resolved_path: pathlib.Path) -> str:
+    """Computes a collision-free local canonical ID (`local:<stem>_<8hex>`) from resolved path."""
+    stem = resolved_path.name
+    for suf in (".tar.gz", ".tgz", ".pdf", ".tex", ".gz"):
+        if stem.lower().endswith(suf):
+            stem = stem[: -len(suf)]
+            break
+    digest8 = hashlib.sha256(str(resolved_path).encode("utf-8")).hexdigest()[:8]
+    return f"local:{slugify(stem)}_{digest8}"
 
 
 def _try_resolve_s2_or_openreview(client: httpx.Client, s: str) -> dict[str, Any] | None:
@@ -416,7 +498,11 @@ def _try_resolve_s2_or_openreview(client: httpx.Client, s: str) -> dict[str, Any
                     "arxiv_id": ax_s2,
                     "oa_pdf_url": (d_s2.get("openAccessPdf") or {}).get("url") or (f"https://arxiv.org/pdf/{ax_s2}.pdf" if ax_s2 else None),
                     "abstract": d_s2.get("abstract"),
-                    "canonical_id": f"doi:{doi_s2}" if doi_s2 else (f"arxiv:{ax_s2}" if ax_s2 else f"s2:{s2_m.group(1).lower()}"),
+                    "canonical_id": (
+                        f"doi:{str(doi_s2).lower()}"
+                        if doi_s2
+                        else (f"arxiv:{str(ax_s2).lower()}" if ax_s2 else f"s2:{s2_m.group(1).lower()}")
+                    ),
                 }
         except (httpx.HTTPError, ValueError):
             pass
@@ -443,13 +529,18 @@ def _try_resolve_s2_or_openreview(client: httpx.Client, s: str) -> dict[str, Any
 def resolve_lightweight_item(
     client: httpx.Client, spec: str | dict[str, Any], api_key: str = ""
 ) -> dict[str, Any]:
-    """Resolves a local PDF path, arXiv ID/URL, DOI, S2/OpenReview/OpenAlex ID, or title."""
+    """Resolves a local `.pdf`/`.tex`/`.tar.gz` path, arXiv ID/URL, DOI, OpenAlex ID, or title."""
     if isinstance(spec, dict):
         return spec
     s = spec.strip()
     local_p = pathlib.Path(s).expanduser()
-    if local_p.is_file() and local_p.suffix.lower() == ".pdf":
-        return {"title": local_p.stem, "local_pdf": str(local_p.resolve()), "canonical_id": f"local:{local_p.stem}"}
+    low_name = local_p.name.lower()
+    if local_p.is_file() and low_name.endswith((".pdf", ".tex", ".tar.gz", ".tgz", ".gz")):
+        res_p = local_p.resolve()
+        cid = _local_canonical_id(res_p)
+        if low_name.endswith(".pdf"):
+            return {"title": local_p.stem, "local_pdf": str(res_p), "canonical_id": cid}
+        return {"title": local_p.stem, "local_tex_archive": str(res_p), "canonical_id": cid}
     if _looks_like_local_path_arg(s):
         raise FileNotFoundError(f"Local paper file does not exist: {local_p}")
 
@@ -460,7 +551,7 @@ def resolve_lightweight_item(
     extracted_ax = extract_arxiv_id(s)
     base_ax = re.sub(r"v\d+$", "", extracted_ax, flags=re.IGNORECASE) if extracted_ax else None
     doi_clean = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", s, flags=re.IGNORECASE)
-    oa_m = re.match(r"^(?:oa:|https?://openalex\.org/)?(W\d+)$", s, flags=re.IGNORECASE)
+    oa_m = re.match(r"^(?:oa:|openalex:|https?://openalex\.org/(?:works/)?)?(W\d+)$", s, flags=re.IGNORECASE)
     pm_m = re.match(r"^(?:pmid:)(\d+)$", s, flags=re.IGNORECASE)
     pmc_m = re.match(r"^(?:pmcid:)?(PMC\d+)$", s, flags=re.IGNORECASE)
 
@@ -500,9 +591,10 @@ def resolve_lightweight_item(
             "title": f"arXiv:{extracted_ax}",
             "arxiv_id": extracted_ax,
             "oa_pdf_url": f"https://arxiv.org/pdf/{extracted_ax}.pdf",
-            "canonical_id": f"arxiv:{extracted_ax}",
+            "canonical_id": f"arxiv:{extracted_ax.lower()}",
         }
-    return {"title": s, "canonical_id": slugify(s)}
+    digest = hashlib.sha256(s.encode("utf-8")).hexdigest()[:8]
+    return {"title": s, "canonical_id": f"local:{slugify(s)}_{digest}"}
 
 
 def _write_abstract_or_metadata_fallback(meta: dict[str, Any], folder: pathlib.Path) -> dict[str, Any]:
@@ -526,58 +618,110 @@ def _write_abstract_or_metadata_fallback(meta: dict[str, Any], folder: pathlib.P
     }
 
 
+def _assert_safe_slot_dir(slot_dir: pathlib.Path, out_root: pathlib.Path) -> None:
+    """Ensures `slot_dir` and its children contain zero symlinks and stay inside `out_root`."""
+    if out_root.is_symlink() or slot_dir.is_symlink():
+        raise ValueError(f"Refusing to operate on symlinked corpus slot: {slot_dir}")
+    resolved_root = out_root.resolve()
+    if slot_dir.exists():
+        resolved_slot = slot_dir.resolve()
+        if not resolved_slot.is_relative_to(resolved_root):
+            raise ValueError(f"Corpus slot escapes output root: {slot_dir}")
+        for child in slot_dir.rglob("*"):
+            if child.is_symlink():
+                raise ValueError(f"Refusing to overwrite corpus slot containing symlink: {child}")
+
+
+def _populate_staged_slot(
+    client: httpx.Client, meta: dict[str, Any], stage_dir: pathlib.Path
+) -> dict[str, Any]:
+    """Extracts local/remote TeX, PDF, or abstract fallback into an isolated `stage_dir`."""
+    local_tex_s = str(meta.get("local_tex_archive") or "").strip()
+    if local_tex_s:
+        lt = pathlib.Path(local_tex_s).expanduser()
+        if lt.is_file() and lt.stat().st_size <= MAX_ARCHIVE_TOTAL_BYTES:
+            res = _flatten_tex_archive_bytes(lt.read_bytes(), stage_dir)
+            if res is not None:
+                return res
+    local_pdf_s = str(meta.get("local_pdf") or "").strip()
+    if local_pdf_s:
+        lp = pathlib.Path(local_pdf_s).expanduser()
+        if lp.is_file() and lp.suffix.lower() == ".pdf":
+            res = extract_pdf_bytes_to_text(lp.read_bytes(), stage_dir)
+            if res is not None:
+                return res
+    if meta.get("arxiv_id"):
+        time.sleep(1.0)
+        res = unpack_arxiv_source(client, str(meta["arxiv_id"]), stage_dir)
+        if res is not None:
+            return res
+    oa_url = str(meta.get("oa_pdf_url") or "").strip()
+    if oa_url and _is_safe_public_http_url(oa_url):
+        time.sleep(0.5)
+        pdf_bytes = _download_bounded_bytes(client, oa_url, MAX_PDF_DOWNLOAD_BYTES)
+        if pdf_bytes and pdf_bytes[:5].startswith(b"%PDF-"):
+            (stage_dir / "paper.pdf").write_bytes(pdf_bytes)
+            res = extract_pdf_bytes_to_text(pdf_bytes, stage_dir)
+            if res is not None:
+                return res
+    return _write_abstract_or_metadata_fallback(meta, stage_dir)
+
+
+def _rebase_extraction_paths(
+    info: dict[str, Any], stage_dir: pathlib.Path, final_dir: pathlib.Path
+) -> dict[str, Any]:
+    """Rewrites staged file paths in `info` to their final committed `final_dir` locations."""
+    rebased = dict(info)
+    for pkey in ("primary_text_path", "tables_path"):
+        pval = rebased.get(pkey)
+        if isinstance(pval, str) and pval:
+            rel = pathlib.Path(pval).relative_to(stage_dir)
+            rebased[pkey] = str(final_dir / rel)
+    return rebased
+
+
 def _unpack_one_candidate(
     client: httpx.Client,
     item: str | dict[str, Any],
     idx: int,
     total: int,
-    out_root: pathlib.Path,
+    papers_root: pathlib.Path,
     api_key: str = "",
 ) -> dict[str, Any]:
-    """Resolves and unpacks one paper into `<out_root>/<idx>_<slug>/`."""
+    """Resolves and atomically unpacks one paper into `<papers_root>/<idx>_<slug>/`."""
     meta = resolve_lightweight_item(client, item, api_key=api_key)
-    cid = meta.get("canonical_id") or f"paper_{idx}"
-    folder = out_root / f"{idx:02d}_{slugify(cid)}"
-    shutil.rmtree(folder / "raw_tex", ignore_errors=True)
-    folder.mkdir(parents=True, exist_ok=True)
-    for stale_name in ("fulltext.tex", "tables.tex", "fulltext.txt", "paper.pdf", "abstract_only.txt", "metadata_only.txt"):
-        (folder / stale_name).unlink(missing_ok=True)
+    cid = str(meta.get("canonical_id") or f"local:paper_{idx}")
+    final_dir = papers_root / f"{idx:02d}_{slugify(cid)}"
+    _assert_safe_slot_dir(final_dir, papers_root)
 
-    extraction_info: dict[str, Any] | None = None
-    local_pdf_s = str(meta.get("local_pdf") or "").strip()
-    if local_pdf_s:
-        lp = pathlib.Path(local_pdf_s).expanduser()
-        if lp.is_file() and lp.suffix.lower() == ".pdf":
-            extraction_info = extract_pdf_bytes_to_text(lp.read_bytes(), folder)
-    if not extraction_info and meta.get("arxiv_id"):
-        time.sleep(1.0)
-        extraction_info = unpack_arxiv_source(client, str(meta["arxiv_id"]), folder)
-    oa_url = str(meta.get("oa_pdf_url") or "").strip()
-    if not extraction_info and re.match(r"^https?://", oa_url, flags=re.IGNORECASE):
-        try:
-            time.sleep(0.5)
-            resp = client.get(oa_url)
-            if resp.status_code == 200 and resp.content[:5].startswith(b"%PDF-"):
-                (folder / "paper.pdf").write_bytes(resp.content)
-                extraction_info = extract_pdf_bytes_to_text(resp.content, folder)
-        except httpx.HTTPError:
-            pass
-    if not extraction_info:
-        extraction_info = _write_abstract_or_metadata_fallback(meta, folder)
+    stage_dir = papers_root / f".stage_{idx:02d}_{os.getpid()}"
+    shutil.rmtree(stage_dir, ignore_errors=True)
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        raw_info = _populate_staged_slot(client, meta, stage_dir)
+        extraction_info = _rebase_extraction_paths(raw_info, stage_dir, final_dir)
+        entry = {
+            "index": idx,
+            "canonical_id": cid,
+            "title": meta.get("title"),
+            "authors": meta.get("authors", []),
+            "year": meta.get("year"),
+            "venue": meta.get("venue"),
+            "doi": meta.get("doi"),
+            "arxiv_id": meta.get("arxiv_id"),
+            "folder": str(final_dir),
+            **extraction_info,
+        }
+        (stage_dir / "metadata.json").write_text(
+            json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+        if final_dir.exists():
+            shutil.rmtree(final_dir)
+        stage_dir.rename(final_dir)
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
-    entry = {
-        "index": idx,
-        "canonical_id": cid,
-        "title": meta.get("title"),
-        "authors": meta.get("authors", []),
-        "year": meta.get("year"),
-        "venue": meta.get("venue"),
-        "doi": meta.get("doi"),
-        "arxiv_id": meta.get("arxiv_id"),
-        "folder": str(folder),
-        **extraction_info,
-    }
-    (folder / "metadata.json").write_text(json.dumps(entry, indent=2, ensure_ascii=False), encoding="utf-8")
     logger.info(
         "[%d/%d] %s -> %s (%d chars)",
         idx,
@@ -619,7 +763,7 @@ def _load_candidates_from_cli(args: argparse.Namespace) -> list[str | dict[str, 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
     parser = argparse.ArgumentParser(description="Unpack candidate papers into a local full-text/LaTeX corpus.")
-    parser.add_argument("--papers", nargs="*", default=[], help="Paper IDs (arXiv, DOI, title) or local .pdf paths")
+    parser.add_argument("--papers", nargs="*", default=[], help="Paper IDs (arXiv, DOI, title) or local .pdf/.tex/.tar.gz paths")
     parser.add_argument("--from-json", help="Path to JSON from scholarly_graph.py (lineage or resolve)")
     parser.add_argument("--roles", nargs="*", default=["seed", "ancestor", "frontier", "semantic_sibling"], help="Roles to include when reading --from-json")
     parser.add_argument("--max-papers", type=int, default=25, help="Max papers to unpack (default: 25)")
@@ -631,20 +775,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-    out_root = pathlib.Path(args.out_dir).expanduser().resolve()
+    raw_out = pathlib.Path(args.out_dir).expanduser()
+    if raw_out.is_symlink():
+        sys.stderr.write(f"Refusing symlinked output directory: {raw_out}\n")
+        return 2
+    out_root = raw_out.resolve()
     out_root.mkdir(parents=True, exist_ok=True)
     _load_dotenv_if_present()
     oa_key = os.environ.get("OPENALEX_API_KEY", "").strip()
     mailto = os.environ.get("OPENALEX_MAILTO", "").strip()
-    ua = f"ResearchLiteratureCorpusUnpacker/1.0 ({mailto})" if mailto else "ResearchLiteratureCorpusUnpacker/1.0"
+    ua = f"CrucisCorpusUnpacker/1.0.0 ({mailto})" if mailto else "CrucisCorpusUnpacker/1.0.0"
     manifest_items: list[dict[str, Any]] = []
+    seen_cids: set[str] = set()
     try:
         with httpx.Client(timeout=40.0, follow_redirects=True, headers={"User-Agent": ua}) as client:
             for idx, item in enumerate(candidates, start=1):
-                manifest_items.append(
-                    _unpack_one_candidate(client, item, idx, len(candidates), out_root, api_key=oa_key)
+                entry = _unpack_one_candidate(
+                    client, item, idx, len(candidates), out_root, api_key=oa_key
                 )
-    except FileNotFoundError as exc:
+                norm_cid = str(entry["canonical_id"]).strip().lower()
+                if norm_cid in seen_cids:
+                    shutil.rmtree(pathlib.Path(entry["folder"]), ignore_errors=True)
+                    raise ValueError(
+                        f"Duplicate canonical_id resolved in corpus input: {entry['canonical_id']}"
+                    )
+                seen_cids.add(norm_cid)
+                manifest_items.append(entry)
+    except (FileNotFoundError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
 

@@ -38,7 +38,7 @@ description: >-
 
 ### Pre-Gate 0: Lock Soul, Genre, External Scope & Round Cap
 Record in `soul_anchor`: (1) **`core_thesis_kabt`** (`kABT` + Dobzhansky spine), (2) **`paper_archetype`**, (3) **`disclosed_limitations`** (external scope boundaries only), (4) **`appendix_vs_abstract_verified`** (`true`, or `false` only when paired with an approved `PIVOT_GENRE_OR_THESIS`), and (5) **`round_index`**:
-- `round_index == 1`: surviving high-ROI substance (`DO_NOW_SUBSTANCE`, `CLARIFY_STRUCTURALLY`, `PIVOT_GENRE_OR_THESIS`); `round_index == 2`: objective math/code/metric bugs (`objective_bug = true`) or fatal self-falsification pivots (`PIVOT_GENRE_OR_THESIS`) only (`ROUND_2_NON_BUG_EDIT`); `round_index >= 3`: **HARD CONVERGENCE STOP** (`ROUND_3_DRIFT_RISK`, overridden **only** by `objective_bug = true` or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
+- `round_index == 1`: surviving high-ROI substance (`DO_NOW_SUBSTANCE`, `CLARIFY_STRUCTURALLY`, `PIVOT_GENRE_OR_THESIS`); `round_index == 2`: objective math/code/metric bugs (`objective_bug = true`), cold-start `COMPREHENSION_GAP` clarifications (`CLARIFY_STRUCTURALLY`), or verified fatal self-falsification pivots (`PIVOT_GENRE_OR_THESIS`) only (`ROUND_2_NON_BUG_EDIT`); `round_index >= 3`: **HARD CONVERGENCE STOP** (`ROUND_3_DRIFT_RISK`, overridden **only** by `objective_bug = true`, `COMPREHENSION_GAP` in `CLARIFY_STRUCTURALLY`, or `fatal_falsification = true` / `PIVOT_GENRE_OR_THESIS`).
 - **Anti-Monoculture Law**: Never run `>2` full-repo AI critique loops in one model family; pair deterministic CLIs with **1 isolated cross-family pure-PDF blind pass** (`lint_manuscript_visuals.py --stage-blind-pdf-pack`).
 
 ### Stage A: Per-Comment Q1–Q5 Cross-Examination (Zero Edit Planning!)

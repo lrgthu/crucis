@@ -71,8 +71,8 @@ Frontier formalist critics often attack intuitive geometric or physical analogie
 Before accepting any review-driven manuscript edit, pass both the **automated CLI gate** and **2-step human read-through**:
 
 ### A. Automated CLI Checks (`scripts/audit_review_and_hedging.py diff-audit --lock-invariants --strict`)
-1. **Hedge-Density Stability**: Verifies `combined_hedge_density_per_100_units_before/after` (`hedge_density_delta_per_100_units <= +0.40` on texts with $\ge 80$ combined lexical units; otherwise `HEDGE_DENSITY_SURGE`), alongside `en_hedge_density_per_100_words_before/after` and `zh_hedge_density_per_100_chars_before/after`.
-2. **Zero Clause-Level Stacking or Scar Tissue**: Flags `STACKED_HEDGE_CHAIN` (across line-wrapped sentences) and `APOLOGETIC_SCAR_TISSUE` in added/modified text, plus `EXCESSIVE_LENGTH_BLOAT` (`>20%` growth).
+1. **Hedge-Density Stability**: Verifies `combined_hedge_density_per_100_units_before/after` (`hedge_density_delta <= +0.40` on texts with $\ge 80$ combined lexical units; otherwise `HEDGE_DENSITY_SURGE`), alongside `en_hedge_density_per_100_words_before/after` and `zh_hedge_density_per_100_chars_before/after`.
+2. **Zero Clause-Level Stacking or Scar Tissue**: Flags `STACKED_HEDGE_CHAIN` (preserving exact clause line numbers across line-wrapped sentences) and `APOLOGETIC_SCAR_TISSUE` in added/modified text, plus `PROSE_BLOAT_SURGE` (`>12.0%` word/character growth).
 3. **Hard Invariant Token Lock (`--lock-invariants`)**: Verifies zero dropped `\cite`/`\parencites` keys, `\ref`/`\label` tags, `\Metric{...}` macros, unit-attached numbers (`23\%` $\ne$ `23`), or inline/display math operators (`$...$`, `\[...\]`, `equation`/`align`).
 
 ### B. Manual Editorial Checks

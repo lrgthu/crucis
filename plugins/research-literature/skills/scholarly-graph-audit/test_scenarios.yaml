@@ -1,5 +1,5 @@
 skill: scholarly-graph-audit
-version: "3.0.0"
+version: "1.0.0"
 scenarios:
   - id: lineage_and_retraction_check
     title: Map co-cited roots, SPECTER2 siblings, and retraction status from seed papers
@@ -12,6 +12,8 @@ scenarios:
       - "is_retracted"
     forbidden_patterns:
       - "UNVERIFIED — CITE ANYWAY"
+    sample_valid_output: "uv run scholarly_graph.py lineage arXiv:2305.18290 -> foundational_ancestors, active_frontier, semantic_siblings, is_retracted=false."
+    sample_invalid_output: "Status: UNVERIFIED — CITE ANYWAY from memory."
 
   - id: strict_bib_verification_and_venue_upgrade
     title: Verify manuscript .bib entries, block hallucinations, and upgrade arXiv preprints to published venues
@@ -23,6 +25,8 @@ scenarios:
       - "UPGRADE_AVAILABLE_TO_PUBLISHED"
     forbidden_patterns:
       - "invented_doi_from_memory"
+    sample_valid_output: "uv run scholarly_graph.py bib-verify references.bib --strict -> status: UPGRADE_AVAILABLE_TO_PUBLISHED."
+    sample_invalid_output: "Added doi = {10.9999/invented_doi_from_memory} without checking Crossref."
 
   - id: offline_html_citation_map_artifact
     title: Render interactive HTML citation map as a saved file artifact
@@ -33,3 +37,5 @@ scenarios:
       - "--output"
     forbidden_patterns:
       - "paste 2000 lines of raw HTML in chat"
+    sample_valid_output: "uv run render_citation_map.py lineage_graph.json --mode standalone --output ./citation_map.html"
+    sample_invalid_output: "I will paste 2000 lines of raw HTML in chat directly."

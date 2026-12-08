@@ -1,8 +1,11 @@
 {
   "name": "scientific-computing",
   "displayName": "Crucis · Scientific Computing & Python Engineering",
-  "version": "3.0.0",
-  "author": "lrgthu",
+  "version": "1.0.0",
+  "author": {
+    "name": "lrgthu",
+    "url": "https://github.com/lrgthu"
+  },
   "repository": "https://github.com/lrgthu/scientific-research-skills",
   "description": "Stage-2 reproducible scientific computing and Google-style Python engineering suite synthesizing Wilson et al.'s Best Practices (2014) and Good Enough Practices in Scientific Computing (2017) with the Google Python Style Guide, including research repository scaffolding and an AST-based scientific Python static auditor.",
   "logo": "assets/logo.svg",

@@ -10,7 +10,7 @@ description: >-
 
 # Scholarly Graph, Citation Stance Audit & `.bib` Verification Skill
 
-Operates a **100% open scholarly graph stack** (Semantic Scholar Graph + SPECTER2, OpenAlex, Crossref + Retraction Watch, OpenReview API v2, and arXiv `.tar.gz`/single-`.tex` LaTeX source parsing) backed by a 7-day SQLite HTTP cache (`~/.cache/research-literature/http_cache.sqlite3`; pass `--no-cache` for pure in-memory zero-disk runs).
+Operates a **100% open scholarly graph stack** (Semantic Scholar Graph + SPECTER2, OpenAlex, Crossref + Retraction Watch, OpenReview API v2, and arXiv `.tar.gz`/single-`.tex` LaTeX source parsing) backed by a 7-day SQLite HTTP cache (`~/.cache/research-literature/http_cache.sqlite3`; pass `--no-cache` to use `:memory:` SQLite and auto-cleaned ephemeral TeX extraction directories with zero persistent cache writes).
 
 - **Works Keyless Out of the Box**: Scripts load `~/.env` only (never untrusted `./.env`) and fall back across Semantic Scholar $\to$ OpenAlex $\to$ Crossref (DOI) $\to$ arXiv $\to$ OpenReview API v2 when public pools throttle. Never block on unset keys, and never print secret values from `~/.env`.
 - **Script Root & `Artifact-First` Delivery**: Set `SCRIPT_DIR="<SKILL_DIR>/scripts"` and write JSON/HTML/`.bib` outputs directly to `./literature/` or your session scratch directory (**never `/tmp`**), reporting concise summary counts and clickable paths rather than dumping raw BibTeX or JSON blobs into chat.
@@ -75,7 +75,7 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 | `UPGRADE_AVAILABLE_TO_PUBLISHED` | Yes (upgraded) | Adopts peer-reviewed `@inproceedings`/`@article` (Crossref/OpenAlex/OpenReview) keeping original key. |
 | `TRUNCATED_AUTHOR_LIST` | Yes (expanded) | Replaces truncated `.bib` author list (`and others` / `et al.`) with full canonical authors. |
 | `DOI_TARGET_MISMATCH` / `EPRINT_TARGET_MISMATCH` | **No (Blocked)** | Input `doi` or `eprint`/`arxivid` resolves to a different paper than `title`; fix mis-pasted identifier. |
-| `METADATA_AUTHOR_MISMATCH` / `METADATA_YEAR_MISMATCH` | **No (Blocked)** | Blocks generic-title collision or wrong year; inspect `resolved` record. |
+| `METADATA_AUTHOR_MISMATCH` / `METADATA_YEAR_MISMATCH` / `METADATA_VENUE_MISMATCH` | **No (Blocked)** | Blocks fabricated co-authors, wrong year, or tampered journal/conference venue; inspect `resolved` record. |
 | `RETRACTED_OR_WITHDRAWN` | **No (Blocked)** | Retracted or OpenReview-withdrawn work; remove or cite explicitly as retracted. |
 | `UNVERIFIED_HALLUCINATION_RISK` | **No (Blocked)** | Unresolvable across all indices (`>=0.65` title match required); **never** include in `.bib`. |
 

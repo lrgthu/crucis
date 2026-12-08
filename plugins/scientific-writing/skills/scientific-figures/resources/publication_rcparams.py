@@ -9,7 +9,7 @@ Provides:
 
 from __future__ import annotations
 
-import math
+import importlib.util
 import pathlib
 import re
 import types
@@ -78,10 +78,18 @@ COLUMN_WIDTHS_IN: Mapping[str, float] = types.MappingProxyType({
 })
 
 
+_ALLOWED_MEDIA = frozenset({"paper", "poster", "slide", "web"})
+
+
 def apply_publication_style(medium: str = "paper") -> None:
-    """Apply clean, balanced rcParams adapted to 'paper' or 'slide' (Wilke Ch. 23-27, Rougier Rules 3 & 5)."""
-    is_slide = medium.lower() == "slide"
-    base_font = 16 if is_slide else 8.5
+    """Apply clean, balanced rcParams adapted to 'paper', 'web', 'poster', or 'slide'."""
+    clean_med = medium.strip().lower()
+    if clean_med not in _ALLOWED_MEDIA:
+        raise ValueError(
+            f"Unknown publication medium {medium!r}; expected one of {sorted(_ALLOWED_MEDIA)}."
+        )
+    is_slide = clean_med in {"slide", "poster"}
+    base_font = 16 if is_slide else (10.0 if clean_med == "web" else 8.5)
     line_width = 2.4 if is_slide else 1.3
     axes_lw = 1.2 if is_slide else 0.7
 
@@ -206,7 +214,13 @@ def check_text_overlaps(
     renderer = _get_figure_renderer(fig)
     canvas_bbox = fig.bbox
     off_axis = _collect_off_axis_tick_texts(fig)
-    boxes: list[tuple[str, Any]] = []
+    texts_3d = {
+        t
+        for ax in fig.axes
+        if getattr(ax, "name", "") == "3d" or hasattr(ax, "get_zlim")
+        for t in ax.findobj(mpl.text.Text)
+    }
+    boxes: list[tuple[str, Any, bool]] = []
     for txt in fig.findobj(mpl.text.Text):
         if txt in off_axis:
             continue
@@ -216,18 +230,18 @@ def check_text_overlaps(
         bb = txt.get_window_extent(renderer=renderer)
         if bb.width <= 0.5 or bb.height <= 0.5:
             continue
-        boxes.append((label[:28], bb))
+        boxes.append((label[:28], bb, txt in texts_3d))
 
     issues: list[str] = []
-    for idx, (lbl_a, bb_a) in enumerate(boxes):
-        if (
+    for idx, (lbl_a, bb_a, is_3d_a) in enumerate(boxes):
+        if not is_3d_a and (
             bb_a.x0 < canvas_bbox.x0 - 1.0
             or bb_a.y0 < canvas_bbox.y0 - 1.0
             or bb_a.x1 > canvas_bbox.x1 + 1.0
             or bb_a.y1 > canvas_bbox.y1 + 1.0
         ):
             issues.append(f"CANVAS_CLIP: {lbl_a!r} extends outside figure bounds.")
-        for lbl_b, bb_b in boxes[idx + 1 :]:
+        for lbl_b, bb_b, _ in boxes[idx + 1 :]:
             if (
                 bb_a.x0 - pad_px < bb_b.x1
                 and bb_a.x1 + pad_px > bb_b.x0
@@ -238,98 +252,21 @@ def check_text_overlaps(
     return issues
 
 
-_SRGB_TO_HPE_LMS: tuple[tuple[float, float, float], ...] = (
-    (0.31399022, 0.63951294, 0.04649755),
-    (0.15537241, 0.75789446, 0.08670142),
-    (0.01775239, 0.10944209, 0.87256922),
-)
-_HPE_LMS_TO_SRGB: tuple[tuple[float, float, float], ...] = (
-    (5.47221206, -4.64196010, 0.16963708),
-    (-1.12524190, 2.29317094, -0.16789520),
-    (0.02980165, -0.19318073, 1.16364789),
-)
-_BRETTEL_NORMALS: Mapping[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = (
-    types.MappingProxyType({
-        "protanopia": ((-0.874515, 0.983106, -0.108591), (0.810224, -0.904540, 0.094316)),
-        "deuteranopia": ((-0.874515, 0.983106, -0.108591), (0.810224, -0.904540, 0.094316)),
-        "tritanopia": ((-0.033768, 0.109157, -0.075389), (0.353602, -0.472709, 0.119108)),
-    })
-)
+def _load_palette_module() -> Any:
+    """Loads sibling `palette_accessibility.py` without requiring package installation."""
+    mod_path = pathlib.Path(__file__).resolve().with_name("palette_accessibility.py")
+    spec = importlib.util.spec_from_file_location("_crucis_palette_accessibility", mod_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load palette accessibility module from {mod_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def _simulate_brettel_dichromacy(
-    rgb: tuple[float, float, float], cvd_name: str
-) -> tuple[float, float, float]:
-    """Projects linear sRGB onto Brettel, Vienot & Mollon (1997) rank-2 dichromatic half-planes."""
-    l_cone = sum(_SRGB_TO_HPE_LMS[0][k] * rgb[k] for k in range(3))
-    m_cone = sum(_SRGB_TO_HPE_LMS[1][k] * rgb[k] for k in range(3))
-    s_cone = sum(_SRGB_TO_HPE_LMS[2][k] * rgb[k] for k in range(3))
-    n1, n2 = _BRETTEL_NORMALS[cvd_name]
-    if cvd_name == "protanopia":
-        n_vec = n1 if s_cone < m_cone else n2
-        l_cone = -(n_vec[1] * m_cone + n_vec[2] * s_cone) / n_vec[0]
-    elif cvd_name == "deuteranopia":
-        n_vec = n1 if s_cone < l_cone else n2
-        m_cone = -(n_vec[0] * l_cone + n_vec[2] * s_cone) / n_vec[1]
-    else:
-        n_vec = n1 if m_cone < l_cone else n2
-        s_cone = -(n_vec[0] * l_cone + n_vec[1] * m_cone) / n_vec[2]
-    lms = (l_cone, m_cone, s_cone)
-    return (
-        sum(_HPE_LMS_TO_SRGB[0][k] * lms[k] for k in range(3)),
-        sum(_HPE_LMS_TO_SRGB[1][k] * lms[k] for k in range(3)),
-        sum(_HPE_LMS_TO_SRGB[2][k] * lms[k] for k in range(3)),
-    )
-
-
-def _linear_rgb_to_lab(r_lin: float, g_lin: float, b_lin: float) -> tuple[float, float, float]:
-    """Converts clamped linear sRGB `(r, g, b)` to CIE 1976 `(L*, a*, b*)` (D65)."""
-    rl = max(0.0, min(1.0, r_lin))
-    gl = max(0.0, min(1.0, g_lin))
-    bl = max(0.0, min(1.0, b_lin))
-    xr = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047
-    yr = 0.2126 * rl + 0.7152 * gl + 0.0722 * bl
-    zr = (0.0193339 * rl + 0.1191920 * gl + 0.9503041 * bl) / 1.08883
-    eps, kap = 216.0 / 24389.0, 24389.0 / 27.0
-    fx = xr ** (1.0 / 3.0) if xr > eps else (kap * xr + 16.0) / 116.0
-    fy = yr ** (1.0 / 3.0) if yr > eps else (kap * yr + 16.0) / 116.0
-    fz = zr ** (1.0 / 3.0) if zr > eps else (kap * zr + 16.0) / 116.0
-    return max(0.0, 116.0 * fy - 16.0), 500.0 * (fx - fy), 200.0 * (fy - fz)
-
-
-def _hex_to_lin_rgb(hex_code: str) -> tuple[float, float, float]:
-    """Parses `#RRGGBB` into linear sRGB `(r, g, b)` in `[0, 1]`."""
-    raw = hex_code.strip().lstrip("#")
-    if len(raw) == 3:
-        raw = "".join(ch * 2 for ch in raw)
-    if len(raw) != 6 or any(ch not in "0123456789abcdefABCDEF" for ch in raw):
-        raise ValueError(f"Expected 6-digit hex color, got {hex_code!r}.")
-    vals: list[float] = []
-    for pos in (0, 2, 4):
-        c = int(raw[pos : pos + 2], 16) / 255.0
-        vals.append(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
-    return vals[0], vals[1], vals[2]
-
-
-def _check_cvd_separability(
-    hex_colors: Sequence[str], lin_rgbs: Sequence[tuple[float, float, float]], min_cvd_de: float = 10.5
-) -> tuple[dict[str, float], list[str]]:
-    """Checks pairwise CIE ΔE*ab under Brettel (1997) Protanopia, Deuteranopia, and Tritanopia."""
-    min_by_cvd: dict[str, float] = {}
-    warnings: list[str] = []
-    for cvd_name in ("protanopia", "deuteranopia", "tritanopia"):
-        sim_labs = [_linear_rgb_to_lab(*_simulate_brettel_dichromacy(rgb, cvd_name)) for rgb in lin_rgbs]
-        m_de = math.inf
-        for i in range(len(sim_labs)):
-            for j in range(i + 1, len(sim_labs)):
-                de = math.dist(sim_labs[i], sim_labs[j])
-                m_de = min(m_de, de)
-                if de < min_cvd_de:
-                    warnings.append(
-                        f"CVD_COLOR_COLLISION ({cvd_name}): {hex_colors[i]} vs {hex_colors[j]} (ΔE*ab={de:.1f} < {min_cvd_de:.1f})"
-                    )
-        min_by_cvd[cvd_name] = round(m_de if math.isfinite(m_de) else 0.0, 2)
-    return min_by_cvd, warnings
+_PALETTE_MOD = _load_palette_module()
+_simulate_brettel_dichromacy = _PALETTE_MOD.simulate_brettel_dichromacy
+_linear_rgb_to_lab = _PALETTE_MOD.linear_rgb_to_lab
+_hex_to_lin_rgb = _PALETTE_MOD.hex_to_lin_rgb
 
 
 def audit_palette_accessibility(
@@ -339,62 +276,11 @@ def audit_palette_accessibility(
     mode: str | None = None,
 ) -> dict[str, Any]:
     """Audits WCAG contrast, CVD dichromacy safety, and sequential/qualitative spacing."""
-    if not hex_colors:
-        raise ValueError("hex_colors must be non-empty.")
-    eff_mode = (mode or ("sequential" if min_delta_lstar is not None else "qualitative")).strip().lower()
-    eff_dl = 10.0 if min_delta_lstar is None else float(min_delta_lstar)
-    if not 0.0 <= eff_dl <= 80.0:
-        raise ValueError(f"min_delta_lstar must lie in [0, 80], got {eff_dl!r}.")
-    if eff_mode not in {"qualitative", "sequential"}:
-        raise ValueError(f"mode must be 'qualitative' or 'sequential', got {mode!r}.")
-
-    n_stops = len(hex_colors)
-    step_dl_floor = min(eff_dl, 35.0 / max(1, n_stops - 1)) if (eff_mode == "sequential" and min_delta_lstar is None) else eff_dl
-    entries, lin_rgbs, labs, contrasts, warnings = [], [], [], [], []
-    for hx in hex_colors:
-        rgb = _hex_to_lin_rgb(hx)
-        lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
-        lab = _linear_rgb_to_lab(*rgb)
-        wcag_white = 1.05 / (lum + 0.05)
-        lin_rgbs.append(rgb)
-        labs.append(lab)
-        contrasts.append(wcag_white)
-        entries.append({"hex": hx, "relative_luminance": round(lum, 4), "cie_lstar": round(lab[0], 2), "wcag_contrast_on_white": round(wcag_white, 2)})
-        if eff_mode == "qualitative" and wcag_white < 2.1:
-            warnings.append(f"LOW_WCAG_CONTRAST: {hx} ({wcag_white:.2f}:1 < 2.1:1 on white)")
-        elif eff_mode == "sequential" and lab[2] > 40.0 and wcag_white < 1.6:
-            warnings.append(f"LOW_WCAG_CONTRAST: high-chroma yellow {hx} ({wcag_white:.2f}:1 < 1.6:1 on white)")
-    if eff_mode == "sequential" and max(contrasts) < 3.0:
-        warnings.append(f"LOW_WCAG_CONTRAST: darkest sequential stop ({max(contrasts):.2f}:1 < 3.0:1 on white)")
-
-    min_dl, min_de = math.inf, math.inf
-    for i in range(len(labs)):
-        for j in range(i + 1, len(labs)):
-            dl, de = abs(labs[i][0] - labs[j][0]), math.dist(labs[i], labs[j])
-            min_dl, min_de = min(min_dl, dl), min(min_de, de)
-            if eff_mode == "sequential" and j == i + 1 and dl < step_dl_floor:
-                warnings.append(f"GRAYSCALE_COLLISION: {hex_colors[i]} vs {hex_colors[j]} (ΔL*={dl:.1f} < {step_dl_floor:.1f})")
-            elif eff_mode == "qualitative" and de < 12.0:
-                warnings.append(f"PERCEPTUAL_COLOR_COLLISION: {hex_colors[i]} vs {hex_colors[j]} (ΔE*ab={de:.1f} < 12.0)")
-
-    if eff_mode == "sequential" and len(labs) >= 2:
-        lstars = [lb[0] for lb in labs]
-        inc = all(lstars[k] < lstars[k + 1] for k in range(len(lstars) - 1))
-        dec = all(lstars[k] > lstars[k + 1] for k in range(len(lstars) - 1))
-        if not (inc or dec):
-            warnings.append("NON_MONOTONIC_LUMINANCE: Sequential palette L* values are not strictly monotonic.")
-
-    cvd_mins, cvd_warns = ({}, []) if eff_mode == "sequential" else _check_cvd_separability(hex_colors, lin_rgbs)
-    warnings.extend(cvd_warns)
-    return {
-        "clean": len(warnings) == 0,
-        "mode": eff_mode,
-        "min_pairwise_delta_lstar": round(min_dl if math.isfinite(min_dl) else 0.0, 2),
-        "min_pairwise_delta_eab": round(min_de if math.isfinite(min_de) else 0.0, 2),
-        "min_cvd_delta_eab": cvd_mins,
-        "colors": entries,
-        "warnings": warnings,
-    }
+    return dict(
+        _PALETTE_MOD.audit_palette_accessibility(
+            hex_colors, min_delta_lstar=min_delta_lstar, mode=mode
+        )
+    )
 
 
 def _collect_axis_chrome_texts(ax: mpl.axes.Axes) -> set[mpl.text.Text]:
@@ -440,7 +326,12 @@ def _check_spines_and_scatter(
             )
 
     for ax in fig.axes:
-        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+        if (
+            not ax.get_visible()
+            or ax.get_label() == "<colorbar>"
+            or getattr(ax, "name", "") == "3d"
+            or hasattr(ax, "get_zlim")
+        ):
             continue
         chrome_texts = _collect_axis_chrome_texts(ax)
         ax_texts = [
@@ -520,15 +411,22 @@ def export_panel_crops(
     pad_in: float = 0.06,
 ) -> list[str]:
     """Exports native-DPI per-subplot PNG crops for crisp multimodal visual inspection."""
-    if not 72 <= dpi <= 1200:
+    if isinstance(dpi, bool) or not 72 <= dpi <= 1200:
         raise ValueError(f"dpi must lie in [72, 1200], got {dpi!r}.")
+    if isinstance(pad_in, bool) or not 0.0 <= pad_in <= 2.0:
+        raise ValueError(f"pad_in must lie in [0.0, 2.0], got {pad_in!r}.")
     dest = pathlib.Path(out_dir).expanduser().resolve()
     dest.mkdir(parents=True, exist_ok=True)
     renderer = _get_figure_renderer(fig)
     written: list[str] = []
     panel_idx = 0
     for ax in fig.axes:
-        if not ax.get_visible() or ax.get_label() == "<colorbar>":
+        if (
+            not ax.get_visible()
+            or ax.get_label() == "<colorbar>"
+            or getattr(ax, "name", "") == "3d"
+            or hasattr(ax, "get_zlim")
+        ):
             continue
         tb = ax.get_tightbbox(renderer=renderer)
         if tb is None or tb.width <= 1.0 or tb.height <= 1.0:

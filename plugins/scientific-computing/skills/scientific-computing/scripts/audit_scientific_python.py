@@ -24,7 +24,7 @@ import pathlib
 import re
 import sys
 import tokenize
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 SKIP_DIRS = frozenset({
@@ -94,11 +94,22 @@ _RNG_SYMBOL_NAMES = frozenset({
     "rand",
     "randn",
     "randint",
+    "randperm",
     "random",
     "choice",
     "choices",
     "normal",
     "uniform",
+    "poisson",
+    "binomial",
+    "exponential",
+    "gamma",
+    "beta",
+    "dirichlet",
+    "multinomial",
+    "multivariate_normal",
+    "standard_normal",
+    "bernoulli",
     "shuffle",
     "permutation",
     "gauss",
@@ -106,41 +117,43 @@ _RNG_SYMBOL_NAMES = frozenset({
     "randrange",
     "sample",
     "manual_seed",
+    "manual_seed_all",
 })
 
-GLOBAL_RNG_CALLS = frozenset({
-    "random.seed",
-    "random.random",
-    "random.uniform",
-    "random.gauss",
-    "random.normalvariate",
-    "random.randint",
-    "random.randrange",
-    "random.choice",
-    "random.choices",
-    "random.shuffle",
-    "random.sample",
-    "np.random.seed",
-    "numpy.random.seed",
-    "np.random.rand",
-    "numpy.random.rand",
-    "np.random.randn",
-    "numpy.random.randn",
-    "np.random.randint",
-    "numpy.random.randint",
-    "np.random.random",
-    "numpy.random.random",
-    "np.random.choice",
-    "numpy.random.choice",
-    "np.random.normal",
-    "numpy.random.normal",
-    "np.random.uniform",
-    "numpy.random.uniform",
-    "np.random.shuffle",
-    "numpy.random.shuffle",
-    "np.random.permutation",
-    "numpy.random.permutation",
-})
+_NP_RNG_FUNCS = (
+    "seed", "rand", "randn", "randint", "random", "choice", "normal", "uniform",
+    "shuffle", "permutation", "poisson", "binomial", "exponential", "gamma",
+    "beta", "dirichlet", "multinomial", "multivariate_normal", "lognormal",
+    "chisquare", "laplace", "geometric", "standard_normal",
+)
+
+GLOBAL_RNG_CALLS = (
+    frozenset({
+        "random.seed",
+        "random.random",
+        "random.uniform",
+        "random.gauss",
+        "random.normalvariate",
+        "random.randint",
+        "random.randrange",
+        "random.choice",
+        "random.choices",
+        "random.shuffle",
+        "random.sample",
+        "torch.manual_seed",
+        "torch.cuda.manual_seed",
+        "torch.cuda.manual_seed_all",
+        "torch.rand",
+        "torch.randn",
+        "torch.randint",
+        "torch.randperm",
+        "torch.normal",
+        "torch.bernoulli",
+        "torch.multinomial",
+    })
+    | frozenset(f"np.random.{fn}" for fn in _NP_RNG_FUNCS)
+    | frozenset(f"numpy.random.{fn}" for fn in _NP_RNG_FUNCS)
+)
 
 RESOURCE_OPEN_CALLS = frozenset({
     "open",
@@ -151,6 +164,22 @@ RESOURCE_OPEN_CALLS = frozenset({
     "h5py.File",
     "tarfile.open",
     "zipfile.ZipFile",
+    "sqlite3.connect",
+})
+
+_MUTABLE_GLOBAL_CTORS = frozenset({
+    "list",
+    "dict",
+    "set",
+    "bytearray",
+    "defaultdict",
+    "collections.defaultdict",
+    "deque",
+    "collections.deque",
+    "OrderedDict",
+    "collections.OrderedDict",
+    "Counter",
+    "collections.Counter",
 })
 
 LOG_METHODS = frozenset({
@@ -292,9 +321,14 @@ def is_test_path(path: pathlib.Path, root: pathlib.Path | None = None) -> bool:
     )
 
 
-def extract_suppressed_lines(source: str) -> dict[int, str]:
-    """Collects inline '# noqa', '# pylint: disable=', and '# sci-lint: ignore' lines."""
+def extract_suppressed_lines(source: str) -> tuple[dict[int, str], set[int]]:
+    """Collects inline suppression directives and pure `#`-comment-only line numbers."""
     suppressed: dict[int, str] = {}
+    pure_comment_lines: set[int] = {
+        idx
+        for idx, raw_ln in enumerate(source.splitlines(), start=1)
+        if raw_ln.lstrip().startswith("#")
+    }
     try:
         tokens = tokenize.generate_tokens(io.StringIO(source).readline)
         for tok_type, tok_str, (srow, _), _, _ in tokens:
@@ -306,21 +340,29 @@ def extract_suppressed_lines(source: str) -> dict[int, str]:
                     or "sci-lint: ignore" in lowered
                 ):
                     suppressed[srow] = lowered
-    except tokenize.TokenError:
+    except (tokenize.TokenError, IndentationError, SyntaxError):
         pass
-    return suppressed
+    return suppressed, pure_comment_lines
 
 
 def is_suppressed(line: int, rule: str, suppressed_lines: dict[int, str]) -> bool:
-    """Checks whether a finding on `line` is suppressed by an inline comment."""
+    """Checks whether a finding on `line` is suppressed before any trailing `--` explanation."""
     comment = suppressed_lines.get(line)
     if not comment:
         return False
-    if "sci-lint: ignore" in comment:
+    directive = re.split(r"\s+--\s+|\s+#", comment, maxsplit=1)[0]
+    if re.search(r"sci-lint:\s*ignore\s*(?:$|--)", directive):
         return True
-    if re.search(r"#\s*noqa\b(?!:)", comment):
+    if re.search(r"#\s*noqa\s*$", directive):
         return True
-    return rule.lower() in comment
+    codes_m = re.search(
+        r"(?:noqa:|pylint:\s*disable=|sci-lint:\s*ignore:?)\s*([a-z0-9_,\s-]+)",
+        directive,
+    )
+    if not codes_m:
+        return False
+    tokens = {t.strip() for t in re.split(r"[,\s]+", codes_m.group(1)) if t.strip()}
+    return rule.lower() in tokens or "*" in tokens
 
 
 def is_main_guard(node: ast.If) -> bool:
@@ -339,8 +381,11 @@ def is_main_guard(node: ast.If) -> bool:
     )
 
 
-def executable_body_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-    """Counts function lines excluding a leading docstring block."""
+def executable_body_lines(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    pure_comment_lines: set[int] | None = None,
+) -> int:
+    """Counts function lines excluding a leading docstring block and pure `#` comment lines."""
     if not fn.body or fn.end_lineno is None:
         return 0
     start_line = fn.body[0].lineno
@@ -354,7 +399,11 @@ def executable_body_lines(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
         if len(fn.body) == 1:
             return 0
         start_line = fn.body[1].lineno
-    return max(0, fn.end_lineno - start_line + 1)
+    span = max(0, fn.end_lineno - start_line + 1)
+    if not pure_comment_lines or span == 0:
+        return span
+    n_comments = sum(1 for ln in range(start_line, fn.end_lineno + 1) if ln in pure_comment_lines)
+    return max(0, span - n_comments)
 
 
 def _collect_imported_rng_aliases(tree: ast.Module) -> set[str]:
@@ -427,6 +476,21 @@ def check_imports(tree: ast.Module, rel_file: str) -> list[Finding]:
     return out
 
 
+def _is_mutable_global_expr(val: ast.AST | None) -> bool:
+    """Returns True for mutable container literals, comprehensions, or constructor calls."""
+    if isinstance(val, (ast.List, ast.Dict, ast.Set, ast.ListComp, ast.DictComp, ast.SetComp)):
+        return True
+    if isinstance(val, ast.Call):
+        cname = dotted_name(val.func) or ""
+        return cname in _MUTABLE_GLOBAL_CTORS or cname.split(".")[-1] in {
+            "defaultdict",
+            "OrderedDict",
+            "Counter",
+            "deque",
+        }
+    return False
+
+
 def check_mutable_globals(tree: ast.Module, rel_file: str, is_test: bool) -> list[Finding]:
     """Flags mutable module-level state (`global` statements or lowercase mutable containers)."""
     if is_test:
@@ -434,8 +498,7 @@ def check_mutable_globals(tree: ast.Module, rel_file: str, is_test: bool) -> lis
     out: list[Finding] = []
     for stmt in tree.body:
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            val = stmt.value
-            if not isinstance(val, (ast.List, ast.Dict, ast.Set)):
+            if not _is_mutable_global_expr(stmt.value):
                 continue
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
             for tgt in targets:
@@ -533,12 +596,25 @@ def _check_mutable_defaults(
     return out
 
 
+def _iter_own_body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterable[ast.AST]:
+    """Walks AST nodes inside `fn.body` without descending into nested `def`/`class` scopes."""
+    stack: list[ast.AST] = list(reversed(fn.body))
+    while stack:
+        cur = stack.pop()
+        yield cur
+        if isinstance(cur, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        stack.extend(reversed(list(ast.iter_child_nodes(cur))))
+
+
 def _check_function_defaults_and_signature(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     user_args: list[ast.arg],
     rel_file: str,
     is_test: bool,
     frozen_classes: set[str],
+    pure_comment_lines: set[int] | None = None,
+    in_private_scope: bool = False,
 ) -> list[Finding]:
     """Audits mutable defaults, argument count, chunk length, and docstrings."""
     out = _check_mutable_defaults(fn, rel_file, frozen_classes)
@@ -553,7 +629,7 @@ def _check_function_defaults_and_signature(
             )
         )
 
-    body_len = executable_body_lines(fn)
+    body_len = executable_body_lines(fn, pure_comment_lines)
     if body_len > 65 and not is_test:
         out.append(
             Finding(
@@ -570,6 +646,7 @@ def _check_function_defaults_and_signature(
     )
     if (
         not is_test
+        and not in_private_scope
         and not fn.name.startswith("_")
         and fn.name != "main"
         and not has_override
@@ -593,6 +670,7 @@ def _check_function_body_invariants(
     user_args: list[ast.arg],
     rel_file: str,
     is_test: bool,
+    in_private_scope: bool = False,
 ) -> list[Finding]:
     """Checks public precondition asserts and array/tensor truthiness traps."""
     out: list[Finding] = []
@@ -601,30 +679,26 @@ def _check_function_body_invariants(
         a.arg for a in user_args if _is_array_annotation(a.annotation)
     }
 
-    if not is_test and not fn.name.startswith("_"):
-        for stmt in fn.body[:4]:
-            if isinstance(stmt, ast.Assert):
-                names = {
-                    n.id for n in ast.walk(stmt.test) if isinstance(n, ast.Name)
-                }
-                if names & param_names:
-                    out.append(
-                        Finding(
-                            rel_file,
-                            stmt.lineno,
-                            "WARNING",
-                            "assert_public_precondition",
-                            f"Public function `{fn.name}` uses `assert` to validate inputs (`python -O` strips asserts); raise `ValueError` instead (Google §2.4.4).",
-                        )
+    for sub in _iter_own_body_nodes(fn):
+        if not is_test and not in_private_scope and not fn.name.startswith("_") and isinstance(sub, ast.Assert):
+            names = {n.id for n in ast.walk(sub.test) if isinstance(n, ast.Name)}
+            if names & param_names:
+                out.append(
+                    Finding(
+                        rel_file,
+                        sub.lineno,
+                        "WARNING",
+                        "assert_public_precondition",
+                        f"Public function `{fn.name}` uses `assert` to validate inputs (`python -O` strips asserts); raise `ValueError` instead (Google §2.4.4).",
                     )
-
-    for sub in ast.walk(fn):
-        if isinstance(sub, ast.If):
+                )
+        elif isinstance(sub, ast.If):
             tname: str | None = None
             if isinstance(sub.test, ast.Name):
                 tname = sub.test.id
             elif (
                 isinstance(sub.test, ast.UnaryOp)
+                and isinstance(sub.test, ast.UnaryOp)
                 and isinstance(sub.test.op, ast.Not)
                 and isinstance(sub.test.operand, ast.Name)
             ):
@@ -656,9 +730,67 @@ def _is_float_annotation(ann: ast.AST | None) -> bool:
     return False
 
 
+_FIG_FACTORY_CALLS = frozenset({"plt.figure", "plt.subplots", "pyplot.figure", "pyplot.subplots"})
+
+
+def _collect_float_like_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Identifies parameters annotated as `float` or unannotated with `float` default values."""
+    pos_args = list(fn.args.posonlyargs) + list(fn.args.args)
+    pos_defs = [None] * (len(pos_args) - len(fn.args.defaults)) + list(fn.args.defaults)
+    kw_args = list(fn.args.kwonlyargs)
+    kw_defs = list(fn.args.kw_defaults)
+    float_names: set[str] = set()
+    for arg, dnode in [*(zip(pos_args, pos_defs)), *(zip(kw_args, kw_defs))]:
+        if _is_float_annotation(arg.annotation) or (
+            arg.annotation is None and dnode is not None and isinstance(_numeric_const_value(dnode), float)
+        ):
+            float_names.add(arg.arg)
+    return float_names
+
+
+def _extract_assigned_names(target: ast.AST) -> set[str]:
+    """Extracts variable names bound by an assignment or tuple-unpacking target."""
+    if isinstance(target, ast.Name):
+        return {target.id}
+    if isinstance(target, (ast.Tuple, ast.List)):
+        names: set[str] = set()
+        for elt in target.elts:
+            names.update(_extract_assigned_names(elt))
+        return names
+    return set()
+
+
+def _check_single_sided_float_bounds(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    float_params: set[str],
+    finite_guard_lines: Mapping[str, int],
+    rel_file: str,
+) -> list[Finding]:
+    """Flags single-sided `<`/`>`/`<=`/`>=` checks on floats that silently let `NaN` pass."""
+    out: list[Finding] = []
+    for sub in _iter_own_body_nodes(fn):
+        if isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare):
+            v_info = _extract_var_in_simple_bound(sub.test, require_const=True)
+            raises_ve = any(isinstance(s, ast.Raise) for s in sub.body)
+            if not (raises_ve and v_info):
+                continue
+            vname, _, is_float_bound = v_info
+            guarded_before = vname in finite_guard_lines and finite_guard_lines[vname] <= sub.lineno
+            if (vname in float_params or ("." in vname and is_float_bound)) and not guarded_before:
+                out.append(
+                    Finding(
+                        rel_file,
+                        sub.lineno,
+                        "WARNING",
+                        "nan_unsafe_range_check",
+                        f"Single-sided check on float `{vname}` lets `NaN` pass silently; negate the valid bound (`if not {vname} >= lo:`) or check `math.isfinite`.",
+                    )
+                )
+    return out
+
+
 def _check_unclosed_figures_and_float_bounds(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    user_args: Sequence[ast.arg],
     rel_file: str,
     is_test: bool,
 ) -> list[Finding]:
@@ -666,28 +798,42 @@ def _check_unclosed_figures_and_float_bounds(
     if is_test:
         return []
     out: list[Finding] = []
-    float_params = {a.arg for a in user_args if _is_float_annotation(a.annotation)}
-    checked_finite: set[str] = set()
+    float_params = _collect_float_like_params(fn)
+    finite_guard_lines: dict[str, int] = {}
     fig_open_lines: list[int] = []
+    fig_vars: set[str] = set()
     has_plt_close = False
-    returns_non_constant = False
+    returns_fig = False
 
-    for sub in ast.walk(fn):
-        if isinstance(sub, ast.Return) and sub.value is not None and not isinstance(sub.value, ast.Constant):
-            returns_non_constant = True
+    for sub in _iter_own_body_nodes(fn):
+        if isinstance(sub, (ast.Assign, ast.AnnAssign)) and isinstance(sub.value, ast.Call):
+            if (dotted_name(sub.value.func) or "") in _FIG_FACTORY_CALLS:
+                tgts = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                for t in tgts:
+                    bound = [nm for nm in _extract_assigned_names(t) if nm != "_"]
+                    if bound:
+                        fig_vars.add(bound[0])
+        elif isinstance(sub, (ast.If, ast.Assert)):
+            for call_n in ast.walk(sub.test):
+                if isinstance(call_n, ast.Call) and (dotted_name(call_n.func) or "").endswith(("isnan", "isfinite")):
+                    for arg in call_n.args:
+                        aname = dotted_name(arg)
+                        if aname:
+                            finite_guard_lines.setdefault(aname, sub.lineno)
+        elif isinstance(sub, ast.Return) and sub.value is not None:
+            if (
+                isinstance(sub.value, ast.Call)
+                and (dotted_name(sub.value.func) or "") in _FIG_FACTORY_CALLS
+            ) or any(isinstance(n, ast.Name) and n.id in fig_vars for n in ast.walk(sub.value)):
+                returns_fig = True
         elif isinstance(sub, ast.Call):
             cname = dotted_name(sub.func) or ""
-            if cname.endswith(("isnan", "isfinite")):
-                for arg in sub.args:
-                    aname = dotted_name(arg)
-                    if aname:
-                        checked_finite.add(aname)
-            elif cname in {"plt.figure", "plt.subplots", "pyplot.figure", "pyplot.subplots"}:
+            if cname in _FIG_FACTORY_CALLS:
                 fig_open_lines.append(sub.lineno)
             elif cname in {"plt.close", "pyplot.close"}:
                 has_plt_close = True
 
-    if fig_open_lines and not has_plt_close and not returns_non_constant:
+    if fig_open_lines and not has_plt_close and not returns_fig:
         out.append(
             Finding(
                 rel_file,
@@ -697,26 +843,16 @@ def _check_unclosed_figures_and_float_bounds(
                 f"Function `{fn.name}` creates a Matplotlib figure without calling `plt.close(fig)` or returning the figure.",
             )
         )
-
-    for sub in ast.walk(fn):
-        if isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare):
-            v_info = _extract_var_in_simple_bound(sub.test)
-            raises_ve = any(isinstance(s, ast.Raise) for s in sub.body)
-            if raises_ve and v_info and v_info[0] in float_params and v_info[0] not in checked_finite:
-                out.append(
-                    Finding(
-                        rel_file,
-                        sub.lineno,
-                        "WARNING",
-                        "nan_unsafe_range_check",
-                        f"Single-sided check on float `{v_info[0]}` lets `NaN` pass silently; negate the valid bound (`if not {v_info[0]} >= lo:`) or check `math.isfinite`.",
-                    )
-                )
+    out.extend(_check_single_sided_float_bounds(fn, float_params, finite_guard_lines, rel_file))
     return out
 
 
 def check_functions_and_docstrings(
-    tree: ast.Module, path: pathlib.Path, rel_file: str, root: pathlib.Path | None = None
+    tree: ast.Module,
+    path: pathlib.Path,
+    rel_file: str,
+    root: pathlib.Path | None = None,
+    pure_comment_lines: set[int] | None = None,
 ) -> list[Finding]:
     """Audits module/class/function docstrings, defaults, and complexity."""
     out: list[Finding] = []
@@ -738,64 +874,83 @@ def check_functions_and_docstrings(
         )
 
     frozen_classes = _collect_frozen_dataclasses(tree)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            if (
-                not is_test
-                and not node.name.startswith("_")
-                and ast.get_docstring(node) is None
-            ):
-                out.append(
-                    Finding(
-                        rel_file,
-                        node.lineno,
-                        "WARNING",
-                        "missing_docstring",
-                        f"Public class `{node.name}` is missing a docstring (Google §3.8.3).",
+
+    def _visit_scope(stmts: Sequence[ast.stmt], in_priv: bool) -> None:
+        for node in stmts:
+            if isinstance(node, ast.ClassDef):
+                cls_priv = in_priv or node.name.startswith("_")
+                if not is_test and not cls_priv and ast.get_docstring(node) is None:
+                    out.append(
+                        Finding(
+                            rel_file,
+                            node.lineno,
+                            "WARNING",
+                            "missing_docstring",
+                            f"Public class `{node.name}` is missing a docstring (Google §3.8.3).",
+                        )
+                    )
+                _visit_scope(node.body, cls_priv)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                all_args = (
+                    list(node.args.posonlyargs)
+                    + list(node.args.args)
+                    + list(node.args.kwonlyargs)
+                )
+                uargs = [a for a in all_args if a.arg not in {"self", "cls"}]
+                out.extend(
+                    _check_function_defaults_and_signature(
+                        node, uargs, rel_file, is_test, frozen_classes, pure_comment_lines, in_priv
                     )
                 )
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            all_args = (
-                list(node.args.posonlyargs)
-                + list(node.args.args)
-                + list(node.args.kwonlyargs)
-            )
-            uargs = [a for a in all_args if a.arg not in {"self", "cls"}]
-            out.extend(
-                _check_function_defaults_and_signature(
-                    node, uargs, rel_file, is_test, frozen_classes
+                out.extend(
+                    _check_function_body_invariants(node, uargs, rel_file, is_test, in_priv)
                 )
-            )
-            out.extend(
-                _check_function_body_invariants(node, uargs, rel_file, is_test)
-            )
-            out.extend(
-                _check_unclosed_figures_and_float_bounds(node, uargs, rel_file, is_test)
-            )
+                out.extend(
+                    _check_unclosed_figures_and_float_bounds(node, rel_file, is_test)
+                )
+                fn_priv = in_priv or node.name.startswith("_")
+                _visit_scope(node.body, fn_priv)
+
+    _visit_scope(tree.body, False)
     return out
 
 
-def _extract_var_in_simple_bound(comp: ast.Compare) -> tuple[str, str] | None:
-    """Returns (var_name, 'low'|'high') if `comp` is a simple `x < c` or `x > c`."""
+def _extract_var_in_simple_bound(
+    comp: ast.Compare, *, require_const: bool = False
+) -> tuple[str, str, bool] | None:
+    """Returns `(var_name, 'low'|'high', is_float_const)` if `comp` is `x < bound` or `x > bound`."""
     if len(comp.ops) != 1 or len(comp.comparators) != 1:
         return None
     op = comp.ops[0]
+    if not isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+        return None
     lname, rname = dotted_name(comp.left), dotted_name(comp.comparators[0])
-    if lname and _numeric_const_value(comp.comparators[0]) is not None:
-        if isinstance(op, (ast.Lt, ast.LtE)):
-            return (lname, "low")
-        if isinstance(op, (ast.Gt, ast.GtE)):
-            return (lname, "high")
-    if rname and _numeric_const_value(comp.left) is not None:
-        if isinstance(op, (ast.Gt, ast.GtE)):
-            return (rname, "low")
-        if isinstance(op, (ast.Lt, ast.LtE)):
-            return (rname, "high")
+    lval, rval = _numeric_const_value(comp.left), _numeric_const_value(comp.comparators[0])
+    if lname and (rval is not None or (not require_const and rname is not None)):
+        direction = "low" if isinstance(op, (ast.Lt, ast.LtE)) else "high"
+        return (lname, direction, isinstance(rval, float))
+    if rname and (lval is not None or (not require_const and lname is not None)):
+        direction = "low" if isinstance(op, (ast.Gt, ast.GtE)) else "high"
+        return (rname, direction, isinstance(lval, float))
     return None
 
 
+def _is_resource_open_call(node: ast.Call) -> bool:
+    """Identifies standard file/archive/DB open calls including `Path(...).open(...)`."""
+    cname = dotted_name(node.func) or ""
+    if cname in RESOURCE_OPEN_CALLS:
+        return True
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "open":
+        recv = node.func.value
+        if isinstance(recv, ast.Call) and (dotted_name(recv.func) or "").endswith("Path"):
+            return True
+        rname = (dotted_name(recv) or "").lower()
+        return any(tok in rname for tok in ("path", "_file", "_fp"))
+    return False
+
+
 def _collect_managed_calls(tree: ast.Module) -> set[int]:
-    """Returns AST node IDs of calls wrapped in `with` or `enter_context`."""
+    """Returns AST node IDs of resource calls wrapped in `with`, returned, or closed by owner."""
     managed: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, (ast.With, ast.AsyncWith)):
@@ -812,6 +967,30 @@ def _collect_managed_calls(tree: ast.Module) -> set[int]:
                 for arg in node.args:
                     if isinstance(arg, ast.Call):
                         managed.add(id(arg))
+        elif isinstance(node, ast.Return) and isinstance(node.value, ast.Call):
+            managed.add(id(node.value))
+        elif isinstance(node, ast.ClassDef):
+            has_close = any(
+                isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in {"close", "__exit__"}
+                for m in node.body
+            )
+            if has_close:
+                for sub in ast.walk(node):
+                    if isinstance(sub, (ast.Assign, ast.AnnAssign)) and isinstance(sub.value, ast.Call):
+                        tgts = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                        if any(isinstance(t, ast.Attribute) and isinstance(t.value, ast.Name) and t.value.id == "self" for t in tgts):
+                            managed.add(id(sub.value))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            ret_vars = {
+                sub.value.id
+                for sub in _iter_own_body_nodes(node)
+                if isinstance(sub, ast.Return) and isinstance(sub.value, ast.Name)
+            }
+            for sub in _iter_own_body_nodes(node):
+                if isinstance(sub, (ast.Assign, ast.AnnAssign)) and isinstance(sub.value, ast.Call):
+                    tgts = sub.targets if isinstance(sub, ast.Assign) else [sub.target]
+                    if any(isinstance(t, ast.Name) and t.id in ret_vars for t in tgts):
+                        managed.add(id(sub.value))
     return managed
 
 
@@ -832,7 +1011,7 @@ def _audit_except_and_bounds(node: ast.AST, rel_file: str) -> list[Finding]:
                 isinstance(sub, ast.Raise)
                 or (
                     isinstance(sub, ast.Call)
-                    and (dotted_name(sub.func) or "").split(".")[-1] in LOG_METHODS | {"warn"}
+                    and (dotted_name(sub.func) or "").split(".")[-1] in LOG_METHODS | {"warn", "log"}
                 )
                 for sub in ast.walk(node)
             )
@@ -842,21 +1021,22 @@ def _audit_except_and_bounds(node: ast.AST, rel_file: str) -> list[Finding]:
                     "Broad `except Exception:` without logging or re-raising silently masks numerical/data corruption (Google §2.4).",
                 ))
     elif isinstance(node, ast.If) and any(isinstance(s, ast.Raise) for s in node.body):
+        reported_vars: set[str] = set()
         for sub_t in ast.walk(node.test):
-            if (
-                isinstance(sub_t, ast.BoolOp)
-                and isinstance(sub_t.op, ast.Or)
-                and len(sub_t.values) == 2
-                and isinstance(sub_t.values[0], ast.Compare)
-                and isinstance(sub_t.values[1], ast.Compare)
-            ):
-                v0 = _extract_var_in_simple_bound(sub_t.values[0])
-                v1 = _extract_var_in_simple_bound(sub_t.values[1])
-                if v0 and v1 and v0[0] == v1[0] and {v0[1], v1[1]} == {"low", "high"}:
-                    out.append(Finding(
-                        rel_file, node.lineno, "WARNING", "nan_unsafe_range_check",
-                        f"Range check on `{v0[0]}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v0[0]} <= hi:` (Google §3.10.2).",
-                    ))
+            if isinstance(sub_t, ast.BoolOp) and isinstance(sub_t.op, ast.Or) and len(sub_t.values) >= 2:
+                dirs_by_var: dict[str, set[str]] = {}
+                for branch in sub_t.values:
+                    if isinstance(branch, ast.Compare):
+                        v_b = _extract_var_in_simple_bound(branch, require_const=False)
+                        if v_b:
+                            dirs_by_var.setdefault(v_b[0], set()).add(v_b[1])
+                for v_nm, v_dirs in dirs_by_var.items():
+                    if v_dirs == {"low", "high"} and v_nm not in reported_vars:
+                        reported_vars.add(v_nm)
+                        out.append(Finding(
+                            rel_file, node.lineno, "WARNING", "nan_unsafe_range_check",
+                            f"Range check on `{v_nm}` using `or` silently lets `NaN` pass! Rewrite as `if not lo <= {v_nm} <= hi:` (Google §3.10.2).",
+                        ))
     return out
 
 
@@ -879,14 +1059,15 @@ def _audit_call_expression(
                 f"Global RNG call `{cname}(...)` couples stochastic state across modules; pass an isolated `np.random.default_rng(seed)` or `random.Random(seed)` (Wilson 2014 §2).",
             )
         )
-    if cname in RESOURCE_OPEN_CALLS and id(node) not in managed_calls:
+    if _is_resource_open_call(node) and id(node) not in managed_calls:
+        disp = cname or (f"{dotted_name(node.func.value) or 'Path'}.open" if isinstance(node.func, ast.Attribute) else "open")
         out.append(
             Finding(
                 rel_file,
                 node.lineno,
                 "WARNING",
                 "unclosed_resource",
-                f"Resource `{cname}(...)` opened outside a `with` context manager; wrap in `with` for deterministic cleanup (Google §3.11).",
+                f"Resource `{disp}(...)` opened outside a `with` context manager; wrap in `with` for deterministic cleanup (Google §3.11).",
             )
         )
     parts = cname.split(".")
@@ -1050,20 +1231,23 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
                 f"Cannot read UTF-8 Python source file: {exc}",
             )
         ]
-    suppressed = extract_suppressed_lines(source)
-    allow_top_await = "workflow_template" in path.name or ("*" in suppressed.get(0, set()))
+    suppressed, pure_comment_lines = extract_suppressed_lines(source)
+    allow_top_await = (
+        "workflow_template" in path.name
+        or "crucis-workflow-dsl" in source[:512]
+    )
     compile_flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT if allow_top_await else 0
     try:
         tree = ast.parse(source, filename=rel)
         compile(source, rel, "exec", flags=compile_flags)
-    except SyntaxError as exc:
+    except (SyntaxError, IndentationError, tokenize.TokenError) as exc:
         return [
             Finding(
                 rel,
-                exc.lineno or 1,
+                getattr(exc, "lineno", None) or 1,
                 "ERROR",
                 "syntax_error",
-                f"Python syntax error: {exc.msg}",
+                f"Python syntax error: {getattr(exc, 'msg', str(exc))}",
             )
         ]
     is_test = is_test_path(path, root)
@@ -1071,7 +1255,7 @@ def audit_file(path: pathlib.Path, root: pathlib.Path) -> list[Finding]:
     raw_findings.extend(check_imports(tree, rel))
     raw_findings.extend(check_mutable_globals(tree, rel, is_test))
     raw_findings.extend(check_top_level_exec(tree, rel))
-    raw_findings.extend(check_functions_and_docstrings(tree, path, rel, root))
+    raw_findings.extend(check_functions_and_docstrings(tree, path, rel, root, pure_comment_lines))
     raw_findings.extend(check_exceptions_numerics_and_resources(tree, rel))
 
     filtered = [

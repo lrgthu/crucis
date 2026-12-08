@@ -661,19 +661,33 @@ def _fail_map_input(msg: str) -> NoReturn:
     raise ValueError(msg)
 
 
+def _resolve_node_id(node: Mapping[str, Any], fallback_idx: int) -> str:
+    """Resolves a non-empty canonical node identifier (`canonical_id` -> `paper_id` -> `id`)."""
+    for key in ("canonical_id", "paper_id", "id"):
+        val = node.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return f"node_{fallback_idx}"
+
+
 def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
     """Validates and normalizes `graph_data` into a safe JSON-serializable map payload."""
     if not isinstance(graph_data, Mapping):
         _fail_map_input(f"graph_data must be a JSON object, got {type(graph_data).__name__}.")
+    if "nodes" not in graph_data:
+        _fail_map_input("Input JSON lacks a 'nodes' array; pass output from `scholarly_graph.py lineage`.")
     raw_nodes = graph_data.get("nodes")
+    if isinstance(raw_nodes, (str, bytes)) or not isinstance(raw_nodes, Sequence):
+        _fail_map_input("'nodes' in lineage JSON must be a list of node objects.")
     raw_seeds = graph_data.get("seeds")
     raw_edges = graph_data.get("edges")
-    nodes_seq = raw_nodes if isinstance(raw_nodes, Sequence) and not isinstance(raw_nodes, (str, bytes)) else []
+    if raw_edges is not None and (isinstance(raw_edges, (str, bytes)) or not isinstance(raw_edges, Sequence)):
+        _fail_map_input("'edges' in lineage JSON must be a list of edge objects.")
     seeds_seq = raw_seeds if isinstance(raw_seeds, Sequence) and not isinstance(raw_seeds, (str, bytes)) else []
     edges_seq = raw_edges if isinstance(raw_edges, Sequence) and not isinstance(raw_edges, (str, bytes)) else []
     compact_nodes = [
         {
-            "canonical_id": str(n.get("canonical_id") or ""),
+            "canonical_id": _resolve_node_id(n, idx),
             "role": str(n.get("role") or "semantic_sibling"),
             "title": str(n.get("title") or ""),
             "authors": _normalize_authors_list(n.get("authors")),
@@ -690,21 +704,25 @@ def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
             "abstract": str(n.get("abstract") or "")[:450] if not n.get("tldr") else None,
             "url": _sanitize_http_url(n.get("url")),
         }
-        for n in nodes_seq
+        for idx, n in enumerate(raw_nodes)
         if isinstance(n, Mapping)
     ]
     clean_edges = [
         {
             "source": str(e["source"]),
             "target": str(e["target"]),
-            "type": str(e.get("type") or "cites"),
+            "type": str(e.get("type") or e.get("kind") or "cites"),
             "influential": e.get("influential") is True,
         }
         for e in edges_seq
         if isinstance(e, Mapping) and isinstance(e.get("source"), str) and isinstance(e.get("target"), str)
     ]
     payload = {
-        "seeds": [{"canonical_id": str(s.get("canonical_id") or "")} for s in seeds_seq if isinstance(s, Mapping)],
+        "seeds": [
+            {"canonical_id": _resolve_node_id(s, s_idx)}
+            for s_idx, s in enumerate(seeds_seq)
+            if isinstance(s, Mapping)
+        ],
         "nodes": compact_nodes,
         "edges": clean_edges,
     }
@@ -781,7 +799,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     out = pathlib.Path(args.output).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html_out, encoding="utf-8")
-    nodes_n = len(data.get("nodes") or []) if isinstance(data.get("nodes"), list) else 0
+    nodes_n = sum(1 for n in (data.get("nodes") or []) if isinstance(n, Mapping))
     sys.stdout.write(
         f"Rendered {args.mode} interactive citation map ({nodes_n} nodes) -> {out}\n"
     )

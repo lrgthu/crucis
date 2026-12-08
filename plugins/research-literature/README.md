@@ -1,9 +1,9 @@
-# Crucis · Research Literature Intelligence (`v3.0.0`)
+# Crucis · Research Literature Intelligence (`v1.0.0`)
 
 Global Stage-1 plugin bridging scholarly literature/domain databases (`scientific-literature`, `neuroscience-datasets`, `genomics`, `chemistry`, `structural-biology`) and downstream manuscript/figure synthesis (`scientific-writing`) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + OpenReview + arXiv LaTeX/HTML + Crossref / Retraction Watch):
 
 1. **`scholarly-graph-audit` Skill** (`skills/scholarly-graph-audit/SKILL.md` + `scripts/`):
-   - **Seed-to-Lineage Mapping (`lineage`)**: Absorbs **ResearchRabbit 2.0 & Litmaps**—computes co-cited foundational ancestors, bibliographic-coupling frontier descendants, SPECTER2 positive/negative embedding neighbors, and recurring key authors across Semantic Scholar + OpenAlex.
+   - **Seed-to-Lineage Mapping (`lineage`)**: Absorbs **ResearchRabbit 2.0 & Litmaps**—computes co-cited foundational ancestors, forward-citing active-frontier descendants, SPECTER2 positive/negative embedding neighbors, and recurring key authors across Semantic Scholar + OpenAlex.
    - **Interactive Citation Map (`render_citation_map.py`)**: Compiles CSP-compliant, theme-aware interactive HTML visualizations (dual Timeline / Force-Graph toggle, role filters, search, and inspector drawer).
    - **Smart Citation Context & Integrity Audit (`citation-audit` & `tex-context`)**: Absorbs **Scite**—retrieves verbatim citing sentences (`contexts`), functional `intents` (`background` / `methodology` / `result`), `isInfluential` flags, direct arXiv `.tex` `\cite{}` sentence extraction, and Crossref/OpenAlex retraction & correction checks.
    - **Zero-Hallucination `.bib` Verifier (`bib-verify`)**: Cross-validates `.bib` files or paper IDs, flags hallucinated or retracted works, and automatically upgrades stale arXiv preprints to peer-reviewed venue publications (NeurIPS/ICLR/ICML/JMLR/etc.).

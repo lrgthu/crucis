@@ -71,15 +71,16 @@ Key top-level and per-candidate fields verified by `--strict`:
 
 | JSON Path | Type & Hard Validation Contract | How the 6-Field Kill Test & Murder Board Map Here |
 | :--- | :--- | :--- |
-| `topic` | Non-empty `str` (unedited starter template warns `UNEDITED_TEMPLATE_TOPIC`) | Scope of the problem exploration |
-| `constraints` | `compute_budget` (`str`), `max_crucial_test_hours` (`0 < h <= 24`, `>4h` warns), optional `weekly_focus_hours`, `target_venue` (`str`) | Hardware & wall-clock envelope (Field 6) |
+| `topic` | Non-empty `str` (`--init-template` emits a compliant KV-cache reference exemplar and refuses to overwrite existing files without `--force`) | Scope of the problem exploration |
+| `constraints` | `compute_budget` (`str`), `max_crucial_test_hours` (`0 < h <= 24`, `>4h` warns `RELAXED_CRUCIAL_HOUR_BUDGET`), optional `weekly_focus_hours`, `target_venue` (`str`) | Hardware & wall-clock envelope (Field 6) |
 | `id`, `title`, `archetype` | Unique `str` ID/title; `archetype` in 7 valid genres (`prescriptive_method`, `algorithmic_mechanism`, `diagnostic_refutation`, `benchmark_audit`, `exact_simplification`, `scaling_or_boundary_law`, `systems_or_regime_shift`) | Maps directly to Stage-3 `paper_genre` on Cloud Pivot |
 | `c_abt`, `attack_vector` | Ordered `[AND] -> [BUT] -> [THEREFORE]` logic; zero anthropomorphic/suitcase buzzwords | Hamming lever + Scoop/Confounder Murder-Board defense |
 | `competing_hypotheses` | `>= 2` distinct non-empty strings ($H_1$ vs. $H_2 / H_0$) | Competing predictions fork (Field 2) |
-| `proposed_operator`, `compute_matched_baseline` | Concrete math/algorithmic operator (`>=18` chars) + matched-budget trivial baseline | Micro-setup & Trivial-Baseline defense (Fields 1, 3, 4) |
-| `verified_prior_art`, `scoop_window_months` | Live `arXiv:...` (incl. `math.GT/0309136`), `10....`, `oa:W...`, 40-hex `s2:...`, `openreview:...`, `pmid:...`, or `pmc...`; `scoop_window_months > 0` | Anti-scoop grounding (`scholarly_graph.py` / `unpack_paper_corpus.py`) |
-| `crucial_experiment` | `setup`, `metric`, quantitative `kill_condition` (explicit numeric threshold/delta), `estimated_hours <= max_crucial_test_hours` | Falsification protocol & stop rule (Fields 1–6) |
-| `cloud_pivot_plan`, `scores` | Concrete fallback discovery $C$ (zero buzzword slop); `knowledge_gain`, `feasibility`, `attack_clarity`, `scoop_safety` in `[1, 10]` | Alon $A \to \text{Cloud} \to C$ pivot & 2D Pareto frontier (`LOW_GAIN_COMMODITY_IDEA` if `gain <= 3` & `feasibility > 5`) |
+| `false_compromise_targeted`, `secondary_liabilities` | Prescriptive archetypes state `"Parameter X vs. Parameter Y"` (or `"No false compromise detected"` on diagnostic/boundary studies) + honest `secondary_liabilities` (`>=10` chars) | TRIZ trade-off resolution vs. invariant honesty |
+| `proposed_operator`, `compute_matched_baseline` | Concrete math/algorithmic operator (`>=20` chars) + matched-budget trivial baseline (`>=20` chars) | Micro-setup & Trivial-Baseline defense (Fields 1, 3, 4) |
+| `verified_prior_art`, `scoop_window_months` | Live `arXiv:...`, `10....`, `oa:W...` / `https://openalex.org/works/W...`, 40-hex `s2:...`, `openreview:...`, `pmid:...`, or `PMCID:PMC...`; `scoop_window_months > 0` | Anti-scoop grounding (`scholarly_graph.py` / `unpack_paper_corpus.py`) |
+| `crucial_experiment` | `setup`, `metric`, quantitative `kill_condition` (explicit numeric comparison/bound) + optional structured `kill_criteria` (`metric_id`, `operator`, `threshold`), `estimated_hours <= max_crucial_test_hours` | Falsification protocol & Stage-3 executable pre-reg stop rule (Fields 1–6) |
+| `cloud_pivot_plan`, `scores` | Concrete fallback discovery $C$ (`>=20` chars, zero buzzword slop); `knowledge_gain`, `feasibility`, `attack_clarity`, `scoop_safety` in `[1, 10]` | Alon $A \to \text{Cloud} \to C$ pivot & 2D Pareto frontier (`LOW_GAIN_COMMODITY_IDEA` if `feasibility >= 8` & `knowledge_gain <= 4`) |
 
 ### Minimal Discriminating Crucial-Experiment Example ($H_1$ vs. $H_2$)
 - **$H_1$ (Dormant High-Frequency Key Collapse)**: Dropping low-initial-attention keys erases dormant retrieval anchors; a rank-16 Frequent-Directions key sketch recovers `>=95%` 2-hop recall at `16%` KV budget.

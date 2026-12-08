@@ -179,7 +179,11 @@ def plot_graded_contrasts(labels, mean_diff, ci80, ci95, ci99, xlabel, width_in=
 
 ### Recipe 3: Small Multiples Refactor with Ghost Context Curves (Rougier Fig. 7 + Wilke Ch. 21)
 ```python
+import matplotlib.pyplot as plt
+
+
 def plot_small_multiples_ghost(x, series_dict, ref_band=None, width_in=3.5):
+    """Plots small-multiple focal curves over light-gray ghost context traces."""
     names = list(series_dict.keys())
     n = len(names)
     fig, axes_2d = plt.subplots(
@@ -206,6 +210,8 @@ def plot_small_multiples_ghost(x, series_dict, ref_band=None, width_in=3.5):
 ### Recipe 4: Diverging Colormap Centered at Zero + Area-Scaled Bubbles (Wilke Ch. 4 & 17)
 ```python
 import matplotlib.colors as mcolors
+import matplotlib.pyplot as plt
+import numpy as np
 
 # 1. Zero-centered diverging norm (guard against all-zero matrices so vmin < 0 < vmax!)
 vmax = max(float(np.nanmax(np.abs(matrix))), 1e-12)
@@ -213,12 +219,15 @@ norm = mcolors.TwoSlopeNorm(vmin=-vmax, vcenter=0.0, vmax=vmax)
 cmap = plt.get_cmap("RdBu_r").copy()
 cmap.set_bad("#CCCCCC")  # Explicit neutral gray for missing values
 
-# 2. Honest area-proportional bubbles (s is already points^2!)
-areas_pts2 = 160.0 * (magnitudes / np.max(magnitudes))
+# 2. Honest area-proportional bubbles (s is already points^2; guard against zero max!)
+mag_peak = max(float(np.nanmax(magnitudes)), 1e-12)
+areas_pts2 = 160.0 * (np.maximum(magnitudes, 0.0) / mag_peak)
 ```
 
 ### Recipe 5: Sina + Shaded Violin Hybrid Distribution Plot (Wilke Ch. 9 & 25)
 ```python
+import matplotlib.pyplot as plt
+import numpy as np
 import scipy.stats as sstats
 
 def plot_sina_violin(groups_dict, ylabel, seed=42, width_in=3.5):

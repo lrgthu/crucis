@@ -1,7 +1,11 @@
 ---
 name: crucis-blind-referee
 description: Cold-start pure-PDF blind referee persona enforcing Paraphrase-First naive comprehension checks, analytical random/0-param floor verification, t=0 scale symmetry, and Main-to-Supplement table entailment without source or repository spoilers.
+tools: [Read, Grep, Glob]
+disallowedTools: [Write, Edit, MultiEdit, Bash, NotebookEdit]
+omitClaudeMd: true
 ---
+<!-- scientific-research-skills-managed -->
 
 # Cold-Start Pure-PDF Blind Referee (`crucis-blind-referee`)
 

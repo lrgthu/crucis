@@ -80,11 +80,34 @@ UNICODE_IN_MATH_MAP: Mapping[str, str] = types.MappingProxyType({
 })
 
 _CITE_TOKEN_RE = re.compile(
-    r"^\\(?:citeauthor|Citeauthor|citeyear|Citeyear|citealp|Citealp|citealt|Citealt|"
+    r"^\\(?:citeauthor|Citeauthor|citeyear|Citeyear|citeyearpar|citealp|Citealp|citealt|Citealt|"
     r"citet|Citet|citep|Citep|autocites?|Autocites?|parencites?|Parencites?|"
     r"textcites?|Textcites?|footcites?|cites?|Cite|cite)\*?(?:\[[^\]]*\])*\{[A-Za-z0-9_:,./\s-]+\}"
 )
-_WRAP_MACRO_HEAD_RE = re.compile(r"^\\(textbf|textit|emph|texttt|textrm|mathrm)\{")
+_WRAP_MACRO_HEAD_RE = re.compile(r"^\\(textbf|textit|emph|texttt|textrm)\{")
+_CID_PREFIX_RE = re.compile(
+    r"^(arxiv|doi|openalex|oa|openreview|s2|pmid|pmcid|local)\s*:\s*(.+)$",
+    re.IGNORECASE,
+)
+
+
+def normalize_canonical_id(raw: Any) -> str:
+    """Normalizes canonical paper IDs for strict 1-to-1 manifest <-> extraction matching."""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip()
+    if not cleaned:
+        return ""
+    match = _CID_PREFIX_RE.match(cleaned)
+    if not match:
+        return cleaned
+    prefix = match.group(1).lower()
+    if prefix == "oa":
+        prefix = "openalex"
+    rest = match.group(2).strip()
+    if prefix in {"arxiv", "doi", "pmid", "pmcid", "s2"}:
+        rest = rest.lower()
+    return f"{prefix}:{rest}"
 
 
 def _escape_plain_segment(seg: str) -> str:
@@ -101,36 +124,49 @@ def _escape_plain_segment(seg: str) -> str:
 
 
 def _is_valid_inline_math(body: str) -> bool:
-    """Distinguishes genuine LaTeX inline math `$...$` from paired currency `$10 ... $50`."""
-    if not body or body[0].isspace() or body[-1].isspace():
+    """Distinguishes genuine LaTeX inline math `$...$` (including `$2-1$` and `$[0, 1)$`) from currency `$`."""
+    if not body or body[0].isspace() or body[-1].isspace() or body[-1] in "-–—,":
         return False
     if re.search(r"(?<!\\)[&%]", body):
         return False
-    # Reject currency opening like `$10) ...` or `$50 - ` or `$1,000 `
     if re.match(
-        r"^\d+(?:,\d{3})*(?:\.\d+)?[kKmMbBtT]?\s*(?:[-–—)]|\b(?:to|vs|and|or|off|USD|EUR)\b)",
+        r"^\d+(?:,\d{3})*(?:\.\d+)?[kKmMbBtT]?\s*(?:\)|[,;]|\b(?:to|vs|and|or|off|at|in|for|per|USD|EUR)\b)",
         body,
         flags=re.IGNORECASE,
     ):
         return False
-    p_depth = 0
-    for ch in body:
-        if ch == "(":
-            p_depth += 1
-        elif ch == ")":
-            p_depth -= 1
-            if p_depth < 0:
+    bracket_depth = 0
+    brace_depth = 0
+    i, n = 0, len(body)
+    while i < n:
+        ch = body[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in "([":
+            bracket_depth += 1
+        elif ch in ")]":
+            bracket_depth -= 1
+            if bracket_depth < 0:
                 return False
-    return p_depth == 0
+        elif ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            brace_depth -= 1
+            if brace_depth < 0:
+                return False
+        i += 1
+    return bracket_depth == 0 and brace_depth == 0
 
 
 def _sanitize_inline_math_body(body: str) -> str:
-    """Normalizes UTF-8 mathematical symbols inside `$...$` into `pdflatex`-safe TeX commands."""
-    return "".join(UNICODE_IN_MATH_MAP.get(ch, ch) for ch in body)
+    """Normalizes UTF-8 mathematical symbols and escapes bare `#` inside `$...$`."""
+    mapped = "".join(UNICODE_IN_MATH_MAP.get(ch, ch) for ch in body)
+    return re.sub(r"(?<!\\)#", r"\\#", mapped)
 
 
 def _scan_latex_tokens(s: str) -> str:
-    """Tokenizes and escapes `s`, supporting nested `\\textbf{$...$}`, long math, and currency `$`."""
+    """Tokenizes and escapes `s`, supporting nested `\\textbf{$...$}`, math intervals, and currency `$`."""
     out: list[str] = []
     i, n = 0, len(s)
     while i < n:
@@ -152,12 +188,11 @@ def _scan_latex_tokens(s: str) -> str:
                     if s[j] == "\\" and j + 1 < n:
                         j += 2
                         continue
-                    depth += (1 if s[j] == "{" else (-1 if s[j] == "}" else 0))
+                    depth += 1 if s[j] == "{" else (-1 if s[j] == "}" else 0)
                     j += 1
                 if depth == 0:
                     inner = s[i + mw.end() : j - 1]
-                    body_esc = _sanitize_inline_math_body(inner) if cmd == "mathrm" else _scan_latex_tokens(inner)
-                    out.append(f"\\{cmd}{{{body_esc}}}")
+                    out.append(f"\\{cmd}{{{_scan_latex_tokens(inner)}}}")
                     i = j
                     continue
         if s[i] == "$":
@@ -195,8 +230,8 @@ def latex_escape(val: Any, *, protect_leading_bracket: bool = False) -> str:
 
 
 def md_escape(val: Any) -> str:
-    """Escapes pipes and newlines inside a Markdown table cell."""
-    s = re.sub(r"\s+", " ", str(val if val is not None else "—")).strip()
+    """Escapes pipes and control/newline characters inside Markdown table headers, cells, and bullets."""
+    s = re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(val if val is not None else "—")).strip()
     return s.replace("|", r"\|")
 
 
@@ -328,7 +363,7 @@ def _write_csv_and_markdown(
     cols: Sequence[tuple[str, str]],
     not_run_rows: Sequence[dict[str, Any]] = (),
 ) -> tuple[pathlib.Path, pathlib.Path]:
-    """Writes `evidence_matrix.csv` (retaining all schema fields) and `evidence_matrix.md`."""
+    """Writes `evidence_matrix.csv` (retaining all schema fields) and sanitized `evidence_matrix.md`."""
     csv_path = out_dir / "evidence_matrix.csv"
     _write_csv_table(csv_path, included_rows, cols)
 
@@ -344,35 +379,36 @@ def _write_csv_and_markdown(
         )
     md_lines.extend([
         "",
-        "| " + " | ".join(h for _, h in cols) + " | Provenance |",
+        "| " + " | ".join(md_escape(h) for _, h in cols) + " | Provenance |",
         "| " + " | ".join("---:" if is_numeric_column(included_rows, k) else ":---" for k, _ in cols) + " | :--- |",
     ])
     for r in included_rows:
         anchor = r.get("provenance_anchor") or r.get("section_or_table") or ""
-        prov_badge = f"`{r.get('provenance_tier', 'unspecified')}` {anchor}".strip()
-        cells = [md_escape(r.get(k, "—")) for k, _ in cols] + [md_escape(prov_badge)]
+        prov_badge = f"`{md_escape(r.get('provenance_tier', 'unspecified'))}` {md_escape(anchor)}".strip()
+        cells = [md_escape(r.get(k, "—")) for k, _ in cols] + [prov_badge]
         md_lines.append("| " + " | ".join(cells) + " |")
 
     md_lines.extend(["", "## Verbatim Evidence & Provenance Anchors", ""])
     for r in included_rows:
-        label = r.get("citation_label") or r.get("title") or "Study"
-        tier = r.get("provenance_tier", "unspecified")
-        anchor = r.get("provenance_anchor") or r.get("section_or_table") or "N/A"
-        md_lines.append(f"- **{label}** (`{tier}`, {anchor}): {r.get('verbatim_quote', '')}")
+        label = md_escape(r.get("citation_label") or r.get("title") or "Study")
+        tier = md_escape(r.get("provenance_tier", "unspecified"))
+        anchor = md_escape(r.get("provenance_anchor") or r.get("section_or_table") or "N/A")
+        quote = md_escape(r.get("verbatim_quote", ""))
+        md_lines.append(f"- **{label}** (`{tier}`, {anchor}): {quote}")
 
     excluded = [r for r in rows if r.get("included") is False and not _is_not_run_row(r)]
     if excluded:
         md_lines.extend(["", "## Screened-Out Candidates (Exclusion Log)", ""])
         for ex in excluded:
-            md_lines.append(
-                f"- **{ex.get('citation_label') or ex.get('title')}**: Excluded — "
-                f"{ex.get('exclusion_reason', 'Outside scope rubric')}"
-            )
+            ex_label = md_escape(ex.get("citation_label") or ex.get("title") or "Study")
+            raw_reason = str(ex.get("exclusion_reason") or "").strip()
+            ex_reason = md_escape(raw_reason) if raw_reason else "(no exclusion reason recorded)"
+            md_lines.append(f"- **{ex_label}**: Excluded — {ex_reason}")
     if not_run_rows:
         md_lines.extend(["", "## Incomplete / Not-Run Extractions (Coverage Gap — Not Screened Out)", ""])
         for nr in not_run_rows:
-            nr_label = nr.get("citation_label") or nr.get("title") or nr.get("canonical_id") or "Unknown"
-            nr_reason = nr.get("failure_reason") or "Worker timed out or did not return an extraction record"
+            nr_label = md_escape(nr.get("citation_label") or nr.get("title") or nr.get("canonical_id") or "Unknown")
+            nr_reason = md_escape(nr.get("failure_reason") or "Worker timed out or did not return an extraction record")
             md_lines.append(f"- **{nr_label}** (`status: not_run`): {nr_reason}")
 
     md_path = out_dir / "evidence_matrix.md"
@@ -435,15 +471,75 @@ def _fail_extraction(msg: str) -> NoReturn:
 _VALID_PROVENANCE_TIERS = frozenset({"latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only"})
 
 
+def _reconcile_row_manifest_tier(
+    item: dict[str, Any],
+    idx: int,
+    study_id: str,
+    manifest_tiers: Mapping[str, str] | None,
+    seen_cids: set[str],
+) -> None:
+    """Normalizes `canonical_id`, blocks duplicates/extras, and locks manifest `provenance_tier`."""
+    raw_cid = item.get("canonical_id") if item.get("canonical_id") is not None else item.get("paper_id")
+    norm_cid = normalize_canonical_id(raw_cid)
+    if norm_cid:
+        if norm_cid in seen_cids:
+            _fail_extraction(f"Duplicate extraction record for canonical_id={norm_cid!r} at row {idx}.")
+        seen_cids.add(norm_cid)
+        item["canonical_id"] = norm_cid
+    if manifest_tiers is None:
+        return
+    if not norm_cid:
+        _fail_extraction(
+            f"Row {idx} ({study_id!r}) lacks 'canonical_id' (required when --manifest is supplied)."
+        )
+    if norm_cid not in manifest_tiers:
+        _fail_extraction(
+            f"Row {idx} ({study_id!r}) canonical_id={norm_cid!r} is absent from --manifest."
+        )
+    auth_tier = manifest_tiers[norm_cid]
+    claimed_tier = item.get("provenance_tier")
+    if claimed_tier is not None and (not isinstance(claimed_tier, str) or claimed_tier.strip() != auth_tier):
+        _fail_extraction(
+            f"Row {idx} ({study_id!r}) claimed provenance_tier={claimed_tier!r} "
+            f"disagrees with manifest tier {auth_tier!r}."
+        )
+    item["provenance_tier"] = auth_tier
+
+
+def _validate_included_row_fields(item: Mapping[str, Any], idx: int, study_id: str) -> None:
+    """Verifies required provenance tier, anchor, and verbatim quote on `included: true` rows."""
+    raw_anchor = (
+        item.get("provenance_anchor")
+        if item.get("provenance_anchor") is not None
+        else item.get("section_or_table")
+    )
+    if not isinstance(raw_anchor, str) or not raw_anchor.strip():
+        _fail_extraction(
+            f"Included row {idx} ({study_id!r}) lacks a non-empty string 'provenance_anchor'."
+        )
+    raw_tier = item.get("provenance_tier")
+    if not isinstance(raw_tier, str) or raw_tier not in _VALID_PROVENANCE_TIERS:
+        _fail_extraction(
+            f"Included row {idx} ({study_id!r}) has invalid provenance_tier={raw_tier!r}; "
+            f"expected one of {sorted(_VALID_PROVENANCE_TIERS)}."
+        )
+    raw_quote = item.get("verbatim_quote")
+    if not isinstance(raw_quote, str) or not raw_quote.strip():
+        _fail_extraction(
+            f"Included row {idx} ({study_id!r}) lacks a non-empty string 'verbatim_quote'."
+        )
+
+
 def _validate_extraction_rows(
     raw: Any, manifest_tiers: Mapping[str, str] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Validates extraction records strictly (enforcing string types, `not_run` status, and manifest tiers)."""
+    """Validates extraction records strictly (enforcing normalized IDs, `not_run` status, and quotes)."""
     rows_raw = raw["rows"] if isinstance(raw, dict) and "rows" in raw else raw
     if not isinstance(rows_raw, list):
         _fail_extraction("Extractions payload must be a JSON array or an object with a 'rows' array.")
     validated: list[dict[str, Any]] = []
     included: list[dict[str, Any]] = []
+    seen_cids: set[str] = set()
     for idx, orig_item in enumerate(rows_raw):
         if not isinstance(orig_item, dict):
             _fail_extraction(f"Row {idx} must be a JSON object, got {type(orig_item).__name__}.")
@@ -460,36 +556,18 @@ def _validate_extraction_rows(
         raw_label = (
             item.get("citation_label")
             if item.get("citation_label") is not None
-            else (item.get("title") if item.get("title") is not None else (item.get("canonical_id") if not_run else None))
+            else (
+                item.get("title")
+                if item.get("title") is not None
+                else (item.get("canonical_id") if not_run else None)
+            )
         )
         if not isinstance(raw_label, str) or not raw_label.strip():
             _fail_extraction(f"Row {idx} must declare a non-empty string 'citation_label' or 'title'.")
         study_id = raw_label.strip()
-        cid = item.get("canonical_id") or item.get("paper_id")
-        if manifest_tiers is not None and isinstance(cid, str) and cid in manifest_tiers:
-            auth_tier = manifest_tiers[cid]
-            claimed_tier = item.get("provenance_tier")
-            if isinstance(claimed_tier, str) and claimed_tier and claimed_tier != auth_tier:
-                _fail_extraction(
-                    f"Row {idx} ({study_id!r}) claimed provenance_tier={claimed_tier!r} "
-                    f"disagrees with manifest tier {auth_tier!r}."
-                )
-            item["provenance_tier"] = auth_tier
+        _reconcile_row_manifest_tier(item, idx, study_id, manifest_tiers, seen_cids)
         if inc is True:
-            raw_anchor = item.get("provenance_anchor") if item.get("provenance_anchor") is not None else item.get("section_or_table")
-            if not isinstance(raw_anchor, str) or not raw_anchor.strip():
-                _fail_extraction(
-                    f"Included row {idx} ({study_id!r}) lacks a non-empty string 'provenance_anchor'."
-                )
-            raw_tier = item.get("provenance_tier")
-            if raw_tier is not None and (not isinstance(raw_tier, str) or raw_tier not in _VALID_PROVENANCE_TIERS):
-                _fail_extraction(
-                    f"Included row {idx} ({study_id!r}) has invalid provenance_tier={raw_tier!r}; "
-                    f"expected one of {sorted(_VALID_PROVENANCE_TIERS)}."
-                )
-            raw_quote = item.get("verbatim_quote")
-            if raw_quote is not None and not isinstance(raw_quote, str):
-                _fail_extraction(f"Included row {idx} ({study_id!r}) 'verbatim_quote' must be a string.")
+            _validate_included_row_fields(item, idx, study_id)
             included.append(item)
         validated.append(item)
     return validated, included
@@ -504,9 +582,9 @@ def _collect_not_run_rows(
     if not manifest_labels:
         return not_run
     seen_cids = {
-        str(r.get("canonical_id") or r.get("paper_id")).strip()
+        normalize_canonical_id(r.get("canonical_id") or r.get("paper_id"))
         for r in rows
-        if (r.get("canonical_id") or r.get("paper_id"))
+        if normalize_canonical_id(r.get("canonical_id") or r.get("paper_id"))
     }
     for cid, label in manifest_labels.items():
         if cid not in seen_cids:
@@ -525,16 +603,22 @@ def _load_manifest_maps(
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Parses `(canonical_id -> provenance_tier, canonical_id -> display_label)` from a corpus manifest."""
     m_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(m_data, Mapping) or not isinstance(m_data.get("papers"), list):
+        _fail_extraction("Corpus manifest must be a JSON object containing a 'papers' list.")
     tiers: dict[str, str] = {}
     labels: dict[str, str] = {}
-    for p in (m_data.get("papers") or []):
-        if not isinstance(p, dict):
-            continue
-        cid = str(p.get("canonical_id") or p.get("paper_id") or "").strip()
+    for idx, p in enumerate(m_data["papers"]):
+        if not isinstance(p, Mapping):
+            _fail_extraction(f"Manifest papers[{idx}] must be a JSON object.")
+        cid = normalize_canonical_id(p.get("canonical_id") or p.get("paper_id"))
         if not cid:
-            continue
-        if p.get("provenance_tier"):
-            tiers[cid] = str(p["provenance_tier"])
+            _fail_extraction(f"Manifest papers[{idx}] lacks a non-empty 'canonical_id'.")
+        if cid in labels:
+            _fail_extraction(f"Manifest contains duplicate canonical_id={cid!r}.")
+        raw_tier = str(p.get("provenance_tier") or "metadata_only").strip()
+        if raw_tier not in _VALID_PROVENANCE_TIERS:
+            _fail_extraction(f"Manifest papers[{idx}] ({cid}) has invalid provenance_tier={raw_tier!r}.")
+        tiers[cid] = raw_tier
         labels[cid] = str(p.get("title") or cid).strip()
     return tiers, labels
 
@@ -571,13 +655,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         try:
             manifest_tiers, manifest_labels = _load_manifest_maps(m_path)
-        except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             sys.stderr.write(f"Invalid corpus manifest JSON {m_path}: {exc}\n")
             return 2
     try:
         raw = json.loads(src_path.read_text(encoding="utf-8"))
         rows, included_rows = _validate_extraction_rows(raw, manifest_tiers=manifest_tiers)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
     not_run_rows = _collect_not_run_rows(rows, manifest_labels=manifest_labels)
@@ -586,15 +670,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     out_dir = pathlib.Path(args.out_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path, md_path = _write_csv_and_markdown(out_dir, rows, included_rows, cols, not_run_rows=not_run_rows)
-    tex_path = _write_booktabs_tex(out_dir, included_rows, cols, args.caption, args.label)
-
-    sys.stdout.write(f"Compiled {len(included_rows)} rows -> {csv_path}, {md_path}, {tex_path}\n")
     if not_run_rows and args.strict:
         sys.stderr.write(
             f"[INCOMPLETE_EXTRACTION_WORKERS] {len(not_run_rows)} paper(s) have status='not_run' "
-            "or missing extraction records (not_run != 0 findings).\n"
+            f"or missing extraction records (audit written to {md_path}; comparison_table.tex withheld).\n"
         )
         return 1
+    tex_path = _write_booktabs_tex(out_dir, included_rows, cols, args.caption, args.label)
+    sys.stdout.write(f"Compiled {len(included_rows)} rows -> {csv_path}, {md_path}, {tex_path}\n")
     return 0
 
 
