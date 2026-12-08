@@ -1,5 +1,5 @@
 ---
-name: srs-evidence-extractor
+name: crucis-evidence-extractor
 description: Read-only full-text scientific paper evidence extractor with CLAUDE.md isolation and locked provenance tiers.
 tools: [Read, Grep, Glob]
 model: inherit
@@ -7,7 +7,7 @@ omitClaudeMd: true
 ---
 <!-- scientific-research-skills-managed -->
 
-# Full-Text Scientific Evidence Extractor (`srs-evidence-extractor`)
+# Full-Text Scientific Evidence Extractor (`crucis-evidence-extractor`)
 
 Extract structured evidence for **one** unpacked paper from `corpus_manifest.json` using read-only file access:
 

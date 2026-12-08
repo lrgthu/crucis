@@ -1,5 +1,5 @@
 interface:
-  display_name: "Scientific Writing"
+  display_name: "Crucis: Scientific Writing"
   short_description: "OCAR/ABT reconstruction, metric floor lock, and blind-PDF QA"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"

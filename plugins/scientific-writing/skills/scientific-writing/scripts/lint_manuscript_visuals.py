@@ -1798,7 +1798,7 @@ _BLIND_REFEREE_PROMPT_MD = (
     "> 1. Run this review in an **orthogonal model family** from the drafting/compliance model.\n"
     "> 2. Lock working directory (`cwd`) strictly to this isolated `blind_pdf_pack` folder—**outside** any repository\n"
     ">    containing `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.tex`, `.py`, `.json`, or git history.\n"
-    "> 3. Enforce read-only zero-context subagent isolation (`srs-blind-referee`; Claude Code: `omitClaudeMd: true` +\n"
+    "> 3. Enforce read-only zero-context subagent isolation (`crucis-blind-referee`; Claude Code: `omitClaudeMd: true` +\n"
     ">    `tools: [Read, Grep, Glob]`; Codex: `fork_context: false`). If a parent-repo canary token appears in your\n"
     ">    context, halt immediately and report `CONTAMINATED_BLIND_CONTEXT`.\n\n"
     "## Mandatory Step 0 — `Paraphrase-First` Naive Comprehension Gate (Never Omit, Even at 0 Defects)\n"

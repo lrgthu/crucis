@@ -1,5 +1,5 @@
 <!-- scientific-research-skills:start -->
-## Default Scientific Research Operating Protocol (Unified Global Router)
+## Crucis — Default Scientific Research Operating Protocol (Unified Global Router)
 
 Whenever **any** conversation, `/plan`, `/boost`, `/grill-me`, `/goal`, `/teamwork`, subagent, `run_workflow`, or `swarm` worker engages in **scientific research**—across **all workspaces and scratch sessions**—route by this zero-overlap protocol:
 

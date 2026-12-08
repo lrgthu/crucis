@@ -1,5 +1,5 @@
 interface:
-  display_name: "Scientific Figures"
+  display_name: "Crucis: Scientific Figures"
   short_description: "5-Gate visual audit, Okabe-Ito palettes, and Booktabs plots"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"

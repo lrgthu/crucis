@@ -1,5 +1,5 @@
 interface:
-  display_name: "Scientific Computing"
+  display_name: "Crucis: Scientific Computing"
   short_description: "Scaffold reproducible Python repos and audit numerical safety"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"

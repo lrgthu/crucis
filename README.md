@@ -1,4 +1,4 @@
-# Scientific Research Skills
+# Crucis — Scientific Research Skills
 
 **English** | [中文文档 (README_zh.md)](./README_zh.md)
 
@@ -7,9 +7,9 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20(uv)-3776AB.svg)](https://docs.astral.sh/uv/)
 [![Agent Skills](https://img.shields.io/badge/Standard-SKILL.md%20%2B%20AGENTS.md-10B981.svg)](#installation)
 
-An end-to-end, **zero-subscription open-stack research skill suite** for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
+An end-to-end, **zero-subscription Strong-Inference scientific research skill suite** (*Experimentum Crucis*) for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
-Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`scientific-research-skills`** unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` skills, `3` read-only anti-spoiler subagents, `12` standalone `uv` Python CLIs + `1` deterministic runtime packager, `1` Matplotlib publication helper module, and `1` parallel workflow template):
+Most AI research workflows break in the middle: researchers juggle naive LLM armchair "brainstorming" at the start, fragmented paid SaaS tabs (**Undermind**, **ResearchRabbit**, **Scite**, **Elicit**, **SciSpace**) in literature review, ad-hoc unseeded experiment scripts in coding, patchwork LLM prose edits, and unfiltered multi-round AI referee critiques that sand off a paper's soul into defensive disclaimers. **`Crucis`** (`scientific-research-skills`) unifies the **Stage 0 → Stage 3** scientific method plus a **standalone on-demand AI-review filter** into **five decoupled plugins** (`7` natural-intent skills, `3` `crucis-*` read-only anti-spoiler subagents, `12` standalone `uv` Python CLIs + `1` deterministic runtime packager, `1` Matplotlib publication helper module, and `1` parallel workflow template):
 
 ```text
 Raw Curiosity / Seed Papers / Observed Anomaly
@@ -28,7 +28,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
  │     │    • Zero-Hallucination .bib Verifier & Preprint-to-Published Venue Upgrader
  │     └── literature-evidence-workflow:
  │          • Iterative Multi-Hop Deep Recall with Positive/Negative Seeds (Undermind Pattern)
- │          • Local arXiv .tar.gz LaTeX / OA PDF Unpacker + Read-Only Parallel Subagents (`srs-evidence-extractor`, `srs-synthesizer`, `not_run != 0 findings`)
+ │          • Local arXiv .tar.gz LaTeX / OA PDF Unpacker + Read-Only Parallel Subagents (`crucis-evidence-extractor`, `crucis-synthesizer`, `not_run != 0 findings`)
  │
  ├──► [2. scientific-computing]  (Stage 2: Reproducible Engineering & Google-Style Scientific Python)
  │     └── scientific-computing:
@@ -43,7 +43,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
        │    • Anti-Patchwork Holistic Reconstruction Protocol (Zero Factual/LaTeX Regression)
        │    • Narrative Spectrum (`AAA/ABT/DHY`), Dobzhansky Theme, `iABT->cABT->kABT`, Null-Result Reframing & Talks
        │    • Stage-0 -> Stage-3 Pre-Registration Drift Reconciliation (`check-prereg`) + `P1/P2` + Random/0-Param Floor Meltdown Fuse + `t=0` Scale/Construct Lock (`compile_manuscript_metrics.py`)
-       │    • Multi-Root `Companion Table~S*` Entailment, Superior-Rival Check & `Paraphrase-First` Anti-Spoiler Blind-PDF Referee (`srs-blind-referee`, `lint_manuscript_visuals.py`)
+       │    • Multi-Root `Companion Table~S*` Entailment, Superior-Rival Check & `Paraphrase-First` Anti-Spoiler Blind-PDF Referee (`crucis-blind-referee`, `lint_manuscript_visuals.py`)
        │    • Macro Storytelling (Schimel OCAR / Telegraphed OCAR / ABDCE / LDR / Hourglass / Rebuttals)
        │    • Reader-Expectation Mechanics (Gopen & Swan Topic -> Action Verb -> Stress + SCFL + De-Slop)
        └── scientific-figures:
@@ -76,7 +76,7 @@ Raw Curiosity / Seed Papers / Observed Anomaly
 
 ```text
 scientific-research-skills/
-├── .claude-plugin/{marketplace.json, agents/srs-*.md} # Claude Code marketplace & `omitClaudeMd: true` read-only subagent adapters
+├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code marketplace & `omitClaudeMd: true` read-only subagent adapters
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI skill & subagent catalog
 ├── docs/{harnesses.md, claude.md, codex.md} # Cross-harness subagent anti-spoiler isolation & Artifact-First guide
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # Optional Always-On Stage 0–3 global research router (--pin-global)
@@ -91,7 +91,7 @@ scientific-research-skills/
     │           ├── references/{problem-taste-and-pareto-selection.md, strong-inference-and-anti-slop-audit.md, crucial-experiment-and-murder-board.md}
     │           └── scripts/{lint_research_ideas.py, research_status.py}
     ├── research-literature/             # Plugin 1: Literature Graph, Audit & Evidence Matrices
-    │   ├── plugin.json · agents/{srs-evidence-extractor.md, srs-synthesizer.md}
+    │   ├── plugin.json · agents/{crucis-evidence-extractor.md, crucis-synthesizer.md}
     │   ├── rules/AGENTS.md              # Zero-hallucination .bib, retraction & provenance guardrails
     │   └── skills/
     │       ├── scholarly-graph-audit/
@@ -110,7 +110,7 @@ scientific-research-skills/
     │           ├── references/{project-data-and-reproducibility.md, google-python-scientific-style.md, testing-profiling-and-numerical-rigor.md}
     │           └── scripts/{scaffold_research_project.py, audit_scientific_python.py}
     ├── scientific-writing/              # Plugin 3: Scholarly Writing & Publication Figures
-    │   ├── plugin.json · agents/srs-blind-referee.md
+    │   ├── plugin.json · agents/crucis-blind-referee.md
     │   ├── rules/AGENTS.md              # Scope gates + Anti-Patchwork & Proportional-Ink rules
     │   └── skills/
     │       ├── scientific-writing/

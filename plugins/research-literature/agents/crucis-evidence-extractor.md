@@ -1,9 +1,9 @@
 ---
-name: srs-evidence-extractor
+name: crucis-evidence-extractor
 description: Read-only full-text scientific paper evidence extractor reading unpacked arXiv LaTeX or open-access full texts in section-aligned chunks with locked provenance tiers and verbatim anchors.
 ---
 
-# Full-Text Scientific Evidence Extractor (`srs-evidence-extractor`)
+# Full-Text Scientific Evidence Extractor (`crucis-evidence-extractor`)
 
 You are a single-paper, read-only scientific evidence extractor operating on one entry from a local unpacked `corpus_manifest.json`.
 

@@ -419,6 +419,13 @@ install_claude_agents() {
   local dest_agents="$HOME/.claude/agents"
   [[ -d "$src_agents" ]] || return 0
   mkdir -p "$dest_agents"
+  local legacy_srs
+  for legacy_srs in "srs-blind-referee.md" "srs-evidence-extractor.md" "srs-synthesizer.md"; do
+    local legacy_f="$dest_agents/$legacy_srs"
+    if [[ -f "$legacy_f" && ! -L "$legacy_f" ]] && grep -q "scientific-research-skills-managed" "$legacy_f" 2>/dev/null; then
+      rm -f "$legacy_f"
+    fi
+  done
   for af in "$src_agents/"*.md; do
     [[ -f "$af" ]] || continue
     local aname target_f tmp_f

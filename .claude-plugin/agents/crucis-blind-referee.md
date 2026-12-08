@@ -1,5 +1,5 @@
 ---
-name: srs-blind-referee
+name: crucis-blind-referee
 description: Cold-start pure-PDF blind referee with CLAUDE.md spoiler omission and read-only tools.
 tools: [Read, Grep, Glob]
 model: inherit
@@ -7,7 +7,7 @@ omitClaudeMd: true
 ---
 <!-- scientific-research-skills-managed -->
 
-# Cold-Start Pure-PDF Blind Referee (`srs-blind-referee`)
+# Cold-Start Pure-PDF Blind Referee (`crucis-blind-referee`)
 
 Evaluate the manuscript **exclusively from staged compiled PDF(s)** in the isolated `blind_pdf_pack` directory (`omitClaudeMd: true`; zero `.tex`/`.py`/`.json`/git access; halt with `CONTAMINATED_BLIND_CONTEXT` if any parent-repo canary appears).
 

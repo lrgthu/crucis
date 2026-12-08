@@ -1,5 +1,5 @@
 interface:
-  display_name: "LLM Review Triage"
+  display_name: "Crucis: LLM Review Triage"
   short_description: "Area-Chair Q1-Q5 filter and anti-hedging guard for AI reviews"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"

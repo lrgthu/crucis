@@ -3370,9 +3370,9 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
 
     def test_v30_subagents_openai_yaml_behavioral_scenarios_and_runtime_packager(self) -> None:
         expected_agents = {
-            "srs-blind-referee": REPO_ROOT / "plugins/scientific-writing/agents/srs-blind-referee.md",
-            "srs-evidence-extractor": REPO_ROOT / "plugins/research-literature/agents/srs-evidence-extractor.md",
-            "srs-synthesizer": REPO_ROOT / "plugins/research-literature/agents/srs-synthesizer.md",
+            "crucis-blind-referee": REPO_ROOT / "plugins/scientific-writing/agents/crucis-blind-referee.md",
+            "crucis-evidence-extractor": REPO_ROOT / "plugins/research-literature/agents/crucis-evidence-extractor.md",
+            "crucis-synthesizer": REPO_ROOT / "plugins/research-literature/agents/crucis-synthesizer.md",
         }
         for aname, apath in expected_agents.items():
             self.assertTrue(apath.is_file(), f"Missing plugin agent: {apath}")
@@ -3388,10 +3388,11 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
             cmeta = yaml.safe_load(cfm.group(1))
             self.assertEqual(cmeta["name"], aname)
             self.assertIs(cmeta.get("omitClaudeMd"), True)
-            if aname != "srs-synthesizer":
+            if aname != "crucis-synthesizer":
                 self.assertNotIn("Write", cmeta.get("tools", []))
 
         codex_mp = json.loads((REPO_ROOT / ".codex-plugin/marketplace.json").read_text(encoding="utf-8"))
+        self.assertEqual(codex_mp["displayName"], "Crucis — Scientific Research Skills")
         self.assertEqual(codex_mp["version"], "3.0.0")
         self.assertEqual(len(codex_mp["skills"]), 7)
         self.assertEqual(len(codex_mp["agents"]), 3)
@@ -3401,6 +3402,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
         for sdir in skill_dirs:
             oyaml = yaml.safe_load((sdir / "agents/openai.yaml").read_text(encoding="utf-8"))
             iface = oyaml["interface"]
+            self.assertTrue(iface["display_name"].startswith("Crucis:"))
             self.assertTrue((sdir / iface["icon_small"]).is_file())
             self.assertLessEqual(len(iface["short_description"]), 80)
 
@@ -3422,6 +3424,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
             self.assertTrue(rep["clean"])
             for target in prt.VALID_TARGETS:
                 zpath = Path(rep["targets"][target]["zip_path"])
+                self.assertEqual(zpath.name, f"crucis-{target}.zip")
                 self.assertTrue(zpath.is_file())
                 with zipfile.ZipFile(zpath, "r") as zf:
                     names = zf.namelist()

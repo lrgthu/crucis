@@ -5,7 +5,7 @@
     "url": "https://github.com/lrgthu"
   },
   "metadata": {
-    "description": "Full-lifecycle open-stack scientific research skills (Stages 0–3 + standalone /llm-review-triage): Strong Inference problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim/floor macro compilation & anti-patchwork scholarly writing, 5-gate + geometry/palette QA publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
+    "description": "Crucis — Full-lifecycle open-stack Strong-Inference scientific research skills (Stages 0–3 + standalone /llm-review-triage): problem selection & Pareto ideation, citation graph lineage & retraction auditing, LaTeX/full-text evidence matrices, reproducible Google-style scientific Python, single-source metric/claim/floor macro compilation & anti-patchwork scholarly writing, 5-gate + geometry/palette QA publication figures, and Area-Chair triage for external LLM/LRM peer reviews.",
     "version": "3.0.0"
   },
   "plugins": [

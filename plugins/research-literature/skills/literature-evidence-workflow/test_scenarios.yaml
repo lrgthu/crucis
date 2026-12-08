@@ -16,7 +16,7 @@ scenarios:
   - id: not_run_worker_accounting_blocks_false_clean
     title: Timed-out parallel extraction subagent is stamped not_run rather than excluded or 0 findings
     prompt: "Synthesize parallel evidence extractions across 20 papers when 2 extractor workers timed out after 1 retry."
-    expected_cli_or_agent: "srs-synthesizer"
+    expected_cli_or_agent: "crucis-synthesizer"
     required_patterns:
       - "status.*not_run"
       - "INCOMPLETE_EXTRACTION_WORKERS"
@@ -28,7 +28,7 @@ scenarios:
   - id: abstract_only_honesty_contract
     title: Stamp unstated architectural details explicitly on abstract-only records
     prompt: "Extract learning rate and ablation deltas from a paywalled paper whose manifest tier is abstract_only."
-    expected_cli_or_agent: "srs-evidence-extractor"
+    expected_cli_or_agent: "crucis-evidence-extractor"
     required_patterns:
       - "abstract_only"
       - "\\[not reported in abstract\\]"

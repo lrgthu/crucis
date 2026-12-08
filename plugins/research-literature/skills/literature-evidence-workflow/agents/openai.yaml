@@ -1,5 +1,5 @@
 interface:
-  display_name: "Literature Evidence Matrix"
+  display_name: "Crucis: Literature Evidence Matrix"
   short_description: "Unpack arXiv LaTeX corpora and compile Booktabs tables"
   icon_small: "./assets/icon.svg"
   icon_large: "./assets/icon.svg"

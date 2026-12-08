@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Deterministic allowlist runtime packager for scientific-research-skills.
+r"""Deterministic allowlist runtime packager for Crucis (scientific-research-skills).
 
 Builds byte-reproducible directory bundles and `.zip` archives for:
 - `antigravity`: Full 5-plugin suite (`plugins/*`) + `rules/GLOBAL_RESEARCH_ROUTER.md`
@@ -234,7 +234,7 @@ def build_runtime_packages(
     built: dict[str, dict[str, Any]] = {}
     for target in targets:
         bundle_dir = resolved_out / target
-        zip_path = resolved_out / f"scientific-research-skills-{target}.zip"
+        zip_path = resolved_out / f"crucis-{target}.zip"
         _stage_target_tree(resolved_repo, target, bundle_dir)
         _verify_internal_markdown_links(bundle_dir, target)
         n_files, sha256 = _write_deterministic_zip(bundle_dir, zip_path)

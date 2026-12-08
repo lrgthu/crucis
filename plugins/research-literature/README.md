@@ -1,4 +1,4 @@
-# Research Literature Intelligence (`v3.0.0`)
+# Crucis · Research Literature Intelligence (`v3.0.0`)
 
 Global Stage-1 plugin bridging scholarly literature/domain databases (`scientific-literature`, `neuroscience-datasets`, `genomics`, `chemistry`, `structural-biology`) and downstream manuscript/figure synthesis (`scientific-writing`) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + OpenReview + arXiv LaTeX/HTML + Crossref / Retraction Watch):
 
@@ -10,7 +10,7 @@ Global Stage-1 plugin bridging scholarly literature/domain databases (`scientifi
 
 2. **`literature-evidence-workflow` Skill** (`skills/literature-evidence-workflow/SKILL.md` + `scripts/` + `references/`):
    - **Iterative Deep Literature Pursuit**: Absorbs **Undermind**—multi-framing query expansion, strict pre-registered inclusion/exclusion rubrics, SPECTER2 negative-seed refinement, and citation-snowball saturation checks.
-   - **Parallel Full-Text / arXiv LaTeX Evidence Matrix**: Absorbs **Elicit** and replaces **SciSpace**—unpacks arXiv `.tar.gz` LaTeX sources (`fulltext.tex` + `tables.tex` + `.bib`/`.bbl`) or OA full texts locally and fans out read-only `srs-evidence-extractor` subagents coordinated by `srs-synthesizer` (enforcing `not_run != 0 findings` via `compile_evidence_matrix.py --strict`) to compile provenance-anchored structured comparison matrices (`JSON` / `CSV` / `Markdown` / Booktabs `.tex`) ready for `scientific-writing` (`OCAR` Funnel & Taxonomic Related Work).
+   - **Parallel Full-Text / arXiv LaTeX Evidence Matrix**: Absorbs **Elicit** and replaces **SciSpace**—unpacks arXiv `.tar.gz` LaTeX sources (`fulltext.tex` + `tables.tex` + `.bib`/`.bbl`) or OA full texts locally and fans out read-only `crucis-evidence-extractor` subagents coordinated by `crucis-synthesizer` (enforcing `not_run != 0 findings` via `compile_evidence_matrix.py --strict`) to compile provenance-anchored structured comparison matrices (`JSON` / `CSV` / `Markdown` / Booktabs `.tex`) ready for `scientific-writing` (`OCAR` Funnel & Taxonomic Related Work).
 
 3. **Always-On Citation Integrity & Workflow Guardrail (`rules/AGENTS.md`)**:
    - Enforces verified `.bib` citations, preprint-to-published venue upgrades, retraction screening, and provenance-anchored evidence extraction whenever drafting scholarly `Related Work`, citation tables, or bibliographies.

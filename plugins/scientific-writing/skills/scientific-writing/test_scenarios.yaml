@@ -17,7 +17,7 @@ scenarios:
   - id: blind_pdf_pack_paraphrase_first_and_anti_spoiler
     title: Stage isolated pure-PDF blind referee pack with Paraphrase-First naive comprehension gate
     prompt: "Stage an isolated blind-PDF review pack for our compiled manuscript and run a cold-start referee check."
-    expected_cli_or_agent: "srs-blind-referee"
+    expected_cli_or_agent: "crucis-blind-referee"
     required_patterns:
       - "--stage-blind-pdf-pack"
       - "0A\\. What This Paper Claims"

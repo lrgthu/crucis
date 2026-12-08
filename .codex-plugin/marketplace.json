@@ -1,9 +1,10 @@
 {
   "name": "scientific-research-skills",
+  "displayName": "Crucis — Scientific Research Skills",
   "version": "3.0.0",
   "license": "MIT",
   "repository": "https://github.com/lrgthu/scientific-research-skills",
-  "description": "End-to-end Stage 0–3 open-stack scientific research skills, read-only Goldfish subagents, and Area-Chair AI-review triage.",
+  "description": "Crucis: End-to-end Stage 0–3 Strong-Inference scientific research skills, anti-spoiler read-only subagents, and Area-Chair AI-review triage.",
   "skills": [
     {
       "name": "scientific-ideation",
@@ -43,16 +44,16 @@
   ],
   "agents": [
     {
-      "name": "srs-blind-referee",
-      "path": "./plugins/scientific-writing/agents/srs-blind-referee.md"
+      "name": "crucis-blind-referee",
+      "path": "./plugins/scientific-writing/agents/crucis-blind-referee.md"
     },
     {
-      "name": "srs-evidence-extractor",
-      "path": "./plugins/research-literature/agents/srs-evidence-extractor.md"
+      "name": "crucis-evidence-extractor",
+      "path": "./plugins/research-literature/agents/crucis-evidence-extractor.md"
     },
     {
-      "name": "srs-synthesizer",
-      "path": "./plugins/research-literature/agents/srs-synthesizer.md"
+      "name": "crucis-synthesizer",
+      "path": "./plugins/research-literature/agents/crucis-synthesizer.md"
     }
   ]
 }

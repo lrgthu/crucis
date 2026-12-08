@@ -1,4 +1,4 @@
-# Scientific Research Skills（全流程开源科研技能套件）
+# Crucis — 全流程开源强推论科研技能套件（Scientific Research Skills）
 
 [English Documentation (README.md)](./README.md) | **中文文档**
 
@@ -7,9 +7,9 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20(uv)-3776AB.svg)](https://docs.astral.sh/uv/)
 [![Agent Skills](https://img.shields.io/badge/Standard-SKILL.md%20%2B%20AGENTS.md-10B981.svg)](#安装方式)
 
-面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端科研智能体技能套件（Skill Suite）**。
+面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端强推论科研智能体技能套件（*Experimentum Crucis* Skill Suite）**。
 
-当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。本项目将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个核心 Skill、`3` 个无剧透只读子智能体、`12` 个基于 `uv` 的零配置 Python CLI + `1` 个确定性运行时打包器、`1` 个出版级 Matplotlib 辅助模块与 `1` 个并行证据抽取工作流模板）：
+当前大多数 AI 辅助科研工具存在明显的链路断层：起点依赖大模型凭空“拍脑袋”拼凑热词，文献层被迫依赖多个割裂且昂贵的商业 SaaS（**Undermind**、**ResearchRabbit**、**Scite**、**Elicit**、**SciSpace**），实验代码缺乏可复现性与数值防错规范，终点则是“打补丁式”润色，且在引入外部推理大模型模拟审稿时极易陷入“诚实局限被当靶子打、为找茬而找茬、多轮防御性加限定词导致文章不像人话”的陷阱。**`Crucis`**（`scientific-research-skills`）将**「Stage 0 选题与强推论 → Stage 1 文献图谱与源码证据 → Stage 2 可复现科学计算 → Stage 3 论文重构与出版级图表」**四段闭环外加**「独立按需插件 `/llm-review-triage`（外审意见分诊与护魂盾）」**沉淀为 **5 个解耦插件**（共 `7` 个自然语义核心 Skill、`3` 个 `crucis-*` 无剧透只读子智能体、`12` 个基于 `uv` 的零配置 Python CLI + `1` 个确定性运行时打包器、`1` 个出版级 Matplotlib 辅助模块与 `1` 个并行证据抽取工作流模板）：
 
 ```text
 原始好奇心 / 种子论文 / 实验反常现象
@@ -28,7 +28,7 @@
  │     │    • 零幻觉 .bib 核验器（拦截伪造引用、预警撤稿论文、预印本自动升级正式发表版）
  │     └── literature-evidence-workflow:
  │          • 多视角迭代深挖检索与正/负种子滚雪球收敛协议（吸收 Undermind 方法论）
- │          • 本地 arXiv .tar.gz LaTeX 源码解包 + 只读并行子智能体结构化证据矩阵（`srs-evidence-extractor` / `srs-synthesizer` / `not_run != 0 findings`）
+ │          • 本地 arXiv .tar.gz LaTeX 源码解包 + 只读并行子智能体结构化证据矩阵（`crucis-evidence-extractor` / `crucis-synthesizer` / `not_run != 0 findings`）
  │
  ├──► [2. scientific-computing]  （Stage 2：可复现科学计算工程与 Google 规范科研 Python）
  │     └── scientific-computing:
@@ -43,7 +43,7 @@
        │    • 反补丁全局复盘重写协议（新实验迭代后零数据/公式/引文退化的整体重构）
        │    • 叙事光谱诊断（Olson `AAA/ABT/DHY`）、Dobzhansky 核心母题、`iABT->cABT->kABT` 浓缩、阴性结果重构与学术报告编排
        │    • Stage 0 -> Stage 3 预注册漂移对账（`check-prereg`）、全文 `P1/P2` 协议、随机/零参数硬地板体裁熔断与 $t=0$ 尺度/概念双向锁（`compile_manuscript_metrics.py`）
-       │    • 多根 `Companion Table~S*` 跨表语义核验、同列更优基线扫描与 `Paraphrase-First` 无剧透纯 PDF 盲审（`srs-blind-referee`, `lint_manuscript_visuals.py`）
+       │    • 多根 `Companion Table~S*` 跨表语义核验、同列更优基线扫描与 `Paraphrase-First` 无剧透纯 PDF 盲审（`crucis-blind-referee`, `lint_manuscript_visuals.py`）
        │    • 宏观叙事结构（Schimel OCAR / 预示型 OCAR / 基金 ABDCE / Nature LDR / 沙漏对称 / Rebuttal 回复）
        │    • 读者预期句法力学（Gopen & Swan Topic -> 强动作动词 -> Stress 闭合 + SCFL + De-Slop 去 AI 腔）
        └── scientific-figures:
@@ -76,7 +76,7 @@
 
 ```text
 scientific-research-skills/
-├── .claude-plugin/{marketplace.json, agents/srs-*.md} # Claude Code 市场清单与 `omitClaudeMd: true` 只读子智能体适配层
+├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code 市场清单与 `omitClaudeMd: true` 只读子智能体适配层
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI 技能与子智能体目录清单
 ├── docs/{harnesses.md, claude.md, codex.md} # 跨运行时子智能体防剧透隔离与 Artifact-First 交付指南
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # 可选全局常驻 Stage 0–3 科研路由 (--pin-global)
@@ -86,7 +86,7 @@ scientific-research-skills/
     │   ├── plugin.json · rules/AGENTS.md
     │   └── skills/scientific-ideation/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{lint_research_ideas.py, research_status.py}}
     ├── research-literature/             # Plugin 1: 学术引文图谱、撤稿审计与源码证据矩阵
-    │   ├── plugin.json · rules/AGENTS.md · agents/{srs-evidence-extractor.md, srs-synthesizer.md}
+    │   ├── plugin.json · rules/AGENTS.md · agents/{crucis-evidence-extractor.md, crucis-synthesizer.md}
     │   └── skills/
     │       ├── scholarly-graph-audit/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, scripts/{scholarly_graph.py, render_citation_map.py}}
     │       └── literature-evidence-workflow/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{unpack_paper_corpus.py, compile_evidence_matrix.py}}
@@ -94,7 +94,7 @@ scientific-research-skills/
     │   ├── plugin.json · rules/AGENTS.md
     │   └── skills/scientific-computing/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{scaffold_research_project.py, audit_scientific_python.py}}
     ├── scientific-writing/              # Plugin 3: 学术论文架构重构与出版级图表工程
-    │   ├── plugin.json · rules/AGENTS.md · agents/srs-blind-referee.md
+    │   ├── plugin.json · rules/AGENTS.md · agents/crucis-blind-referee.md
     │   └── skills/
     │       ├── scientific-writing/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, scripts/{compile_manuscript_metrics.py, lint_manuscript_visuals.py}}
     │       └── scientific-figures/{SKILL.md, agents/openai.yaml, test_scenarios.yaml, references/*, resources/publication_rcparams.py, scripts/figure_asset_atlas.py}

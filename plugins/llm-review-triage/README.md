@@ -1,4 +1,4 @@
-# LLM Review Triage & Soul Guard (`v3.0.0`)
+# Crucis · LLM Review Triage & Soul Guard (`v3.0.0`)
 
 Standalone, **strictly on-demand** plugin (`0` plugin-level Always-On `rules/AGENTS.md` files; never auto-bundled into normal writing, ideation, or coding turns) activated **only** when triaging external LLM / Large Reasoning Model (LRM) peer reviews (`/llm-review-triage` or when pasting critiques from frontier reasoning models).
 
