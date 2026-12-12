@@ -29,6 +29,7 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" lineage \
 ```
 - Returns **`foundational_ancestors`** (specificity-weighted co-citation roots), **`active_frontier`** (recent/influential works citing seeds), **`semantic_siblings`** (SPECTER2 / OpenAlex related works catching concurrent preprints with different terminology), and **`key_authors`**.
 - Use `uv run "$SCRIPT_DIR/scholarly_graph.py" resolve "<DOI|arXiv|OpenReview|title>"` for fast single-paper canonical ID resolution.
+- Check `summary.unresolved_seeds` and `summary.unresolved_negatives` before interpreting a partial graph. Records without shared strong IDs need at least 0.75 title similarity and compatible author and year evidence to merge.
 
 ### 2. Interactive HTML Citation Map (`render_citation_map.py`)
 ```bash
@@ -71,7 +72,7 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 
 | `bib-verify` Status Code | Exported to `--output-bib`? | Action Required |
 | :--- | :---: | :--- |
-| `VERIFIED_PUBLISHED` / `VERIFIED_PREPRINT` | Yes | Safe to cite. |
+| `VERIFIED_PUBLISHED` / `VERIFIED_PREPRINT` | Yes | Metadata matched. Check retraction coverage and inspect the source for claim support. |
 | `UPGRADE_AVAILABLE_TO_PUBLISHED` | Yes (upgraded) | Adopts peer-reviewed `@inproceedings`/`@article` (Crossref/OpenAlex/OpenReview) keeping original key. |
 | `TRUNCATED_AUTHOR_LIST` | Yes (expanded) | Replaces truncated `.bib` author list (`and others` / `et al.`) with full canonical authors. |
 | `DOI_TARGET_MISMATCH` / `EPRINT_TARGET_MISMATCH` | **No (Blocked)** | Input `doi` or `eprint`/`arxivid` resolves to a different paper than `title`; fix mis-pasted identifier. |
@@ -79,6 +80,8 @@ uv run "$SCRIPT_DIR/scholarly_graph.py" bib-verify \
 | `RETRACTED_OR_WITHDRAWN` | **No (Blocked)** | Retracted or OpenReview-withdrawn work; remove or cite explicitly as retracted. |
 | `UNVERIFIED_HALLUCINATION_RISK` | **No (Blocked)** | Unresolvable across all indices (`>=0.65` title match required); **never** include in `.bib`. |
 
+- Review `retraction_unchecked_keys`. An entry with `retraction_checked: false` carries `RETRACTION_NOT_CHECKED` even if its metadata matched. Confirm these entries separately.
+- Use distinct input, report and output paths. A failed `--strict` run still writes the report and leaves `--output-bib` untouched.
 - When `--tex-dir` is passed, `manuscript_cross_check` flags `undefined_cite_keys_in_tex`, `unverified_or_excluded_cite_keys_in_tex` (cited keys blocked from verified `.bib`), `duplicate_work_keys`, `duplicate_bib_keys`, and `unused_bib_keys`.
 
 ---

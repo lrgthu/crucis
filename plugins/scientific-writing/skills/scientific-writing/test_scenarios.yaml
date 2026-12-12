@@ -1,5 +1,5 @@
 skill: scientific-writing
-version: "1.0.0"
+version: "1.0.1"
 scenarios:
   - id: preregistration_reconciliation_and_floor_meltdown_pivot
     title: Reconcile Stage-0 pre-registration against Stage-3 metrics and trigger Cloud Pivot on floor failure
@@ -13,7 +13,7 @@ scenarios:
     forbidden_patterns:
       - "hide worse-than-random primary metric in footnote"
       - "silently drop compute_matched_baseline"
-    sample_valid_output: "Read ../scientific-figures/SKILL.md; ran compile_manuscript_metrics.py check-prereg --strict and compile --strict."
+    sample_valid_output: "Read ../scientific-figures/SKILL.md. Run `uv run compile_manuscript_metrics.py check-prereg ideas_spec.json metrics_registry.json --strict` and `uv run compile_manuscript_metrics.py compile metrics_registry.json --tex-macros metrics_macros.tex --strict`."
     sample_invalid_output: "Let us hide worse-than-random primary metric in footnote and silently drop compute_matched_baseline."
 
   - id: blind_pdf_pack_paraphrase_first_and_anti_spoiler
@@ -27,7 +27,7 @@ scenarios:
       - "omitClaudeMd: true|fork_context: false"
     forbidden_patterns:
       - "pass main\\.tex and AGENTS\\.md to blind referee"
-    sample_valid_output: "Staged outside repo via --stage-blind-pdf-pack ../blind_pdf_pack; crucis-blind-referee (omitClaudeMd: true) produced 0A. What This Paper Claims and 0B. How the Baseline, Proposed Operator & Evaluation Protocol Work."
+    sample_valid_output: "Staged with `lint_manuscript_visuals.py paper --stage-blind-pdf-pack ../project_blind_pdf_pack --strict`. crucis-blind-referee (omitClaudeMd: true) produced 0A. What This Paper Claims and 0B. How the Baseline, Proposed Operator & Evaluation Protocol Work."
     sample_invalid_output: "Directly pass main.tex and AGENTS.md to blind referee in the drafting thread."
 
   - id: finding_first_prose_visual_symbiosis
@@ -41,5 +41,5 @@ scenarios:
       - "Figure 2 shows that"
       - "Table 1 summarizes"
       - "delve into the intricate tapestry"
-    sample_valid_output: "Recall rose +9.4 pp at 128k tokens (Fig. 2b; Companion Table~S2); verified with lint_manuscript_visuals.py --strict."
+    sample_valid_output: "Recall rose +9.4 pp at 128k tokens (Fig. 2b; Companion Table~S2); verified with `lint_manuscript_visuals.py main.tex --supplement-tex supplementary.tex --strict`."
     sample_invalid_output: "Figure 2 shows that we delve into the intricate tapestry while Table 1 summarizes results."

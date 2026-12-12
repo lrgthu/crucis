@@ -55,7 +55,7 @@ Auto-dispatch by content without waiting for user tool names:
 
 ### Phase 3: Color, Typography, Captions & Booktabs Tables ([design-principles-tables-and-storytelling.md](./references/design-principles-tables-and-storytelling.md))
 - **Color & CVD Modes**: Use neutral gray for context and vivid accent for focal findings (`<= 8` categories, synchronized 8-color `OKABE_ITO_CYCLE` + 8 `SOLID_MARKERS` + direct labels; ban `jet`/`rainbow` and static 3D; center diverging maps via `TwoSlopeNorm(vmin=-m, vcenter=0, vmax=m)`).
-  - Verify categorical series via `audit-palette --mode qualitative` (CIE $\Delta E^*_{ab} \ge 12$, Brettel dichromatic CVD $\Delta E^*_{ab} \ge 10.5$, `WCAG >= 2.1`) and ordered lightness ramps via `--mode sequential` (strict monotonic $L^*$, adjacent $\Delta L^* \ge 10$ scaled for $>6$ stops, dark anchor `WCAG >= 3.0`, per-stop `WCAG >= 1.4`).
+  - Verify categorical series via `audit-palette --mode qualitative` (CIE $\Delta E^*_{ab} \ge 12$, Brettel dichromatic CVD $\Delta E^*_{ab} \ge 10.5$, `WCAG >= 2.1`) and ordered lightness ramps via `--mode sequential` (strict monotonic $L^*$, adjacent $\Delta L^* \ge 10$ scaled for $>6$ stops, dark anchor `WCAG >= 3.0`, per-stop `WCAG >= 1.4` or `>= 1.6` for high-chroma yellows).
 - **Captions & Booktabs Tables**: Omit top canvas titles on paper plots; place a **self-contained declarative takeaway caption below** figures (units, $n$, error-bar definition). Format tables with **zero vertical lines**, **zero inter-row lines**, **right-aligned numbers and numeric headers**, and **caption above**.
 - **Formats**: Export TrueType `.pdf` (`rasterized=True` on `>100k`-point scatter layers) or `.svg` + lossless `>=300 DPI` `.png`; **strictly ban `.jpeg`**.
 

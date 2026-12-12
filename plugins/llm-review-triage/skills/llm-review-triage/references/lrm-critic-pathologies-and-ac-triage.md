@@ -81,52 +81,81 @@ Frontier reasoning models *are* extraordinary at specific analytical tasks where
 
 ---
 
-## 3. Ledger Disposition Contract & Minimal 2-Round `--prev-ledger` Example
+## 3. Ledger dispositions and cross-round checks
 
-`audit_review_and_hedging.py summarize-ledger --strict` enforces three hard disposition invariants plus a cross-round `Settled / Fixed / Churn` state machine:
+The ledger records an author's verification decision separately from a reviewer's allegation. Record evidence in `critical_audit` before setting `objective_bug` or `fatal_falsification`. A comment that says “worse than random” warrants a check against the table. Its wording alone cannot authorize late edits.
 
-1. **`COMPREHENSION_GAP` Is Uncontestable (`ILLEGAL_CONTEST_OF_COMPREHENSION_GAP`)**:
-   - Cold-start Step-0 (`0A`/`0B`) paraphrase misreads must set `survives_scrutiny: true` and `bucket: "CLARIFY_STRUCTURALLY"` (or `"PIVOT_GENRE_OR_THESIS"`), including in `round_index >= 2`.
-2. **In-Manuscript Anchor Required on Every Rejection (`UNANCHORED_CONTEST_REJECTION`)**:
-   - Any rejected/ignored/contested critique (`bucket` in `{"REJECTED_AT_AUDIT", "IGNORE_OVERTHINKING"}` or `disposition: "CONTEST"`) requires a concrete `manuscript_evidence_anchor` citing an in-paper locator (`Section 3.2`, `Eq. (4)`, `Table S2`, `Fig. 2b`, `Line 148`).
-3. **Out-of-Manuscript Facts & Cross-Round Flip-Flops Escalate (`ESCALATE_TO_AUTHOR`)**:
-   - When refuting evidence lives only in local training logs or when Round 2 demands undoing a Round-1 fix (`CROSS_ROUND_CHURN_DETECTED`), set `bucket: "ESCALATE_TO_AUTHOR"` and state an explicit decision question (`?` or `whether ...`) in `planned_action`.
+| Situation | Required disposition |
+| --- | --- |
+| Cold-start `COMPREHENSION_GAP` | Use `CLARIFY_STRUCTURALLY` with `survives_scrutiny: true`, or `ESCALATE_TO_AUTHOR` with a question. Contesting a misread triggers `ILLEGAL_CONTEST_OF_COMPREHENSION_GAP`. |
+| Factual `CONTEST` | Use a rejection bucket with `survives_scrutiny: false`, no edits and a specific `manuscript_evidence_anchor` such as `Eq. 1`, `第3节`, or `表S2`. A vague location triggers `UNANCHORED_CONTEST_REJECTION`. |
+| Dismissed overthinking or a disclosed scope limit | Use `REJECTED_AT_AUDIT`, `IGNORE_OVERTHINKING_OR_HEDGE` or `IGNORE_LIMITATION_BOOMERANG`. Document the reason and leave the manuscript unchanged. |
+| Evidence outside the paper or reversal of an accepted fix | Use `ESCALATE_TO_AUTHOR` and state a decision question in `planned_action`. Accepting an undo request triggers `CROSS_ROUND_CHURN_DETECTED`. |
+| Round 2 or later | Accept an objective bug, a structural clarification of a comprehension gap, or a `PIVOT_GENRE_OR_THESIS` backed by `fatal_falsification: true`. |
 
-### Minimal Runnable 2-Round Ledger Pair (`--prev-ledger`)
-Link comments across rounds via `prior_comment_id` (explicit ID in prior round), shared `scope_locus` (`"Section 4.1 / Table 2"`), or preserved comment `id` (`"C1"`):
+### Minimal runnable two-round example
+
+Each ledger needs unique comment IDs. When comparing rounds, supply the immediately preceding ledger with the same manuscript title. If the title changes, use the same stable `manuscript_id` in both files. Link comments by `prior_comment_id`, a common `scope_locus` or the same comment ID.
+
+Save the following as `round1_ledger.json`.
 
 ```json
 {
-  "round_1_comment": {
+  "manuscript_title": "Retrieval at Fixed Memory",
+  "soul_anchor": {
+    "core_thesis_kabt": "Fixed budgets limit recall, but residual sketches retain bridge keys.",
+    "paper_archetype": "algorithmic_mechanism",
+    "disclosed_limitations": ["Only text decoders were tested."],
+    "appendix_vs_abstract_verified": true,
+    "round_index": 1
+  },
+  "comments": [{
     "id": "C1",
-    "scope_locus": "Table 2 / Baseline Grid",
-    "summary": "Add matched 5-point LR sweep for SnapKV in Table 2.",
+    "summary": "Tune the baseline on the same five learning rates as the proposed method.",
     "critical_audit": {
-      "manuscript_fact_check": "Verified Table 2 used default LR for SnapKV.",
-      "premise_validity_challenge": "Premise holds; fair iso-tuning requires matched LR grid.",
-      "first_order_impact": "Could shift baseline recall by 2-4 pp.",
+      "manuscript_fact_check": "Table 2 uses the default baseline learning rate.",
+      "premise_validity_challenge": "Only the proposed model received a learning-rate sweep.",
+      "first_order_impact": "Equal tuning could reverse the ranking.",
       "survives_scrutiny": true
     },
-    "pathology_tag": "NONE_GENUINE_ISSUE",
-    "objective_bug": true,
     "bucket": "DO_NOW_SUBSTANCE",
-    "planned_action": "Run 5-point LR grid for SnapKV and update Table 2."
+    "planned_action": "Run the same five-point sweep and update Table 2."
+  }]
+}
+```
+
+Save the second file as `round2_ledger.json`.
+
+```json
+{
+  "manuscript_title": "Retrieval at Fixed Memory",
+  "soul_anchor": {
+    "core_thesis_kabt": "Fixed budgets limit recall, but residual sketches retain bridge keys.",
+    "paper_archetype": "algorithmic_mechanism",
+    "disclosed_limitations": ["Only text decoders were tested."],
+    "appendix_vs_abstract_verified": true,
+    "round_index": 2
   },
-  "round_2_flip_flop_comment": {
-    "id": "C1_r2",
+  "comments": [{
+    "id": "R2_C1",
     "prior_comment_id": "C1",
-    "scope_locus": "Table 2 / Baseline Grid",
-    "summary": "Remove the tuned SnapKV grid and revert Table 2 to author defaults.",
+    "summary": "Revert Table 2 to the baseline's default learning rate.",
     "critical_audit": {
-      "manuscript_fact_check": "Table 2 reports tuned SnapKV per Round-1 fix C1.",
-      "premise_validity_challenge": "Reverting tuned baseline contradicts Round-1 C1.",
-      "first_order_impact": "Creates cross-round revision churn.",
+      "manuscript_fact_check": "Table 2 now reports the matched sweep from round 1.",
+      "premise_validity_challenge": "Reverting the sweep would restore the unequal tuning budgets.",
+      "first_order_impact": "The ranking would again depend on the tuning budget.",
       "survives_scrutiny": false
     },
-    "pathology_tag": "GENRE_MISMATCH",
-    "manuscript_evidence_anchor": "Section 4.1, Table 2 caption",
+    "reverts_prior_fix": true,
     "bucket": "ESCALATE_TO_AUTHOR",
-    "planned_action": "Confirm whether to keep the Round-1 iso-tuned SnapKV grid in Table 2 and report default-LR numbers in Table S2?"
-  }
+    "planned_action": "Should Table 2 keep the matched sweep and Table S2 report the defaults?"
+  }]
 }
+```
+
+From the skill directory, run both checks. The second reports `CHURN_ESCALATED` and leaves the choice with the author.
+
+```bash
+uv run scripts/audit_review_and_hedging.py summarize-ledger round1_ledger.json --strict
+uv run scripts/audit_review_and_hedging.py summarize-ledger round2_ledger.json --prev-ledger round1_ledger.json --strict
 ```

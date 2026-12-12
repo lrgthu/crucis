@@ -1,4 +1,4 @@
-# Crucis (`v1.0.0`) — Claude Code Runtime Notes
+# Crucis (`v1.0.1`) — Claude Code Runtime Notes
 
 See [harnesses.md](./harnesses.md) for cross-runtime invariants.
 

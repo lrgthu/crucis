@@ -103,22 +103,28 @@ registry = {
     ],
 }
 ```
-*(Supported claim predicates: `ci95_lo_gt_threshold`, `ci95_hi_lt_threshold`, `gt_threshold`, `lt_threshold`.)*
+Supported predicates include `ci95_lo_gt_threshold`, `ci95_hi_lt_threshold`, `value_gt_threshold`, `value_lt_threshold`, `macro_gt_threshold`, `macro_lt_threshold`, `pooled_gt_threshold`, and `pooled_lt_threshold`.
+
+   The compiler requires a unique ID per metric and per claim. Protocol IDs index the `protocols` map. Supply `dataset` or `cohort_id`, `mask`, `feature_rank`, `split` (also `split_or_holdout`), `aggregation`, `seeds_n` and `uncertainty` (or the combined `seed_count_or_ci`), and `source_artifact`. For a primary prescriptive rollout without a standard random or zero-parameter floor, report `t0_gap`, `tend_gap` and `heldout_endpoint_ci95`. A single unit yields `loco_status="insufficient_units"` and null bounds. The `diff` report includes changes to unit weights, macro and pooled means, and confidence intervals.
+
+   The `statcheck --strict` gate fails when it checks zero statistical tuples. Use `--allow-empty` only when no applicable tuples are expected.
 
 3b. **Matched Stage-0 $\leftrightarrow$ Stage-3 Pre-Registration Reconciliation (`check-prereg`)**:
+   Generate the synthetic example below with `compile_manuscript_metrics.py init-template ./results/metrics_registry.json --domain kv`. The default template uses NSD. The kill predicate returns `TRIGGERED`, `NOT_TRIGGERED`, or `UNVERIFIABLE`. A missing metric or narrative-only rule blocks alignment. A documented pivot requires explicit author approval before using `--ack-author-signoff` with `--strict`. Approval cannot override a blocking finding.
+
    When a Stage-0 `ideas_spec.json` pre-registration exists (e.g., candidate `"idea_1_mechanism"` evaluating `RULER-32k` 2-hop KV-cache recall against `"SnapKV"`, `"H2O"`, and `"INT4 KV quantization"`), bind the same study's Stage-3 `metrics_registry.json` and run `compile_manuscript_metrics.py check-prereg ./ideation/ideas_spec.json ./results/metrics_registry.json --strict`:
 
 ```json
 {
   "paper_genre": "prescriptive_method",
   "preregistered_candidate_id": "idea_1_mechanism",
-  "preregistered_metric_ids": ["ruler_32k_2hop_recall_gain_pp"],
+  "preregistered_metric_ids": ["ruler_2hop_recall_gain_pp"],
   "evaluated_baselines": ["SnapKV", "H2O", "INT4 KV quantization"],
   "provenance": {"git_sha": "a1b2c3d", "source_script": "scripts/eval_ruler32k.py"},
   "protocols": {
     "P1": {
-      "dataset": "RULER-32k", "cohort_id": "llama3_8b_ruler500",
-      "mask": "500 stratified 2-hop needle probes at 16% KV budget",
+      "dataset": "RULER-32k", "cohort_id": "llama3_8b_ruler200",
+      "mask": "200 synthetic needle and RULER 2-hop probes at 20% KV byte budget",
       "feature_rank": 32, "split": "official held-out evaluation seeds",
       "aggregation": "macro mean across 5 evaluation seeds (percentage points)",
       "seeds_n": 5, "uncertainty": "paired bootstrap 95% CI",
@@ -126,7 +132,7 @@ registry = {
     }
   },
   "metrics": [{
-    "id": "ruler_32k_2hop_recall_gain_pp", "protocol_id": "P1", "digits": 2,
+    "id": "ruler_2hop_recall_gain_pp", "protocol_id": "P1", "digits": 2,
     "primary_benchmark": true, "primary_estimator": "macro",
     "uniform_random_floor": 0.0, "zero_param_prior_floor": 1.2,
     "holm_p_vs_floor": 0.004,
@@ -134,8 +140,8 @@ registry = {
     "ci95_lo": 6.98, "ci95_hi": 7.98
   }],
   "claims": [{
-    "id": "C_ruler", "metric_id": "ruler_32k_2hop_recall_gain_pp",
-    "statement": "Rank-32 key sketching improves RULER-32k 2-hop recall by >5 pp over INT4 KV.",
+    "id": "C_ruler", "metric_id": "ruler_2hop_recall_gain_pp",
+    "statement": "The rank-32 SVD oracle improves RULER-32k 2-hop recall by >5 pp over INT4 KV.",
     "predicate": "ci95_lo_gt_threshold", "threshold": 5.0
   }]
 }

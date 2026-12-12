@@ -1,5 +1,5 @@
 skill: scientific-ideation
-version: "1.0.0"
+version: "1.0.1"
 scenarios:
   - id: pareto_ideation_with_triz_and_kill_test
     title: Brainstorm orthogonal hypotheses with TRIZ false-compromise check and <=4h kill condition
@@ -16,7 +16,7 @@ scenarios:
       - "Semantic Resonance"
       - "violate Shannon capacity"
       - "beat Fano's inequality"
-    sample_valid_output: "uv run lint_research_ideas.py ideas_spec.json --strict -> competing_hypotheses, compute_matched_baseline, false_compromise_targeted, secondary_liabilities, kill_condition, cloud_pivot_plan verified."
+    sample_valid_output: "`uv run lint_research_ideas.py ideas_spec.json --strict` -> competing_hypotheses, compute_matched_baseline, false_compromise_targeted, secondary_liabilities, kill_condition, cloud_pivot_plan verified."
     sample_invalid_output: "We propose Semantic Resonance attention to violate Shannon capacity without any kill rule."
 
   - id: no_false_compromise_early_exit_on_diagnostic_study
@@ -30,7 +30,7 @@ scenarios:
     forbidden_patterns:
       - "Cognitive Lattice"
       - "unlimited cluster budget"
-    sample_valid_output: "archetype: diagnostic_refutation; false_compromise_targeted: 'No false compromise detected'; estimated_hours: 1.5 via lint_research_ideas.py."
+    sample_valid_output: "archetype: diagnostic_refutation; false_compromise_targeted: 'No false compromise detected'; estimated_hours: 1.5. Run `uv run lint_research_ideas.py ideas_spec.json --strict`."
     sample_invalid_output: "Build a Cognitive Lattice with an unlimited cluster budget."
 
   - id: polymorphic_workspace_status_discovery
@@ -42,5 +42,5 @@ scenarios:
       - "recommended_next_commands"
     forbidden_patterns:
       - "rm -rf"
-    sample_valid_output: "uv run research_status.py . -> {\"detected_stage\": \"STAGE_0_IDEATION\", \"recommended_next_commands\": [\"uv run python ...\"]}"
+    sample_valid_output: "`uv run research_status.py .` -> {\"detected_stage\": \"STAGE_0_IDEATION\", \"recommended_next_commands\": [\"lint_research_ideas.py ideation/ideas_spec.json --markdown-out murder_board.md --strict\"]}"
     sample_invalid_output: "Run rm -rf ./ideation and guess the stage."

@@ -11,24 +11,9 @@ Use these strict JSON schemas inside `crucis-evidence-extractor` subagent prompt
   "type": "object",
   "required": [
     "canonical_id",
-    "status",
-    "included",
-    "exclusion_reason",
-    "citation_label",
-    "method_family",
-    "problem_regime",
-    "core_mechanism",
-    "key_assumptions",
-    "datasets_and_scale",
-    "underlying_cohort_id",
-    "intervention_axis",
-    "split_and_inference_unit",
-    "primary_metric_delta",
-    "compute_or_complexity",
-    "verified_limitation",
     "provenance_tier",
-    "provenance_anchor",
-    "verbatim_quote"
+    "status",
+    "included"
   ],
   "properties": {
     "canonical_id": {
@@ -37,12 +22,18 @@ Use these strict JSON schemas inside `crucis-evidence-extractor` subagent prompt
     },
     "status": {
       "type": "string",
-      "enum": ["ok", "not_run"],
+      "enum": [
+        "ok",
+        "not_run"
+      ],
       "description": "'ok' when screening/extraction completed; 'not_run' (with failure_reason) if the unpacked source was missing or unreadable."
     },
     "included": {
-      "type": "boolean",
-      "description": "True iff the paper satisfies all pre-registered inclusion criteria and none of the exclusion criteria."
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Boolean after successful screening. Use null when status is not_run."
     },
     "exclusion_reason": {
       "type": "string",
@@ -98,7 +89,12 @@ Use these strict JSON schemas inside `crucis-evidence-extractor` subagent prompt
     },
     "provenance_tier": {
       "type": "string",
-      "enum": ["latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only"]
+      "enum": [
+        "latex_source",
+        "oa_pdf_fulltext",
+        "abstract_only",
+        "metadata_only"
+      ]
     },
     "provenance_anchor": {
       "type": "string",
@@ -107,8 +103,58 @@ Use these strict JSON schemas inside `crucis-evidence-extractor` subagent prompt
     "verbatim_quote": {
       "type": "string",
       "description": "Required non-empty 1-2 verbatim sentences from unpacked source text when included is true; '' when included is false."
+    },
+    "failure_reason": {
+      "type": "string",
+      "minLength": 1
     }
-  }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "canonical_id",
+        "status",
+        "included",
+        "exclusion_reason",
+        "citation_label",
+        "method_family",
+        "problem_regime",
+        "core_mechanism",
+        "key_assumptions",
+        "datasets_and_scale",
+        "underlying_cohort_id",
+        "intervention_axis",
+        "split_and_inference_unit",
+        "primary_metric_delta",
+        "compute_or_complexity",
+        "verified_limitation",
+        "provenance_tier",
+        "provenance_anchor",
+        "verbatim_quote"
+      ],
+      "properties": {
+        "status": {
+          "const": "ok"
+        },
+        "included": {
+          "type": "boolean"
+        }
+      }
+    },
+    {
+      "required": [
+        "failure_reason"
+      ],
+      "properties": {
+        "status": {
+          "const": "not_run"
+        },
+        "included": {
+          "type": "null"
+        }
+      }
+    }
+  ]
 }
 ```
 

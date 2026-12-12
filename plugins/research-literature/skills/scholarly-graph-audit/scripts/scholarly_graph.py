@@ -21,17 +21,18 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime
+import difflib
 import gzip
 import hashlib
 import html
 import io
+import itertools
 import json
 import logging
 import math
 import os
 import pathlib
 import re
-import shutil
 import sqlite3
 import sys
 import tarfile
@@ -174,13 +175,13 @@ class CachedHttpClient:
         self.s2_throttled = False
 
         mailto = os.environ.get("CROSSREF_MAILTO") or os.environ.get("USER_EMAIL") or ""
-        ua = "CrucisScholarlyGraph/1.0.0 (Antigravity"
+        ua = "CrucisScholarlyGraph/1.0.1 (Antigravity"
         if mailto:
             ua += f"; mailto:{mailto}"
         ua += ")"
         self.client = httpx.Client(
             timeout=30.0,
-            follow_redirects=True,
+            follow_redirects=False,
             headers={"User-Agent": ua},
         )
 
@@ -236,14 +237,14 @@ class CachedHttpClient:
         """Applies optional S2 / OpenAlex API keys and polite pacing intervals."""
         req_headers = dict(headers or {})
         out_params = dict(params) if params is not None else None
-        if "semanticscholar.org" in host:
+        if host == "api.semanticscholar.org":
             s2_key = os.environ.get("S2_API_KEY") or os.environ.get("SEMANTIC_SCHOLAR_API_KEY")
             if s2_key:
                 req_headers["x-api-key"] = s2_key
                 min_interval = max(min_interval, 0.35)
             else:
                 min_interval = max(min_interval, 0.95)
-        elif "openalex.org" in host:
+        elif host == "api.openalex.org":
             oa_key = os.environ.get("OPENALEX_API_KEY")
             if oa_key:
                 out_params = dict(out_params or {})
@@ -268,7 +269,7 @@ class CachedHttpClient:
             return cached_val
 
         host = urllib.parse.urlparse(url).netloc
-        if "semanticscholar.org" in host and self.s2_throttled:
+        if host == "api.semanticscholar.org" and self.s2_throttled:
             return None
         params, req_headers, min_interval = self._prepare_host_auth(host, params, headers, min_interval)
 
@@ -309,7 +310,7 @@ class CachedHttpClient:
                     retry_after = float(resp.headers.get("Retry-After", 2.0 * (attempt + 1)))
                 except ValueError:
                     retry_after = 2.0 * (attempt + 1)
-                if "semanticscholar.org" in host and resp.status_code == 429 and attempt >= 1:
+                if host == "api.semanticscholar.org" and resp.status_code == 429 and attempt >= 1:
                     logger.warning("Semantic Scholar returned 429; activating OpenAlex + Crossref fallback.")
                     self.s2_throttled = True
                     return None
@@ -542,7 +543,7 @@ def normalize_title(title: str) -> str:
     for uni, name in greek_map.items():
         cleaned = cleaned.replace(uni, name)
     folded = _fold_diacritics_to_ascii(cleaned)
-    cjk_spaced = re.sub(r"([\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af])", r" \1 ", folded)
+    cjk_spaced = re.sub(r"([\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af])", r" \1 ", folded)
     norm = re.sub(r"[^\w]+", " ", cjk_spaced.lower(), flags=re.UNICODE).replace("_", " ")
     return re.sub(r"\s+", " ", norm).strip()
 
@@ -556,7 +557,12 @@ def extract_author_surnames(authors_raw: str | list[str]) -> set[str]:
     surnames: set[str] = set()
     for p in parts:
         folded_p = _fold_diacritics_to_ascii(p)
-        if "," in folded_p:
+        if re.fullmatch(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af\s,]+", folded_p):
+            # Keep the family name first even when a provider inserts a space.
+            sur = re.split(r"[,\s]+", folded_p.strip())[0]
+            if sur == folded_p.strip():
+                sur = sur[:1]
+        elif "," in folded_p:
             sur = folded_p.split(",", 1)[0].strip()
         else:
             toks = folded_p.split()
@@ -568,14 +574,28 @@ def extract_author_surnames(authors_raw: str | list[str]) -> set[str]:
     return surnames
 
 
+_CJK_CHAR = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+
+
+def _title_features(words: list[str]) -> Counter[str]:
+    """Retains word unigrams and adjacent CJK character pairs, including multiplicity."""
+    pairs = [a + b for a, b in itertools.pairwise(words) if _CJK_CHAR.fullmatch(a) and _CJK_CHAR.fullmatch(b)]
+    # Weight each ordered pair twice so opposite directions sharing the same
+    # individual characters have less than half overlap.
+    return Counter(words + pairs + pairs)
+
+
 def title_similarity(t1: str, t2: str) -> float:
-    w1 = set(normalize_title(t1).split())
-    w2 = set(normalize_title(t2).split())
-    if not w1 or not w2:
+    """Compares ordinary title words and order-sensitive CJK title fragments."""
+    left, right = normalize_title(t1).split(), normalize_title(t2).split()
+    if not left or not right:
         return 0.0
-    inter = len(w1 & w2)
-    union = len(w1 | w2)
-    return inter / union if union else 0.0
+    if any(_CJK_CHAR.search(w) for w in left + right):
+        if max(len(left), len(right)) <= 2:
+            return difflib.SequenceMatcher(None, left, right, autojunk=False).ratio()
+        a, b = _title_features(left), _title_features(right)
+        return sum((a & b).values()) / sum((a | b).values())
+    return len(set(left) & set(right)) / len(set(left) | set(right))
 
 
 def canonical_key(paper: dict[str, Any]) -> str:
@@ -617,6 +637,7 @@ def from_s2_paper(data: dict[str, Any]) -> dict[str, Any]:
         "s2_id": data.get("paperId"),
         "openalex_id": None,
         "pmid": ext.get("PubMed"),
+        "pmcid": ext.get("PubMedCentral"),
         "citation_count": int(data["citationCount"]) if data.get("citationCount") is not None else None,
         "influential_citation_count": data.get("influentialCitationCount") or 0,
         "is_retracted": False,
@@ -704,9 +725,11 @@ def from_openalex_work(work: dict[str, Any]) -> dict[str, Any]:
         "s2_id": None,
         "openalex_id": oa_id,
         "pmid": pmid,
+        "pmcid": str(ids.get("pmcid") or "").strip("/").split("/")[-1] or None,
         "citation_count": int(work["cited_by_count"]) if work.get("cited_by_count") is not None else None,
         "influential_citation_count": 0,
         "is_retracted": bool(work.get("is_retracted")),
+        "openalex_retraction_checked": isinstance(work.get("is_retracted"), bool),
         "tldr": None,
         "abstract": reconstruct_openalex_abstract(work.get("abstract_inverted_index")),
         "oa_pdf_url": oa_url,
@@ -759,31 +782,43 @@ def detect_backfile_true_year(
         doi_low.startswith(_KNOWN_BACKFILE_PUBLISHER_PREFIXES)
         and input_year
         and resolved_year
-        and 1850 <= input_year < 2000
+        and 1900 <= input_year < 2000
         and 1997 <= resolved_year <= 2016
-        and resolved_year >= input_year + 8
+        and 8 <= resolved_year - input_year <= 50
     ):
         return input_year
     return None
 
 
+def _strong_ids(record: Mapping[str, Any]) -> dict[str, str]:
+    """Normalizes same-namespace IDs while preserving case-sensitive forum identifiers."""
+    identifiers = {}
+    for key in ("doi", "arxiv_id", "pmid", "pmcid", "openalex_id", "s2_id", "openreview_id"):
+        value = str(record.get(key) or "").strip()
+        if not value:
+            continue
+        if key == "arxiv_id":
+            value = _base_arxiv_token(value)
+        elif key == "doi":
+            value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:)", "", value, flags=re.IGNORECASE)
+        if value:
+            identifiers[key] = value if key == "openreview_id" else value.lower()
+    return identifiers
+
+
 def _records_represent_same_work(base: Mapping[str, Any], extra: Mapping[str, Any]) -> bool:
-    """Blocks cross-paper chimera merges when explicit IDs, authors, or years conflict."""
-    ax_a = re.sub(r"v\d+$", "", str(base.get("arxiv_id") or "").strip().lower())
-    ax_b = re.sub(r"v\d+$", "", str(extra.get("arxiv_id") or "").strip().lower())
-    if ax_a and ax_b and ax_a != ax_b:
-        return False
-    doi_a = str(base.get("doi") or "").strip().lower()
-    doi_b = str(extra.get("doi") or "").strip().lower()
-    if (
-        doi_a
-        and doi_b
-        and doi_a != doi_b
-        and not is_preprint_doi(doi_a)
-        and not is_preprint_doi(doi_b)
-        and not is_print_shell_doi(doi_a)
-        and not is_print_shell_doi(doi_b)
-    ):
+    """Requires shared identifiers or positive title evidence plus compatible metadata."""
+    left, right = _strong_ids(base), _strong_ids(extra)
+    shared = False
+    for key in left.keys() & right.keys():
+        a, b = left[key], right[key]
+        if a == b:
+            shared = True
+        elif key == "doi" and any(is_preprint_doi(d) or is_print_shell_doi(d) for d in (a, b)):
+            continue
+        else:
+            return False
+    if not shared and title_similarity(str(base.get("title") or ""), str(extra.get("title") or "")) < 0.75:
         return False
     sur_a = extract_author_surnames(list(base.get("authors") or []))
     sur_b = extract_author_surnames(list(extra.get("authors") or []))
@@ -811,7 +846,7 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
         and (extra_cit or 0) < 0.4 * (base_cit or 0)
     )
     upgrading_to_pub = bool(extra.get("is_published_venue") and not merged.get("is_published_venue"))
-    for k in ("s2_id", "openalex_id", "doi", "arxiv_id", "pmid", "tldr", "abstract", "oa_pdf_url", "url"):
+    for k in ("s2_id", "openalex_id", "doi", "arxiv_id", "pmid", "pmcid", "openreview_id", "tldr", "abstract", "oa_pdf_url", "url"):
         if k in ("doi", "url") and skip_shell_doi:
             continue
         if not merged.get(k) and extra.get(k):
@@ -845,6 +880,8 @@ def merge_paper_records(base: dict[str, Any], extra: dict[str, Any]) -> dict[str
         extra.get("influential_citation_count") or 0,
     )
     merged["is_retracted"] = bool(merged.get("is_retracted") or extra.get("is_retracted"))
+    if extra.get("openalex_retraction_checked"):
+        merged["openalex_retraction_checked"] = True
     if merged.get("is_rejected_submission") or extra.get("is_rejected_submission"):
         merged["is_rejected_submission"] = True
     for list_key in ("referenced_works", "related_works"):
@@ -1122,6 +1159,7 @@ def _resolve_openreview_upgrade(
         is_desk_or_rej = "desk reject" in vlow or ("reject" in vlow and not is_withdrawn)
         or_rec = {
             "title": str(ntitle).strip(),
+            "openreview_id": fid,
             "authors": [str(a) for a in nauthors] if isinstance(nauthors, list) else [],
             "year": int(ym.group(1)) if ym else None,
             "venue": str(nvenue).strip(),
@@ -1501,17 +1539,27 @@ def build_lineage_graph(
 ) -> dict[str, Any]:
     """Builds a ResearchRabbit/Litmaps-style lineage graph from positive/negative seeds."""
     seeds: list[dict[str, Any]] = []
+    unresolved_seeds: list[str] = []
+    unresolved_negatives: list[str] = []
     seen_keys: set[str] = set()
     for raw in seed_inputs:
         rec = resolve_paper(http, raw)
-        if rec and rec["canonical_id"] not in seen_keys:
+        if not rec:
+            unresolved_seeds.append(raw)
+        elif rec["canonical_id"] not in seen_keys:
             rec["role"] = "seed"
             seeds.append(rec)
             seen_keys.add(rec["canonical_id"])
     if not seeds:
         raise RuntimeError("Could not resolve any seed papers. Check the provided IDs or titles.")
 
-    negatives = [r for raw in negative_inputs for r in [resolve_paper(http, raw)] if r]
+    negatives = []
+    for raw in negative_inputs:
+        rec = resolve_paper(http, raw)
+        if rec:
+            negatives.append(rec)
+        else:
+            unresolved_negatives.append(raw)
     nodes_by_key: dict[str, dict[str, Any]] = {s["canonical_id"]: s for s in seeds}
     edges: list[dict[str, Any]] = []
 
@@ -1537,6 +1585,8 @@ def build_lineage_graph(
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "summary": {
             "seed_count": len(seeds),
+            "unresolved_seeds": unresolved_seeds,
+            "unresolved_negatives": unresolved_negatives,
             "ancestor_count": len(ancestors),
             "frontier_count": len(frontier),
             "semantic_sibling_count": len(siblings),
@@ -1613,14 +1663,8 @@ def _sample_arxiv_tex_citers_fallback(
             continue
         sampled_tex += 1
         try:
-            tex_res = extract_tex_citations(http, c_ax, None, None)
-            src_dir = pathlib.Path(tex_res["source_dir"])
-            target_keys = _match_target_bib_keys(target, parse_bib_and_bbl(src_dir))
-            if not target_keys:
-                continue
-            matched_sents = [
-                ctx for ctx in (tex_res.get("contexts") or []) if target_keys & set(ctx.get("cite_keys") or [])
-            ]
+            tex_res = extract_tex_citations(http, c_ax, None, None, target=target)
+            matched_sents = tex_res["contexts"]
             if matched_sents:
                 entry_cues_fb: set[str] = set()
                 ann_ctx_fb = []
@@ -1747,7 +1791,7 @@ def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing:
         if target.get("doi")
         else {"found": False, "updates": [], "is_retracted": False, "has_correction": False}
     )
-    retraction_checked = bool(crossref_status.get("found") or target.get("openalex_id"))
+    retraction_checked = bool(crossref_status.get("found") or target.get("openalex_retraction_checked"))
     is_retracted = bool(target.get("is_retracted") or crossref_status.get("is_retracted"))
     has_correction = bool(crossref_status.get("has_correction"))
 
@@ -1776,7 +1820,9 @@ def audit_paper_citations(http: CachedHttpClient, target_input: str, max_citing:
         "integrity_status": {
             "is_retracted": is_retracted,
             "retraction_checked": retraction_checked,
+            "warnings": [] if retraction_checked else ["RETRACTION_NOT_CHECKED"],
             "crossref_resolved": bool(crossref_status.get("found")),
+            "openalex_retraction_checked": bool(target.get("openalex_retraction_checked")),
             "has_correction_or_concern": has_correction,
             "published_venue_found": target.get("is_published_venue"),
             "crossref_updates": crossref_status.get("updates", []),
@@ -1821,7 +1867,8 @@ def safe_extract_tar_bytes(raw_bytes: bytes, dest_dir: pathlib.Path) -> list[pat
     if not raw_bytes or len(raw_bytes) > MAX_TAR_TOTAL_BYTES or raw_bytes.lstrip()[:5] == b"%PDF-":
         return []
     dest_root = dest_dir.resolve()
-    shutil.rmtree(dest_root, ignore_errors=True)
+    if dest_dir.is_symlink() or (dest_root.is_dir() and any(dest_root.iterdir())):
+        raise ValueError("TeX extraction requires an empty, non-symlink directory")
     dest_root.mkdir(parents=True, exist_ok=True)
     extracted: list[pathlib.Path] = []
     total_written = 0
@@ -1933,49 +1980,33 @@ def _open_tex_source_dir(
     if not arxiv_id:
         raise ValueError("Provide either --arxiv or --tex-dir")
     clean_ax = _normalize_arxiv_bundle_id(arxiv_id)
-    if not http.use_cache:
-        raw = http.request_bytes(f"https://arxiv.org/e-print/{clean_ax}", min_interval=1.5)
-        if not raw:
-            raise RuntimeError(f"Failed to download arXiv source bundle for {clean_ax}")
-        with tempfile.TemporaryDirectory(prefix="crucis_arxiv_tex_") as tmp_dir:
-            eph_dir = pathlib.Path(tmp_dir).resolve()
-            safe_extract_tar_bytes(raw, eph_dir)
-            yield eph_dir, f"ephemeral://arxiv/{clean_ax}"
-        return
-    cache_base = ARXIV_SRC_CACHE.resolve()
-    src_dir = (cache_base / clean_ax.replace("/", "_")).resolve()
-    if src_dir == cache_base or not src_dir.is_relative_to(cache_base):
-        raise ValueError(f"Unsafe arXiv cache path for {arxiv_id!r}")
-    if not any(src_dir.rglob("*.tex")):
-        raw = http.request_bytes(f"https://arxiv.org/e-print/{clean_ax}", min_interval=1.5)
-        if not raw:
-            raise RuntimeError(f"Failed to download arXiv source bundle for {clean_ax}")
-        safe_extract_tar_bytes(raw, src_dir)
-    yield src_dir, str(src_dir)
-
-
-def _resolve_tex_source_dir(
-    http: CachedHttpClient, arxiv_id: str | None, tex_dir_arg: str | None
-) -> pathlib.Path:
-    """Resolves a local `--tex-dir` or downloads/caches a validated `--arxiv` bundle safely."""
-    if tex_dir_arg:
-        src_dir = pathlib.Path(tex_dir_arg).expanduser().resolve()
-        if not src_dir.exists():
-            raise FileNotFoundError(f"TeX directory not found: {src_dir}")
-        return src_dir
-    if not arxiv_id:
-        raise ValueError("Provide either --arxiv or --tex-dir")
-    clean_ax = _normalize_arxiv_bundle_id(arxiv_id)
-    cache_base = ARXIV_SRC_CACHE.resolve()
-    src_dir = (cache_base / clean_ax.replace("/", "_")).resolve()
-    if src_dir == cache_base or not src_dir.is_relative_to(cache_base):
-        raise ValueError(f"Unsafe arXiv cache path for {arxiv_id!r}")
-    if (not http.use_cache) or not any(src_dir.rglob("*.tex")):
-        raw = http.request_bytes(f"https://arxiv.org/e-print/{clean_ax}", min_interval=1.5)
-        if not raw:
-            raise RuntimeError(f"Failed to download arXiv source bundle for {clean_ax}")
-        safe_extract_tar_bytes(raw, src_dir)
-    return src_dir
+    cached = ARXIV_SRC_CACHE / clean_ax.replace("/", "_")
+    marker = cached / ".complete"
+    if http.use_cache:
+        if cached.is_symlink():
+            raise ValueError(f"Unsafe arXiv cache path for {arxiv_id!r}")
+        if marker.is_file() and any(cached.rglob("*.tex")):
+            yield cached, str(cached)
+            return
+    raw = http.request_bytes(f"https://arxiv.org/e-print/{clean_ax}", min_interval=1.5)
+    if not raw:
+        raise RuntimeError(f"Failed to download arXiv source bundle for {clean_ax}")
+    if http.use_cache:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix="crucis_arxiv_tex_", dir=cached.parent if http.use_cache else None
+    ) as tmp_dir:
+        stage = pathlib.Path(tmp_dir) / "source"
+        files = safe_extract_tar_bytes(raw, stage)
+        if not any(path.suffix.lower() == ".tex" for path in files):
+            raise RuntimeError(f"No usable TeX bundle extracted for {clean_ax}")
+        if http.use_cache and not cached.exists():
+            (stage / ".complete").write_text(clean_ax, encoding="utf-8")
+            stage.rename(cached)
+            yield cached, str(cached)
+        else:
+            # Never overwrite an unmarked, partial or legacy extraction.
+            yield stage, f"ephemeral://arxiv/{clean_ax}"
 
 
 def extract_tex_citations(
@@ -1983,6 +2014,8 @@ def extract_tex_citations(
     arxiv_id: str | None,
     tex_dir_arg: str | None,
     filter_query: str | None = None,
+    *,
+    target: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extracts verbatim `\\cite*{}` sentences and resolved keys from arXiv or local LaTeX."""
     sec_re = re.compile(r"\\(?:section|subsection|subsubsection)\*?\{([^}]+)\}")
@@ -1990,6 +2023,7 @@ def extract_tex_citations(
     q_low = filter_query.lower() if filter_query else None
     with _open_tex_source_dir(http, arxiv_id, tex_dir_arg) as (src_dir, source_label):
         bib_map = parse_bib_and_bbl(src_dir)
+        target_keys = _match_target_bib_keys(target, bib_map) if target is not None else None
         for tex_path in sorted(src_dir.rglob("*.tex")):
             joined = _strip_tex_line_comments(tex_path.read_text(encoding="utf-8", errors="ignore"))
             curr_sec_tracker = "Introduction / Main"
@@ -2002,7 +2036,7 @@ def extract_tex_citations(
                 sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z\\])", re.sub(r"\s+", " ", para).strip())
                 for sent in sentences:
                     keys = _extract_cite_keys_from_tex(sent)
-                    if not keys:
+                    if not keys or (target_keys is not None and target_keys.isdisjoint(keys)):
                         continue
                     resolved_refs = {k: bib_map.get(k, k) for k in keys}
                     haystack = (sent + " " + " ".join(resolved_refs.values())).lower()
@@ -2329,6 +2363,19 @@ def _venue_content_tokens(venue: str) -> set[str]:
     return set(toks)
 
 
+def _machine_learning_venue(venue: str) -> str | None:
+    """Disambiguates three venues that lose their distinctions after stopword removal."""
+    name = normalize_title(venue)
+    for key, pattern in (
+        ("icml", r"\bicml\b|\binternational conference on machine learning\b"),
+        ("jmlr", r"\bjmlr\b|\b(?:journal|j) (?:of )?machine learning research\b"),
+        ("tmlr", r"\btmlr\b|\b(?:transactions|trans) (?:on )?machine learning research\b"),
+    ):
+        if re.search(pattern, name):
+            return key
+    return None
+
+
 def _venues_are_compatible(
     orig_venue: str,
     resolved_venue: str,
@@ -2343,6 +2390,10 @@ def _venues_are_compatible(
         return False
     if not resolved_venue.strip():
         return orig_type in _PRESERVED_BIB_TYPES
+    orig_ml = _machine_learning_venue(clean_orig)
+    resolved_ml = _machine_learning_venue(resolved_venue)
+    if orig_ml or resolved_ml:
+        return orig_ml == resolved_ml
     orig_toks = _venue_content_tokens(clean_orig)
     res_toks = _venue_content_tokens(resolved_venue)
     if not orig_toks or not res_toks:
@@ -2479,14 +2530,14 @@ def _verify_secondary_eprint(
 ) -> str | None:
     """Verifies `explicit_eprint` when `resolved` was fetched primarily via `explicit_doi`."""
     res_ax = str(resolved.get("arxiv_id") or "")
-    if res_ax and _base_arxiv_token(res_ax) == _base_arxiv_token(explicit_eprint):
-        return None
+    if res_ax:
+        if _base_arxiv_token(res_ax) == _base_arxiv_token(explicit_eprint):
+            return None
+        return f"Conflicting arXiv ID ({res_ax})"
     ep_res = resolve_paper(http, explicit_eprint)
     if ep_res is None or not _is_usable_resolved_work(ep_res):
         return f"UNRESOLVED_OR_404_EPRINT ({explicit_eprint})"
-    if _records_represent_same_work(resolved, ep_res) or (
-        title_similarity(str(resolved.get("title") or ""), str(ep_res.get("title") or "")) >= 0.75
-    ):
+    if _records_represent_same_work(resolved, ep_res):
         return None
     return str(ep_res.get("title") or "unrelated eprint")
 
@@ -2584,7 +2635,12 @@ def _classify_bib_entry_status(
 
     eff_res_yr = int(resolved["year"]) if resolved.get("year") else None
     year_gap_ok = True
-    if malformed_year:
+    if malformed_year or (in_yr_int is not None and in_yr_int < 1900 and (
+        _machine_learning_venue(res_venue) or re.search(
+            r"\b(?:neurips|nips|iclr|cvpr|iccv|eccv|acl|emnlp|aaai|ijcai|computer science|"
+            r"neural information processing systems|learning representations)\b", res_venue, re.IGNORECASE
+        )
+    )):
         year_gap_ok = False
     elif in_yr_int is not None and eff_res_yr is not None:
         if orig_was_preprint and res_is_pub:
@@ -2627,7 +2683,7 @@ def _check_bib_author_alignment(
     res_all_tokens = set(normalize_title(res_name_blob).split()) | set(
         normalize_title(_fold_diacritics_to_ascii(res_name_blob)).split()
     )
-    allowed_surnames = res_surnames | res_all_tokens
+    allowed_surnames = res_surnames | {t for t in res_all_tokens if not _CJK_CHAR.search(t)}
     if not in_surnames or not allowed_surnames:
         author_mismatch = False
     elif len(resolved_authors) >= 50:
@@ -2681,7 +2737,7 @@ def _audit_single_bib_entry(
 
     cr = check_crossref_integrity(http, resolved["doi"]) if resolved.get("doi") else {}
     is_ret = bool(resolved.get("is_retracted") or cr.get("is_retracted"))
-    retraction_checked = bool(cr.get("found") or resolved.get("openalex_id"))
+    retraction_checked = bool(cr.get("found") or resolved.get("openalex_retraction_checked"))
     status, backfile_conflict = _classify_bib_entry_status(
         entry, resolved, is_ret, (doi_misdirected_title, eprint_misdirected_title), author_mismatch, truncated_authors
     )
@@ -2703,6 +2759,9 @@ def _audit_single_bib_entry(
         "status": status,
         "exported_to_verified_bib": export_ok,
         "retraction_checked": retraction_checked,
+        "warnings": [] if retraction_checked else ["RETRACTION_NOT_CHECKED"],
+        "crossref_resolved": bool(cr.get("found")),
+        "openalex_retraction_checked": bool(resolved.get("openalex_retraction_checked")),
         "doi_misdirected_to_title": doi_misdirected_title,
         "eprint_misdirected_to_title": eprint_misdirected_title,
         "truncated_author_list": truncated_authors,
@@ -2838,24 +2897,16 @@ def verify_bibliography(
     manuscript_check = _build_manuscript_cite_check(
         tex_target, items_to_check, exported_keys, duplicate_work_keys, duplicate_bib_keys
     )
-    blocking_statuses = {
-        "UNVERIFIED_HALLUCINATION_RISK",
-        "RETRACTED_OR_WITHDRAWN",
-        "DOI_TARGET_MISMATCH",
-        "EPRINT_TARGET_MISMATCH",
-        "METADATA_AUTHOR_MISMATCH",
-        "METADATA_YEAR_MISMATCH",
-        "METADATA_VENUE_MISMATCH",
-    }
     has_blocking = (
         len(items_to_check) == 0
         or bool(bib_parse_errors)
         or bool(duplicate_bib_keys)
-        or any(counts.get(st, 0) > 0 for st in blocking_statuses)
+        or any(st not in _EXPORTABLE_BIB_STATUSES for st in counts)
         or bool(manuscript_check and manuscript_check["unverified_or_excluded_cite_keys_in_tex"])
     )
     return {
         "clean": not has_blocking,
+        "retraction_unchecked_keys": [r["key"] for r in results if r.get("retraction_checked") is False],
         "bib_parse_errors": bib_parse_errors,
         "summary_counts": dict(counts),
         "total_checked": len(items_to_check),
@@ -2884,7 +2935,7 @@ def write_or_print(payload: dict[str, Any], output_path: str | None) -> None:
         sys.stdout.write(formatted + "\n")
 
 
-def _build_cli_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     """Builds top-level CLI parser with 5 subcommands."""
     parser = argparse.ArgumentParser(
         description="Open-stack scholarly graph, citation stance/retraction audit, and .bib verifier."
@@ -2923,14 +2974,29 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_bib_paths(args: argparse.Namespace) -> None:
+    """Refuses direct, symlink and hard-link aliases before making any requests."""
+    inputs = [pathlib.Path(p).expanduser() for p in (args.bib, args.tex_dir) if p]
+    for name in (args.output_bib, args.report):
+        if not name:
+            continue
+        output = pathlib.Path(name).expanduser()
+        for src in inputs:
+            if output.resolve() == src.resolve() or (src.exists() and output.exists() and src.samefile(output)):
+                raise ValueError(f"BibTeX inputs and outputs must be distinct: {src} and {output}")
+        inputs.append(output)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
-    parser = _build_cli_parser()
+    parser = build_parser()
     args = parser.parse_args(argv)
     if args.cmd == "bib-verify" and not args.bib and not args.ids:
         parser.error("Provide --bib <file.bib> and/or --ids <id1 ...>")
 
     try:
+        if args.cmd == "bib-verify":
+            _check_bib_paths(args)
         with CachedHttpClient(use_cache=not args.no_cache) as http:
             if args.cmd == "resolve":
                 resolved = []
@@ -2940,7 +3006,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         r.pop("referenced_works", None)
                         r.pop("related_works", None)
                     resolved.append({"input": q, "resolved": r})
-                write_or_print({"results": resolved}, args.output)
+                unresolved = [row["input"] for row in resolved if row["resolved"] is None]
+                write_or_print({"results": resolved, "unresolved_inputs": unresolved}, args.output)
                 return 0
 
             if args.cmd == "lineage":
@@ -2972,14 +3039,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             rep = verify_bibliography(http, args.bib, args.ids, tex_target=args.tex_dir)
             strict_fail = bool(args.strict and not rep["clean"])
-            if args.output_bib:
+            if rep.get("retraction_unchecked_keys"):
+                logger.warning("Retraction status not checked for %d entries", len(rep["retraction_unchecked_keys"]))
+            if args.output_bib and not strict_fail:
                 out_b = pathlib.Path(args.output_bib).expanduser()
                 out_b.parent.mkdir(parents=True, exist_ok=True)
                 out_b.write_text(rep["verified_bibtex_bundle"], encoding="utf-8")
                 logger.info("Wrote verified BibTeX to %s", out_b)
             write_or_print(rep, args.report)
             return 1 if strict_fail else 0
-    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
 

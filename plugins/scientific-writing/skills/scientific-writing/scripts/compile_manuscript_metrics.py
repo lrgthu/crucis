@@ -65,6 +65,7 @@ _PRESCRIPTIVE_ARCHETYPES = frozenset({
 _DIAGNOSTIC_ARCHETYPES = frozenset({
     "diagnostic_refutation",
     "scaling_or_boundary_law",
+    "scaling_law_or_boundary",
 })
 _VALID_IDEA_ARCHETYPES = _PRESCRIPTIVE_ARCHETYPES | _DIAGNOSTIC_ARCHETYPES | {"benchmark_audit"}
 
@@ -74,7 +75,8 @@ _BASELINE_STOPWORDS = frozenset({
     "baseline", "baselines", "model", "models", "method", "methods", "budget",
     "compute", "iso", "fp16", "bf16", "fp32", "inference", "training",
     "standard", "simple", "uniform", "fixed", "same", "equal", "versus",
-    "eviction", "quantization", "heavy", "hitter", "hitters", "cache", "rescaled",
+    "eviction", "quantization", "heavy-hitter", "heavy", "hitter", "hitters", "cache", "rescaled",
+    "kv", "attention", "network", "networks", "layer", "layers", "score", "scores",
     "at", "in", "on", "to", "of", "by", "or", "vs",
 })
 
@@ -102,15 +104,16 @@ class UnitDecomposition:
     pooled_weighted: float
     weight_covariance_shift: float
     positive_fraction: float
-    loco_min_pooled: float
-    loco_max_pooled: float
+    loco_min_pooled: float | None
+    loco_max_pooled: float | None
     pooled_vs_macro_sign_flip: bool
-    loco_sign_flip: bool
+    loco_sign_flip: bool | None
     diagnosis: str
-    loco_min_macro: float = 0.0
-    loco_max_macro: float = 0.0
-    pooled_loco_sign_flip: bool = False
-    macro_loco_sign_flip: bool = False
+    loco_status: str = "computed"
+    loco_min_macro: float | None = None
+    loco_max_macro: float | None = None
+    pooled_loco_sign_flip: bool | None = False
+    macro_loco_sign_flip: bool | None = False
 
 
 def _fail_registry(msg: str) -> NoReturn:
@@ -139,12 +142,12 @@ def _require_bool(val: Any, label: str) -> bool:
 
 
 def _compute_loco_bounds(
-    deltas: Sequence[float], raw_weights: Sequence[float], fallback: float
-) -> tuple[float, float]:
+    deltas: Sequence[float], raw_weights: Sequence[float]
+) -> tuple[float | None, float | None]:
     """Computes min/max leave-one-unit-out weighted means with per-subset rescaling."""
     count = len(deltas)
     if count <= 1:
-        return (fallback, fallback)
+        return None, None
     loco_vals: list[float] = []
     for drop_idx in range(count):
         rem_w_list = [raw_weights[i] for i in range(count) if i != drop_idx]
@@ -158,8 +161,6 @@ def _compute_loco_bounds(
             continue
         val = sum((w / sub_tot_w) * d for w, d in zip(sub_scaled_w, rem_d_list))
         loco_vals.append(val)
-    if not loco_vals:
-        return (fallback, fallback)
     return (min(loco_vals), max(loco_vals))
 
 
@@ -190,10 +191,10 @@ def decompose_unit_effects(
     pooled = sum(w * d for w, d in zip(norm_w, deltas))
     cov_shift = pooled - macro
     pos_frac = sum(1 for d in deltas if d > 0.0) / count
-    loco_lo, loco_hi = _compute_loco_bounds(deltas, raw_w, pooled)
-    macro_loco_lo, macro_loco_hi = _compute_loco_bounds(deltas, [1.0] * count, macro)
+    loco_lo, loco_hi = _compute_loco_bounds(deltas, raw_w)
+    macro_loco_lo, macro_loco_hi = _compute_loco_bounds(deltas, [1.0] * count)
     if not all(
-        math.isfinite(v)
+        v is None or math.isfinite(v)
         for v in (macro, pooled, cov_shift, loco_lo, loco_hi, macro_loco_lo, macro_loco_hi)
     ):
         _fail_registry("Derived unit decomposition overflowed to non-finite float.")
@@ -202,16 +203,17 @@ def decompose_unit_effects(
     sign_flip = (pooled > deadband and macro < -deadband) or (
         pooled < -deadband and macro > deadband
     )
-    pooled_loco_flip = (pooled > deadband and loco_lo <= 0.0) or (
-        pooled < -deadband and loco_hi >= 0.0
+    pooled_loco_flip = loco_lo is not None and loco_hi is not None and (
+        (pooled > deadband and loco_lo <= 0.0) or (pooled < -deadband and loco_hi >= 0.0)
     )
-    macro_loco_flip = (macro > deadband and macro_loco_lo <= 0.0) or (
-        macro < -deadband and macro_loco_hi >= 0.0
+    macro_loco_flip = macro_loco_lo is not None and macro_loco_hi is not None and (
+        (macro > deadband and macro_loco_lo <= 0.0) or (macro < -deadband and macro_loco_hi >= 0.0)
     )
     loco_flip = pooled_loco_flip or macro_loco_flip
     diagnosis = _classify_decomposition(sign_flip, loco_flip, pos_frac)
     return UnitDecomposition(
         num_units=count,
+        loco_status="insufficient_units" if count < 2 else "computed",
         macro_mean=macro,
         pooled_weighted=pooled,
         weight_covariance_shift=cov_shift,
@@ -219,12 +221,12 @@ def decompose_unit_effects(
         loco_min_pooled=loco_lo,
         loco_max_pooled=loco_hi,
         pooled_vs_macro_sign_flip=sign_flip,
-        loco_sign_flip=loco_flip,
-        diagnosis=diagnosis,
+        loco_sign_flip=loco_flip if count > 1 else None,
+        diagnosis=diagnosis if count > 1 else "insufficient_units",
         loco_min_macro=macro_loco_lo,
         loco_max_macro=macro_loco_hi,
-        pooled_loco_sign_flip=pooled_loco_flip,
-        macro_loco_sign_flip=macro_loco_flip,
+        pooled_loco_sign_flip=pooled_loco_flip if count > 1 else None,
+        macro_loco_sign_flip=macro_loco_flip if count > 1 else None,
     )
 
 
@@ -378,7 +380,7 @@ def _evaluate_metric_entry(
         raise ValueError(
             f"Metric {mid!r} cohort_id {m_cohort!r} contradicts protocol {pid!r} cohort_id {p_cohort!r}."
         )
-    cohort_id = m_cohort or p_cohort
+    cohort_id = m_cohort or p_cohort or str(p_meta.get("dataset") or "").strip()
     if not cohort_id:
         raise ValueError(f"Metric {mid!r} (protocol {pid!r}) lacks a cohort_id.")
 
@@ -412,6 +414,9 @@ def _evaluate_metric_entry(
         "ci95_lo": ci_lo,
         "ci95_hi": ci_hi,
         "unit_deltas": unit_deltas,
+        "unit_weights": list(unit_weights) if unit_weights is not None else None,
+        "macro_mean": decomp.macro_mean if decomp is not None else None,
+        "pooled_mean": decomp.pooled_weighted if decomp is not None else None,
         "decomposition": dataclasses.asdict(decomp) if decomp is not None else None,
         **_extract_floor_and_scale_meta(entry, mid),
     }
@@ -540,25 +545,18 @@ def _audit_floor_and_genre_gates(
     """Checks analytical random / 0-param floors and unverified primary benchmarks."""
     mid, val, hib = str(m_out["id"]), float(m_out["value"]), bool(m_out["higher_is_better"])
     is_presc, is_prim = (paper_genre == "prescriptive_method"), bool(m_out["primary_benchmark"])
-    has_explicit_floor = (
-        m_out.get("uniform_random_floor") is not None
-        or m_out.get("zero_param_prior_floor") is not None
-    )
+    has_explicit_floor = any(m_out.get(k) is not None for k in _PRIMARY_FLOOR_ANCHOR_KEYS)
     is_dynamical_rollout = m_out.get("t0_gap") is not None and m_out.get("tend_gap") is not None
     _audit_feature_degeneracy(m_out, is_presc, is_prim or has_explicit_floor, warnings)
-    if (
-        is_prim
-        and is_presc
-        and not is_dynamical_rollout
-        and not any(m_out.get(k) is not None for k in _PRIMARY_FLOOR_ANCHOR_KEYS)
-    ):
+    has_endpoint = is_dynamical_rollout and m_out.get("heldout_endpoint_ci95") is not None
+    if is_prim and is_presc and not (has_explicit_floor or has_endpoint):
         warnings.append({
             "code": "UNVERIFIED_PRIMARY_BENCHMARK_FLOOR",
             "target": mid,
             "blocking": True,
             "message": (
-                f"Prescriptive primary metric {mid!r} lacks `uniform_random_floor` "
-                "or `zero_param_prior_floor` (declare `0.0` explicitly for paired delta contrasts)."
+                f"Prescriptive primary metric {mid!r} requires an explicit random or "
+                "zero-parameter floor, or a rollout with t0_gap, tend_gap and heldout_endpoint_ci95."
             ),
         })
 
@@ -723,23 +721,49 @@ def _strip_prose_comments(prose_text: str, *, is_tex: bool | None = None) -> str
     return re.sub(r"\s+", " ", joined).lower()
 
 
+# The protocol ID is the map key. Coordinate seven (replicates and uncertainty)
+# can be supplied as a combined descriptor or the two original template fields.
+_PROTOCOL_COORDINATES = (
+    ("dataset", "cohort_id"),
+    ("mask", "sample_mask", "sample_or_mask", "unit_mask"),
+    ("feature_rank", "feature_or_rank", "representation", "feature_version"),
+    ("split_or_holdout", "split", "holdout"),
+    ("aggregation", "aggregation_formula"),
+    ("seed_count_or_ci", "seeds_n", "seed_count", "n_seeds", "seeds"),
+    ("seed_count_or_ci", "uncertainty", "ci", "ci_method"),
+    ("source_artifact", "source", "artifact"),
+)
+
+
+def _protocol_value_present(value: Any) -> bool:
+    """Rejects placeholders such as whitespace, empty arrays and JSON booleans."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return bool(value) and all(isinstance(v, int) and not isinstance(v, bool) for v in value)
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _audit_protocols_completeness(
     protocols: Mapping[str, Any], warnings: list[dict[str, Any]]
 ) -> None:
-    """Verifies each protocol declares non-empty dataset or cohort identity metadata."""
-    for pid, pmeta in sorted(protocols.items()):
-        if not isinstance(pmeta, Mapping):
-            continue
-        has_data = bool(str(pmeta.get("dataset") or pmeta.get("cohort_id") or "").strip())
-        if not pmeta or not has_data:
+    """Checks every coordinate of every protocol, including unreferenced protocols."""
+    for pid, raw in protocols.items():
+        pmeta = raw if isinstance(raw, Mapping) else {}
+        missing = [
+            "/".join(keys)
+            for keys in _PROTOCOL_COORDINATES
+            if not any(_protocol_value_present(pmeta.get(k)) for k in keys)
+        ]
+        if not isinstance(pid, str) or not pid.strip():
+            missing.append("protocol_id")
+        if missing:
             warnings.append({
                 "code": "INCOMPLETE_PROTOCOL_SPEC",
                 "target": str(pid),
                 "blocking": True,
-                "message": (
-                    f"Protocol {pid!r} lacks core identity metadata (`dataset`/`cohort_id`, "
-                    "`split`, `aggregation`); populate the protocol definition."
-                ),
+                "missing_fields": missing,
+                "message": f"Protocol {pid!r} needs a non-empty value for each of {', '.join(missing)}.",
             })
 
 
@@ -831,6 +855,11 @@ def compile_registry(
     if isinstance(raw_claims, (str, bytes)) or not isinstance(raw_claims, Sequence):
         _fail_registry("Registry 'claims' must be a JSON list.")
     claims_out = [_check_claim(raw_c, resolved_metrics) for raw_c in raw_claims]
+    claim_ids: set[str] = set()
+    for claim in claims_out:
+        if claim["id"] in claim_ids:
+            _fail_registry(f"Duplicate claim id {claim['id']!r}.")
+        claim_ids.add(claim["id"])
     _append_claim_and_cohort_warnings(claims_out, paper_genre, warnings)
     has_blocking = any(bool(w.get("blocking")) for w in warnings)
     has_meltdown = any(
@@ -953,10 +982,16 @@ def _compare_registry_metrics(
         if old_bind != new_bind:
             rebound_metrics.append(mid)
         delta = float(new_m["value"]) - float(old_m["value"])
-        if abs(delta) > 1e-12 or new_m["formatted"] != old_m["formatted"] or old_bind != new_bind:
+        changed_fields = sorted(k for k in new_m if new_m[k] != old_m[k])
+        if changed_fields:
             changed_metrics.append({
                 "id": mid,
+                "changed_fields": changed_fields,
                 "old_formatted": old_m["formatted"],
+                "old_pooled_mean": old_m["pooled_mean"],
+                "new_pooled_mean": new_m["pooled_mean"],
+                "old_macro_mean": old_m["macro_mean"],
+                "new_macro_mean": new_m["macro_mean"],
                 "new_formatted": new_m["formatted"],
                 "raw_shift": delta,
                 "old_protocol_id": old_m["protocol_id"],
@@ -1157,24 +1192,29 @@ def _reg_upper_gamma(a: float, x: float) -> float:
     """Computes regularized upper incomplete gamma Q(a, x) accurately across all df scales."""
     if x <= 0.0:
         return 1.0
-    if a > 4000.0:
-        cube = (x / a) ** (1.0 / 3.0)
-        mu = 1.0 - 1.0 / (9.0 * a)
-        sigma = 1.0 / (3.0 * math.sqrt(a))
-        z = (cube - mu) / sigma
-        return 0.5 * math.erfc(z / math.sqrt(2.0))
-    lg = math.lgamma(a)
+    # Factor out exp(-x) x**a / Gamma(a). Near the mode, subtracting
+    # O(a log a) logs loses digits. Use Stirling's log-Gamma correction
+    # (next term < 3e-17 for a >= 32) and log1p around x/a = 1.
+    if a >= 32.0 and abs(x - a) <= 0.5 * a:
+        z = (x - a) / a
+        inv = 1.0 / a
+        correction = inv / 12 - inv**3 / 360 + inv**5 / 1260 - inv**7 / 1680
+        log_prefactor = a * (math.log1p(z) - z) + 0.5 * math.log(a / math.tau) - correction
+    else:
+        log_prefactor = -x + a * math.log(x) - math.lgamma(a)
     if x < a + 1.0:
         ap = a
         term = 1.0 / a
         total = term
-        for _ in range(10000):
+        for _ in range(100000):
             ap += 1.0
             term *= x / ap
             total += term
             if abs(term) < abs(total) * 1e-14:
                 break
-        return max(0.0, min(1.0, 1.0 - total * math.exp(-x + a * math.log(x) - lg)))
+        else:
+            raise ValueError("Incomplete gamma series failed to converge.")
+        return max(0.0, min(1.0, 1.0 - total * math.exp(log_prefactor)))
     tiny = 1e-30
     b = x + 1.0 - a
     c = 1.0 / tiny
@@ -1194,7 +1234,9 @@ def _reg_upper_gamma(a: float, x: float) -> float:
         h *= delta
         if abs(delta - 1.0) < 1e-14:
             break
-    return max(0.0, min(1.0, math.exp(-x + a * math.log(x) - lg) * h))
+    else:
+        raise ValueError("Incomplete gamma continued fraction failed to converge.")
+    return max(0.0, min(1.0, math.exp(log_prefactor) * h))
 
 
 def recompute_two_sided_p(
@@ -1272,7 +1314,7 @@ _GRIM_INLINE_RE = re.compile(
     r"\b[nN]\s*=\s*(\d+)\s*[,;]\s*(?:M|mean)\s*=\s*([+-]?\d+\.\d+)\b)"
 )
 _CONTINUOUS_UNIT_RE = re.compile(
-    r"\b(?:loss|r2|rmse|mse|mae|ndcg|auc|auroc|latency|reaction\s+time|time|seconds?|secs?|ms|"
+    r"\b(?:continuous|loss|r2|rmse|mse|mae|ndcg|auc|auroc|latency|reaction\s+time|time|seconds?|secs?|ms|"
     r"minutes?|hours?|meters?|grams?|mg|ml|mm|cm|kg|hz|khz|db|bits|nats|fold|folds|concentration|"
     r"voltage|temperature|visual\s+analog(?:\s+scale)?|vas|percentage|percent)\b|%",
     flags=re.IGNORECASE,
@@ -1300,7 +1342,7 @@ def _normalize_stat_prose(text: str, *, is_tex: bool | None = None) -> str:
         no_comments = "\n".join(out_lines)
     else:
         no_comments = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
-    norm = no_comments.replace("$", " ")
+    norm = re.sub(r"\\(?:[,;:! ]|q?quad\b)|~", " ", no_comments.replace("$", " "))
     for _ in range(2):
         norm = re.sub(r"\\(?:text|mathrm|textit|textbf|emph|mathit|mathbf)\{([^{}]*)\}", r"\1", norm)
     norm = re.sub(r"\b([tr])\s*_\s*\{\s*(\d{1,3}(?:,\d{3})+)\s*\}", lambda m: f"{m.group(1)}({m.group(2).replace(',', '')})", norm)
@@ -1546,6 +1588,56 @@ _STARTER_TEMPLATE: Mapping[str, Any] = {
 }
 
 
+# Synthetic registry paired with scientific-ideation's first starter candidate.
+_KV_TEMPLATE: Mapping[str, Any] = {
+    "paper_genre": "prescriptive_method",
+    "preregistered_candidate_id": "idea_1_mechanism",
+    "preregistered_metric_ids": ["ruler_2hop_recall_gain_pp"],
+    "evaluated_baselines": ["SnapKV", "H2O", "INT4 KV quantization"],
+    "provenance": {
+        "git_sha": "a1b2c3d",
+        "source_script": "scripts/eval_ruler32k.py"
+    },
+    "protocols": {
+        "P1": {
+            "dataset": "RULER-32k",
+            "cohort_id": "llama3_8b_ruler200",
+            "mask": "200 synthetic needle and RULER 2-hop probes at 20% KV byte budget",
+            "feature_rank": 32,
+            "split": "official held-out evaluation seeds",
+            "aggregation": "macro mean across 5 evaluation seeds (percentage points)",
+            "seeds_n": 5,
+            "uncertainty": "paired bootstrap 95% CI",
+            "source_artifact": "results/ruler32k_kv_sketch_p1.json"
+        }
+    },
+    "metrics": [
+        {
+            "id": "ruler_2hop_recall_gain_pp",
+            "protocol_id": "P1",
+            "digits": 2,
+            "primary_benchmark": True,
+            "primary_estimator": "macro",
+            "uniform_random_floor": 0.0,
+            "zero_param_prior_floor": 1.2,
+            "holm_p_vs_floor": 0.004,
+            "unit_deltas": [7.4, 8.1, 6.9, 7.8, 7.3],
+            "ci95_lo": 6.98,
+            "ci95_hi": 7.98
+        }
+    ],
+    "claims": [
+        {
+            "id": "C_ruler",
+            "metric_id": "ruler_2hop_recall_gain_pp",
+            "statement": "The rank-32 SVD oracle improves RULER-32k 2-hop recall by >5 pp over INT4 KV.",
+            "predicate": "ci95_lo_gt_threshold",
+            "threshold": 5.0
+        }
+    ]
+}
+
+
 def _select_prereg_candidate(
     ideas_payload: Mapping[str, Any],
     registry_payload: Mapping[str, Any],
@@ -1631,7 +1723,7 @@ def _check_prereg_domain_overlap(
         if isinstance(pmeta, Mapping):
             s3_parts.extend(
                 str(pmeta.get(k) or "")
-                for k in ("dataset", "cohort_id", "mask", "split", "source_artifact")
+                for k in ("dataset", "cohort_id", "mask", "split", "split_or_holdout", "source_artifact")
             )
     for mid, mrec in compiled["metrics"].items():
         s3_parts.append(mid.replace("_", " "))
@@ -1654,18 +1746,20 @@ def _check_prereg_domain_overlap(
 
 def _evaluate_structured_kill_criteria(
     crucial: Mapping[str, Any], compiled: Mapping[str, Any]
-) -> tuple[bool, str]:
-    """Evaluates optional `crucial_experiment.kill_criteria` against compiled Stage-3 metrics."""
+) -> tuple[str, str]:
+    """Returns the kill decision and how the structured predicate was verified."""
     kc = crucial.get("kill_criteria")
     if not isinstance(kc, Mapping):
-        return False, "floor_gate_only_narrative_kill_unverified"
-    mid = str(kc.get("metric_id") or "").strip()
+        return "UNVERIFIABLE", "floor_gate_only_narrative_kill_unverified"
+    mid = kc.get("metric_id")
+    if not isinstance(mid, str) or mid.strip() not in compiled["metrics"]:
+        return "UNVERIFIABLE", "structured_predicate_metric_missing"
+    val = compiled["metrics"][mid.strip()]["value"]
     op = str(kc.get("operator") or "").strip()
-    raw_thr = kc.get("threshold")
-    if not mid or mid not in compiled["metrics"] or isinstance(raw_thr, bool) or not isinstance(raw_thr, (int, float)):
-        return False, "structured_predicate_metric_missing"
-    val = float(compiled["metrics"][mid]["value"])
-    thr = float(raw_thr)
+    try:
+        thr = _require_finite_float(kc.get("threshold"), "kill_criteria.threshold")
+    except ValueError:
+        return "UNVERIFIABLE", "structured_predicate_invalid_threshold"
     op_map = {
         "<": val < thr,
         "<=": val <= thr,
@@ -1674,15 +1768,30 @@ def _evaluate_structured_kill_criteria(
         "==": abs(val - thr) <= 1e-12,
     }
     if op not in op_map:
-        return False, "structured_predicate_invalid_operator"
-    return bool(op_map[op]), "structured_predicate_verified"
+        return "UNVERIFIABLE", "structured_predicate_invalid_operator"
+    return ("TRIGGERED" if op_map[op] else "NOT_TRIGGERED"), "structured_predicate_verified"
+
+
+def _primary_floor_failed(compiled: Mapping[str, Any]) -> bool:
+    """Checks independent benchmark failures separately from the Stage-0 predicate."""
+    kill_codes = {
+        "GENRE_MELTDOWN_TO_DIAGNOSTIC",
+        "INSUFFICIENT_FLOOR_SEPARATION",
+        "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
+        "ADVERSE_HELDOUT_DYNAMICAL_ENDPOINT",
+    }
+    return any(
+        w.get("code") in kill_codes
+        and bool(compiled["metrics"].get(str(w.get("target") or ""), {}).get("primary_benchmark"))
+        for w in compiled.get("warnings", [])
+    )
 
 
 def _audit_prereg_genre_and_kill(
     cand: Mapping[str, Any],
     registry_payload: Mapping[str, Any],
     compiled: Mapping[str, Any],
-) -> tuple[str, str, list[dict[str, Any]]]:
+) -> tuple[str, str, str, list[dict[str, Any]]]:
     """Reconciles Stage-0 archetype and primary kill criteria against Stage-3 genre and floors."""
     arch = str(cand.get("archetype") or "").strip()
     ms_genre = str(compiled["paper_genre"])
@@ -1694,20 +1803,9 @@ def _audit_prereg_genre_and_kill(
     ).strip()
     findings: list[dict[str, Any]] = []
     status = "ALIGNED"
-    kill_codes = {
-        "GENRE_MELTDOWN_TO_DIAGNOSTIC",
-        "INSUFFICIENT_FLOOR_SEPARATION",
-        "NULL_HELDOUT_DYNAMICAL_ENDPOINT",
-        "ADVERSE_HELDOUT_DYNAMICAL_ENDPOINT",
-    }
-    primary_floor_failed = any(
-        w.get("code") in kill_codes
-        and bool(compiled["metrics"].get(str(w.get("target") or ""), {}).get("primary_benchmark"))
-        for w in compiled.get("warnings", [])
-    )
     crucial = cand.get("crucial_experiment") if isinstance(cand.get("crucial_experiment"), Mapping) else {}
-    kc_triggered, kc_mode = _evaluate_structured_kill_criteria(crucial, compiled)
-    kill_triggered = primary_floor_failed or kc_triggered
+    decision, kc_mode = _evaluate_structured_kill_criteria(crucial, compiled)
+    kill_triggered = _primary_floor_failed(compiled) or decision == "TRIGGERED"
 
     if arch in _PRESCRIPTIVE_ARCHETYPES and ms_genre == "prescriptive_method" and kill_triggered:
         status = "KILL_TRIGGERED_UNPIVOTED"
@@ -1739,7 +1837,19 @@ def _audit_prereg_genre_and_kill(
             "blocking": True,
             "message": f"Stage-0 pre-registered `{arch}`, yet Stage-3 escalated post-hoc to `prescriptive_method`.",
         })
-    return status, kc_mode, findings
+    if decision == "UNVERIFIABLE":
+        status = "UNVERIFIABLE_KILL_CRITERIA"
+        missing = kc_mode == "structured_predicate_metric_missing"
+        findings.append({
+            "code": "PREREG_KILL_METRIC_MISSING" if missing else "PREREG_KILL_CRITERIA_UNVERIFIABLE",
+            "target": str(crucial["kill_criteria"].get("metric_id") or "") if missing else "kill_criteria",
+            "blocking": True,
+            "message": (
+                f"Cannot verify the Stage-0 kill rule ({kc_mode}). Supply a registered metric ID, "
+                "a supported comparison operator and a finite threshold."
+            ),
+        })
+    return status, decision, kc_mode, findings
 
 
 def _parse_baseline_clause_groups(base_spec: str) -> list[list[str]]:
@@ -1853,7 +1963,7 @@ def reconcile_preregistration(
     cand = _select_prereg_candidate(ideas_payload, registry_payload, candidate_id)
     compiled = compile_registry(registry_payload, tex_text=tex_text, tex_is_latex=tex_is_latex)
     domain_findings = _check_prereg_domain_overlap(ideas_payload, cand, registry_payload, compiled)
-    status, kc_mode, genre_findings = _audit_prereg_genre_and_kill(cand, registry_payload, compiled)
+    status, decision, kc_mode, genre_findings = _audit_prereg_genre_and_kill(cand, registry_payload, compiled)
     base_findings, post_hoc = _audit_prereg_baselines_and_metrics(
         cand,
         registry_payload,
@@ -1876,9 +1986,10 @@ def reconcile_preregistration(
         "registry_clean": compiled["clean"],
         "requires_author_signoff": has_blocking_drift or status == "CLOUD_PIVOT_EXECUTED",
         "reconciliation_status": status,
+        "kill_status": decision,
         "kill_verification_mode": kc_mode,
-        "selected_candidate_id": str(cand.get("id") or ""),
-        "preregistered_archetype": str(cand.get("archetype") or ""),
+        "selected_candidate_id": str(cand.get("id") or "").strip(),
+        "preregistered_archetype": str(cand.get("archetype") or "").strip(),
         "manuscript_genre": compiled["paper_genre"],
         "kill_condition": str(crucial.get("kill_condition") or ""),
         "cloud_pivot_plan": str(cand.get("cloud_pivot_plan") or ""),
@@ -1893,6 +2004,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init-template", help="Write starter metrics_registry.json")
+    p_init.add_argument("--domain", choices=("nsd", "kv"), default="nsd", help="Use kv for the Stage-0 starter")
     p_init.add_argument("output_json", type=pathlib.Path, help="Output JSON path")
     p_init.add_argument("--force", "-f", action="store_true", help="Allow overwriting an existing file")
 
@@ -1913,7 +2025,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_stat.add_argument("manuscript_path", type=pathlib.Path, help="Input .tex/.md file or directory")
     p_stat.add_argument("--check-grim", action="store_true", help="Also run GRIM integer-granularity check on inline (M, N) pairs")
     p_stat.add_argument("--report", "--output", "-o", dest="report", type=pathlib.Path, default=None, help="Optional JSON report path")
-    p_stat.add_argument("--strict", action="store_true", help="Exit 1 if any p-value mismatch is detected")
+    p_stat.add_argument("--strict", action="store_true", help="Exit 1 for mismatches or zero checked tuples")
+    p_stat.add_argument("--allow-empty", action="store_true", help="Allow zero checked tuples in strict mode")
 
     p_pre = sub.add_parser("check-prereg", help="Reconcile Stage-0 ideas_spec.json against Stage-3 metrics_registry.json")
     p_pre.add_argument("ideas_json", type=pathlib.Path, help="Stage-0 ideas_spec.json path")
@@ -1921,6 +2034,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pre.add_argument("--candidate-id", default=None, help="Target candidate id when ideas_json has >=2 candidates")
     p_pre.add_argument("--tex", type=pathlib.Path, default=None, help="Optional manuscript .tex/.md file or dir")
     p_pre.add_argument("--report", "--output", "-o", dest="report", type=pathlib.Path, default=None, help="Optional JSON report path")
+    p_pre.add_argument("--ack-author-signoff", action="store_true", help="Confirm author approval for a documented pivot")
     p_pre.add_argument("--strict", action="store_true", help="Exit 1 if any pre-registration drift or registry gate fails")
     return parser
 
@@ -1981,8 +2095,10 @@ def _run_check_prereg_cli(args: argparse.Namespace) -> int:
         tex_text=ms_txt,
         tex_is_latex=ms_is_tex,
     )
+    prep["author_signoff_acknowledged"] = args.ack_author_signoff
     _emit_report(args.report, prep)
-    return 1 if (args.strict and not prep["clean"]) else 0
+    needs_signoff = prep["requires_author_signoff"] and not args.ack_author_signoff
+    return 1 if args.strict and (not prep["clean"] or needs_signoff) else 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1994,7 +2110,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"Refusing to overwrite existing file {args.output_json} (pass --force to overwrite).\n"
             )
             return 1
-        _write_json(args.output_json, _STARTER_TEMPLATE)
+        _write_json(args.output_json, _KV_TEMPLATE if args.domain == "kv" else _STARTER_TEMPLATE)
         return 0
     try:
         if args.command == "check-prereg":
@@ -2016,6 +2132,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "statcheck":
             txt, is_tex = _load_tex_target(args.manuscript_path)
             srep = audit_statistical_prose(txt or "", check_grim=args.check_grim, is_tex=is_tex)
+            if args.strict and srep["zero_tuples_detected"] and not args.allow_empty:
+                srep["clean"] = False
+                srep["issues"].append({"code": "STATCHECK_ZERO_TUPLES_DETECTED"})
             _emit_report(args.report, srep)
             return 1 if (args.strict and not srep["clean"]) else 0
 

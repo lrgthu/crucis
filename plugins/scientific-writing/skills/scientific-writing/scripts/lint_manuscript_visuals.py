@@ -13,13 +13,15 @@ Audits LaTeX manuscripts (flattening `\input{}` / `\include{}` across main text 
 
 # /// script
 # requires-python = ">=3.10"
-# dependencies = []
+# dependencies = ["pypdf>=4.0.0"]
 # ///
 
 from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
+import io
 import json
 import pathlib
 import re
@@ -29,6 +31,8 @@ import tempfile
 import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
+
+import pypdf
 
 INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
 SUBFLOAT_ENV_RE = re.compile(
@@ -1343,6 +1347,30 @@ def _ubiquitous_supplement_stems(
     return {st for st, cnt in df_counts.items() if cnt >= cutoff}
 
 
+_CLAIM_NUMBER_RE = re.compile(r"(?<![\w.+-])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?!\d|\.\d)")
+
+
+def _unsupported_table_values(clause: str, body: str) -> list[str]:
+    """Checks literal numbers against the cited table, restricting named comparisons to their rows."""
+    claim = _clean_latex_cell(SUPP_CALLOUT_RE.sub(" ", clause))
+    claim = re.sub(r"\\(?:cite\w*|ref|label)\{[^}]*\}|\b95\\?%\s*CI\b", " ", claim)
+    numbers = _CLAIM_NUMBER_RE.findall(claim)
+    if not numbers:
+        return []
+    rows: list[str] = []
+    named: list[str] = []
+    for tab in TABULAR_ENV_RE.finditer(body):
+        _, data = _parse_tabular_headers_and_data(_strip_leading_tabular_args(tab[1], tab[2]))
+        for cells in data:
+            name = _clean_latex_cell(cells[0]).strip()
+            row = " ".join(_clean_latex_cell(c) for c in cells)
+            rows.append(row)
+            if len(name) >= 2 and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", claim, re.IGNORECASE):
+                named.append(row)
+    found = {float(n) for row in (named or rows) for n in _CLAIM_NUMBER_RE.findall(row)}
+    return [value for value in numbers if float(value) not in found]
+
+
 def _check_callout_topic_entailment(
     sent: str,
     cm: re.Match[str],
@@ -1360,6 +1388,14 @@ def _check_callout_topic_entailment(
     clauses = clause_split_re.split(sent)
     local_clause = next((cl for cl in clauses if cm.group(0) in cl), sent)
     clause_wo_ref = re.sub(re.escape(cm.group(0)), " ", local_clause)
+    if kind_label == "Table":
+        missing = _unsupported_table_values(clause_wo_ref, target_rec.get("raw_body", ""))
+        if missing:
+            return {
+                "code": "SUPPLEMENT_CALLOUT_NUMBER_MISMATCH",
+                "target": f"{kind_label} S{s_num}", "sentence": sent[:220], "missing": missing,
+                "message": f"Check the claimed values {missing} against the cited table rows.",
+            }
     claim_stems = _domain_word_stems(clause_wo_ref) - ubiq
     if len(claim_stems) < 3 or (claim_stems & target_rec["stems"]):
         return None
@@ -1418,7 +1454,7 @@ def lint_companion_supplement_callouts(
                         "message": f"Prose cites {target_tag}, which does not exist in the supplement ({len(index_map)} {kind_label.lower()}s declared).",
                     })
             if all(sn in index_map for sn in span_nums):
-                sig = ("MISMATCH", f"{kind_label} S{s_start}-S{s_end}:{sent[:80]}")
+                sig = ("MISMATCH", f"{kind_label} S{s_start}-S{s_end}:{sent}")
                 if sig not in seen_sigs:
                     if len(span_nums) == 1:
                         eff_map: Mapping[int, dict[str, Any]] = index_map
@@ -1431,6 +1467,7 @@ def lint_companion_supplement_callouts(
                             s_start: {
                                 "caption_full": " / ".join(index_map[sn]["caption_full"][:60] for sn in span_nums),
                                 "stems": union_stems,
+                                "raw_body": "\n".join(index_map[sn]["raw_body"] for sn in span_nums),
                             },
                         }
                     mismatch = _check_callout_topic_entailment(
@@ -1558,21 +1595,21 @@ def lint_unexplained_superior_rows(
                 highlighted = [e for e in col_entries if (e["is_bold"] if has_bold else e["in_prose"])]
                 if len(col_entries) < 2 or not highlighted:
                     continue
-                best_all = max(col_entries, key=lambda e: e["val"]) if hib else min(col_entries, key=lambda e: e["val"])
                 best_hi = max(highlighted, key=lambda e: e["val"]) if hib else min(highlighted, key=lambda e: e["val"])
-                strictly_beats = (best_all["val"] > best_hi["val"] + 1e-9) if hib else (best_all["val"] < best_hi["val"] - 1e-9)
-                excused = best_all["explained_in_prose"] if has_bold else best_all["in_prose"]
-                if strictly_beats and not excused:
+                for rival in col_entries:
+                    gap = (rival["val"] - best_hi["val"]) * (1 if hib else -1)
+                    if gap <= 1e-9 or (rival["explained_in_prose"] if has_bold else rival["in_prose"]):
+                        continue
                     clean_hdr = hdr.replace(" / ", " ")
                     findings.append({
                         "table_label": tab["label"],
                         "column": clean_hdr,
-                        "winning_row": best_all["method"],
-                        "winning_value": best_all["raw"],
+                        "winning_row": rival["method"],
+                        "winning_value": rival["raw"],
                         "highlighted_rival": best_hi["method"],
                         "highlighted_value": best_hi["raw"],
                         "message": (
-                            f"In {tab['label']} ({clean_hdr}), unhighlighted row '{best_all['method']}' ({best_all['raw']}) "
+                            f"In {tab['label']} ({clean_hdr}), unhighlighted row '{rival['method']}' ({rival['raw']}) "
                             f"strictly outperforms highlighted '{best_hi['method']}' ({best_hi['raw']}) without prose explanation."
                         ),
                     })
@@ -1608,7 +1645,7 @@ def _collect_rival_column_entries(
         explained = bool(
             m_pat
             and any(
-                m_pat.search(s) and (raw_num in s or bool(_RIVAL_EXPLAIN_CUE_RE.search(s)))
+                m_pat.search(s) and (_matches_excerpt(raw_num, s, allow_unit=True) or _RIVAL_EXPLAIN_CUE_RE.search(s))
                 for s in prose_sents
             )
         )
@@ -1661,6 +1698,8 @@ def discover_manuscript_roots(
     supp_resolved: pathlib.Path | None = None
     if supplement_override is not None:
         supp_resolved = supplement_override.expanduser().resolve()
+        if target_path.resolve() == supp_resolved:
+            raise ValueError("Main manuscript and supplement must refer to different files")
         supp_tex = flatten_manuscript(supp_resolved)
 
     if target_path.is_file():
@@ -1686,9 +1725,14 @@ def discover_manuscript_roots(
     roots = [
         t for t in tex_files if "\\documentclass" in t.read_text(encoding="utf-8", errors="ignore")
     ]
+    if supp_resolved is not None:
+        tex_files = [path for path in tex_files if path.resolve() != supp_resolved and not SUPP_ROOT_STEM_RE.match(path.stem)]
+        roots = [r for r in roots if r.resolve() != supp_resolved and not SUPP_ROOT_STEM_RE.match(r.stem)]
     if not roots:
         combined = _flatten_headless_tex_dir(tex_files, root_dir)
-        extra_roots = [supp_resolved] if supp_resolved is not None else []
+        extra_roots = [t for t in tex_files if t.with_suffix(".pdf").is_file()]
+        if supp_resolved is not None:
+            extra_roots = [*(extra_roots or tex_files[:1]), supp_resolved]
         return combined, supp_tex, extra_roots
 
     supp_roots = [r for r in roots if SUPP_ROOT_STEM_RE.match(r.stem)]
@@ -1793,7 +1837,7 @@ def _extract_pdf_paren_string(blob: bytes, start_paren: int) -> bytes:
 def _is_non_anonymous_author(val: str) -> bool:
     """Returns True when a decoded author string represents non-anonymous identity metadata."""
     clean = re.sub(r"\s+", " ", val).strip()
-    return len(clean) >= 2 and clean.lower() not in {"anonymous", "anonymous authors", "unknown", "none", "n/a"}
+    return bool(clean) and clean.lower() not in {"anonymous", "anonymous authors", "unknown", "none", "n/a"}
 
 
 def _decode_pdf_hex_token(raw_hex: bytes) -> str:
@@ -1823,7 +1867,7 @@ def _detect_indirect_pdf_author(blob: bytes, pdf_name: str) -> str | None:
             val = _decode_pdf_string_bytes(_extract_pdf_paren_string(body, p_idx))
             if _is_non_anonymous_author(val):
                 return f"{pdf_name}: /Author {oid} {gid} R ({val[:80]})"
-        hm = re.search(rb"<([0-9A-Fa-f\s]{4,})>", body)
+        hm = re.search(rb"<([0-9A-Fa-f\s]+)>", body)
         if hm:
             val = _decode_pdf_hex_token(hm.group(1))
             if _is_non_anonymous_author(val):
@@ -1834,59 +1878,72 @@ def _detect_indirect_pdf_author(blob: bytes, pdf_name: str) -> str | None:
 def _detect_pdf_author_leak(pdf_path: pathlib.Path) -> str | None:
     """Checks direct/indirect PDF `/Author` (`(...)`, `<FEFF...>`, `N G R`) and XMP metadata."""
     blob, truncated = _decompress_pdf_blobs(pdf_path.read_bytes(), max_bytes=32 * 1024 * 1024)
+    return _scan_pdf_author_metadata(pdf_path.name, blob, truncated)
+
+
+def _scan_pdf_author_metadata(name: str, blob: bytes, truncated: bool) -> str | None:
+    """Scans the same expanded bytes used for validation, including escaped PDF Names."""
+    blob = re.sub(
+        rb"/[^\x00\s()<>\[\]{}/%]*#[^\x00\s()<>\[\]{}/%]*",
+        lambda token: re.sub(rb"#([0-9a-fA-F]{2})", lambda m: bytes([int(m[1], 16)]), token[0]),
+        blob,
+    )
     for m_par in re.finditer(rb"/Author\s*\(", blob):
         val = _decode_pdf_string_bytes(_extract_pdf_paren_string(blob, m_par.end() - 1))
         if _is_non_anonymous_author(val):
-            return f"{pdf_path.name}: /Author ({val[:80]})"
-    for m_hex in re.finditer(rb"/Author\s*<([0-9A-Fa-f\s]{4,})>", blob):
+            return f"{name}: /Author ({val[:80]})"
+    for m_hex in re.finditer(rb"/Author\s*<([0-9A-Fa-f\s]+)>", blob):
         val = _decode_pdf_hex_token(m_hex.group(1))
         if _is_non_anonymous_author(val):
-            return f"{pdf_path.name}: /Author <hex> ({val[:80]})"
-    ind_leak = _detect_indirect_pdf_author(blob, pdf_path.name)
+            return f"{name}: /Author <hex> ({val[:80]})"
+    ind_leak = _detect_indirect_pdf_author(blob, name)
     if ind_leak:
         return ind_leak
     for tag_pat in (
-        rb"<dc:creator[^>]*>(.*?)</dc:creator>",
-        rb"<pdf:Author[^>]*>(.*?)</pdf:Author>",
+        rb"<[\w.-]+:creator\b[^>]*>(.*?)</[\w.-]+:creator>",
+        rb"<[\w.-]+:Author\b[^>]*>(.*?)</[\w.-]+:Author>",
     ):
         for m_xml in re.finditer(tag_pat, blob, flags=re.DOTALL | re.IGNORECASE):
             inner = re.sub(rb"<[^>]+>", b" ", m_xml.group(1)).decode("utf-8", errors="ignore").strip()
             if _is_non_anonymous_author(inner):
-                return f"{pdf_path.name}: XMP author ({inner[:80]})"
+                return f"{name}: XMP author ({inner[:80]})"
     for attr_pat in (
-        rb'\bdc:creator\s*=\s*["\']([^"\']+)["\']',
-        rb'\bpdf:Author\s*=\s*["\']([^"\']+)["\']',
+        rb'\b[\w.-]+:creator\s*=\s*["\']([^"\']+)["\']',
+        rb'\b[\w.-]+:Author\s*=\s*["\']([^"\']+)["\']',
     ):
         for m_at in re.finditer(attr_pat, blob, flags=re.IGNORECASE):
             inner = m_at.group(1).decode("utf-8", errors="ignore").strip()
             if _is_non_anonymous_author(inner):
-                return f"{pdf_path.name}: XMP attribute ({inner[:80]})"
+                return f"{name}: XMP attribute ({inner[:80]})"
     if truncated:
-        return f"{pdf_path.name}: PDF stream exceeded decompression budget; anonymity unverified"
+        return f"{name}: PDF stream exceeded decompression budget; anonymity unverified"
     return None
 
 
-def _disambiguate_staged_pdf_name(
-    sp: pathlib.Path, base_dir: pathlib.Path, used_names: set[str]
-) -> str:
-    """Builds a bare, collision-free `.pdf` filename even when `sp` lies outside `base_dir`."""
-    if sp.is_relative_to(base_dir):
-        stem = "__".join(sp.relative_to(base_dir).with_suffix("").parts)
-    else:
-        stem = f"{sp.parent.name or 'supp'}__{sp.stem}"
-    safe_stem = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._") or "manuscript"
-    cand = f"{safe_stem}.pdf"
-    suffix_n = 2
-    while cand in used_names:
-        cand = f"{safe_stem}_{suffix_n}.pdf"
-        suffix_n += 1
-    return cand
+def _neutral_staged_pdf_name(stem: str, used_names: set[str]) -> str:
+    """Avoids exposing author or project names through filenames in the staged directory."""
+    base = "supplementary" if SUPP_ROOT_STEM_RE.match(stem) else "main"
+    candidate = f"{base}.pdf"
+    suffix = 2
+    while candidate in used_names:
+        candidate = f"{base}_{suffix}.pdf"
+        suffix += 1
+    return candidate
+
+
+@dataclasses.dataclass(frozen=True)
+class _BlindPdf:
+    """Immutable link between a verified source digest and its neutral filename."""
+
+    source: pathlib.Path
+    name: str
+    sha256: str
 
 
 def _resolve_blind_pack_sources(
     base_dir: pathlib.Path, doc_roots: Sequence[pathlib.Path]
-) -> tuple[list[tuple[pathlib.Path, str]], list[str]]:
-    """Resolves `(pdf_path, staged_name)` pairs and validates headers, page trees, and anonymity."""
+) -> tuple[list[_BlindPdf], list[str]]:
+    """Resolves manuscript PDFs and validates headers, page trees, and anonymity."""
     errors: list[str] = []
     sources: list[pathlib.Path] = []
     if doc_roots:
@@ -1903,10 +1960,7 @@ def _resolve_blind_pack_sources(
     if not sources and not errors:
         errors.append("NO_COMPILED_MANUSCRIPT_PDF_FOUND")
 
-    name_counts: dict[str, int] = {}
-    for sp in sources:
-        name_counts[sp.name] = name_counts.get(sp.name, 0) + 1
-    staged_pairs: list[tuple[pathlib.Path, str]] = []
+    staged_pairs: list[_BlindPdf] = []
     used_names: set[str] = set()
     for sp in sources:
         raw_pdf = sp.read_bytes()
@@ -1916,22 +1970,18 @@ def _resolve_blind_pack_sources(
         blob, truncated = _decompress_pdf_blobs(raw_pdf, max_bytes=32 * 1024 * 1024)
         page_issues = [
             it["code"]
-            for it in _scan_pdf_fonts_and_pages(blob)
+            for it in _scan_pdf_fonts_and_pages(blob, raw_pdf)
             if it["code"] in {"INVALID_OR_CORRUPT_PDF", "PDF_PAGE_COUNT_CORRUPTION"}
         ]
         if truncated or page_issues:
             reason = "TRUNCATED_STREAM" if truncated else ",".join(sorted(set(page_issues)))
             errors.append(f"CORRUPT_OR_EMPTY_PDF:{sp.name}:{reason}")
-        leak = _detect_pdf_author_leak(sp)
+        leak = _scan_pdf_author_metadata(sp.name, blob, truncated)
         if leak:
             errors.append(f"DEANONYMIZED_PDF_METADATA:{leak}")
-        dest_name = (
-            _disambiguate_staged_pdf_name(sp, base_dir, used_names)
-            if name_counts[sp.name] > 1 or sp.name in used_names
-            else sp.name
-        )
+        dest_name = _neutral_staged_pdf_name(sp.stem, used_names)
         used_names.add(dest_name)
-        staged_pairs.append((sp, dest_name))
+        staged_pairs.append(_BlindPdf(sp, dest_name, hashlib.sha256(raw_pdf).hexdigest()))
     return staged_pairs, errors
 
 
@@ -2012,50 +2062,79 @@ def _verify_outside_repo_context(
     return len(reasons) == 0, reasons
 
 
-def _ensure_safe_blind_pack_dir(
-    out_resolved: pathlib.Path, marker_name: str, planned_names: Sequence[str]
-) -> set[str]:
-    """Refuses to overwrite directories containing foreign files and validates managed PDF names."""
-    if not out_resolved.exists():
-        return set()
+def _pack_prompt(hashes: dict[str, str]) -> str:
+    """Binds the generated prompt to the exact bytes of its PDFs without source paths."""
+    names = list(hashes)
+    return (
+        _BLIND_REFEREE_PROMPT_MD
+        + f"\n<!-- srs_staged_pdfs: {json.dumps(names)} -->\n"
+        + f"<!-- srs_pdf_sha256: {json.dumps(hashes)} -->\n"
+    )
+
+
+def _ensure_safe_blind_pack_dir(out_resolved: pathlib.Path, marker_name: str) -> list[pathlib.Path]:
+    """Refuses foreign, legacy, modified, and incomplete packs before replacing any file."""
     if out_resolved.is_symlink():
         raise ValueError(f"Refusing symlink blind pack directory: {out_resolved}")
+    if not out_resolved.exists():
+        return []
     existing = list(out_resolved.iterdir())
     if not existing:
-        return set()
+        return []
     marker_file = out_resolved / marker_name
-    if not marker_file.is_file() or marker_file.is_symlink():
-        raise ValueError(
-            f"Refusing to overwrite non-empty directory lacking {marker_name}: {out_resolved}"
-        )
-    marker_txt = marker_file.read_text(encoding="utf-8", errors="ignore")
-    mm = _PACK_STAGED_META_RE.search(marker_txt)
-    managed_pdfs: set[str] | None = None
-    if mm:
+    if any(e.is_symlink() or not e.is_file() for e in existing) or not marker_file.is_file():
+        raise ValueError(f"Refusing to overwrite unmanaged blind pack: {out_resolved}")
+    marker_txt = marker_file.read_text(encoding="utf-8")
+    matches = _PACK_STAGED_META_RE.findall(marker_txt)
+    if len(matches) != 1:
+        raise ValueError(f"Missing or ambiguous srs_staged_pdfs manifest in {marker_file}")
+    names = json.loads(matches[0])
+    if not isinstance(names, list) or not names or not all(_is_safe_bare_pdf_filename(n) for n in names):
+        raise ValueError(f"Invalid srs_staged_pdfs manifest in {marker_file}")
+    if len(names) != len(set(names)) or {e.name for e in existing} != {*names, marker_name}:
+        raise ValueError(f"Duplicate, missing or foreign file in blind pack: {out_resolved}")
+    hashes = {name: hashlib.sha256((out_resolved / name).read_bytes()).hexdigest() for name in names}
+    if marker_txt != _pack_prompt(hashes):
+        raise ValueError(f"Modified or unhashed blind pack, choose an empty directory: {out_resolved}")
+    return existing
+
+
+def _commit_blind_pack(
+    destination: pathlib.Path, marker: str, pairs: Sequence[_BlindPdf]
+) -> list[str]:
+    """Writes a complete sibling pack first, rolling back on a failed final rename."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    names = [pdf.name for pdf in pairs]
+    with tempfile.TemporaryDirectory(dir=destination.parent, prefix=".blind-stage-") as tmp:
+        stage = pathlib.Path(tmp) / "new"
+        stage.mkdir()
+        for pdf in pairs:
+            shutil.copyfile(pdf.source, stage / pdf.name)
+        verified = {pdf.name: pdf.sha256 for pdf in pairs}
+        (stage / marker).write_text(_pack_prompt(verified), encoding="utf-8")
+        _ensure_safe_blind_pack_dir(stage, marker)
+        _ensure_safe_blind_pack_dir(destination, marker)
+        if not destination.exists():
+            stage.rename(destination)
+            return names
+        # Keep the prior pack outside the staging tree so a failed recovery preserves it.
+        backup = pathlib.Path(tmp).with_name(pathlib.Path(tmp).name + ".previous")
+        destination.rename(backup)
         try:
-            parsed = json.loads(mm.group(1))
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"Corrupt srs_staged_pdfs manifest in {marker_file}") from exc
-        if not isinstance(parsed, list) or not all(_is_safe_bare_pdf_filename(x) for x in parsed):
-            raise ValueError(f"Unsafe filename entry in srs_staged_pdfs manifest: {parsed!r}")
-        managed_pdfs = set(parsed)
-    allowed_pdfs = managed_pdfs if managed_pdfs is not None else set(planned_names)
-    foreign = [
-        e.name
-        for e in existing
-        if e.is_symlink() or e.is_dir() or (e.name != marker_name and e.name not in allowed_pdfs)
-    ]
-    if foreign:
-        raise ValueError(
-            f"Refusing to delete foreign file(s) {foreign} in blind pack directory: {out_resolved}"
-        )
-    return allowed_pdfs
+            stage.rename(destination)
+        except BaseException:
+            backup.rename(destination)
+            raise
+        for old_file in _ensure_safe_blind_pack_dir(backup, marker):
+            old_file.unlink()
+        backup.rmdir()
+    return names
 
 
 def _build_failed_blind_pack_report(
     out_resolved: pathlib.Path,
     marker_name: str,
-    staged_pairs: Sequence[tuple[pathlib.Path, str]],
+    staged_pairs: Sequence[_BlindPdf],
     preflight_errors: Sequence[str],
     outside_ok: bool,
     context_reasons: list[str],
@@ -2092,33 +2171,19 @@ def stage_blind_pdf_pack(
     marker_name = "BLIND_REFEREE_PROMPT.md"
     source_dirs = [base_dir, *(rt.resolve().parent for rt in doc_roots)]
     outside_ok, context_reasons = _verify_outside_repo_context(out_resolved, source_dirs)
+    if not outside_ok:
+        return _build_failed_blind_pack_report(
+            out_resolved, marker_name, [], [], False, context_reasons
+        )
+    _ensure_safe_blind_pack_dir(out_resolved, marker_name)
     staged_pairs, preflight_errors = _resolve_blind_pack_sources(base_dir, doc_roots)
-    planned_names = [dest_name for _, dest_name in staged_pairs]
-    prev_managed = _ensure_safe_blind_pack_dir(out_resolved, marker_name, planned_names)
-
     if preflight_errors or not staged_pairs:
         return _build_failed_blind_pack_report(
             out_resolved, marker_name, staged_pairs, preflight_errors, outside_ok, context_reasons
         )
 
-    out_resolved.mkdir(parents=True, exist_ok=True)
-    for stale_name in (*prev_managed, marker_name):
-        if stale_name != marker_name and not _is_safe_bare_pdf_filename(stale_name):
-            raise ValueError(f"Refusing unsafe managed filename in blind pack: {stale_name!r}")
-        stale_p = out_resolved / stale_name
-        if stale_p.is_symlink() or stale_p.resolve().parent != out_resolved:
-            raise ValueError(f"Refusing to unlink symlink or out-of-root path: {stale_p}")
-        if stale_p.is_file():
-            stale_p.unlink()
-
-    copied_names: list[str] = []
-    for pdf_p, dest_name in staged_pairs:
-        shutil.copy2(pdf_p, out_resolved / dest_name)
-        copied_names.append(dest_name)
-
+    copied_names = _commit_blind_pack(out_resolved, marker_name, staged_pairs)
     prompt_path = out_resolved / marker_name
-    manifest_comment = f"\n<!-- srs_staged_pdfs: {json.dumps(copied_names)} -->\n"
-    prompt_path.write_text(_BLIND_REFEREE_PROMPT_MD + manifest_comment, encoding="utf-8")
     actual_entries = list(out_resolved.iterdir())
     exact_match = (
         len(copied_names) > 0
@@ -2274,41 +2339,45 @@ def _iter_pdf_dicts(blob: bytes) -> Iterator[bytes]:
         i = pos + 2
 
 
-def _count_reachable_pdf_pages(blob: bytes) -> int | None:
-    """Traverses numbered `/Type /Pages` -> `/Kids [...]` indirect references to count reachable leaves."""
-    objs: dict[bytes, bytes] = {}
-    roots: list[bytes] = []
-    has_kids = False
-    for m_obj in re.finditer(rb"(?:^|[\r\n\s])(\d+)\s+\d+\s+obj\b(.*?)\bendobj\b", blob, flags=re.DOTALL):
-        oid, body = m_obj.group(1), m_obj.group(2)
-        objs[oid] = body
-        if re.search(rb"/Type\s*/Pages\b", body):
-            if re.search(rb"/Kids\s*\[", body):
-                has_kids = True
-            if not re.search(rb"/Parent\b", body):
-                roots.append(oid)
-    if not roots or not has_kids:
+def _walk_pdf_pages(node: Any, seen: set[tuple[int, int]], depth: int = 0) -> int:
+    """Counts a rooted page tree, rejecting repeated nodes, cycles and inconsistent counts."""
+    if depth > 128 or not isinstance(node, pypdf.generic.IndirectObject):
+        raise ValueError("Missing or excessively deep PDF page tree")
+    key = (node.idnum, node.generation)
+    if key in seen:
+        raise ValueError("Repeated PDF page tree node")
+    seen.add(key)
+    obj = node.get_object()
+    if not isinstance(obj, pypdf.generic.DictionaryObject):
+        raise TypeError("Invalid PDF page tree node")
+    if depth and obj.get("/Type") == "/Page":
+        return 1
+    if obj.get("/Type") != "/Pages":
+        raise ValueError("Expected /Pages")
+    kids, expected = obj["/Kids"], obj["/Count"]
+    if not isinstance(kids, list) or not kids or not isinstance(expected, int):
+        raise ValueError("Missing PDF page children or count")
+    count = sum(_walk_pdf_pages(child, seen, depth + 1) for child in kids)
+    if expected != count:
+        raise ValueError("Incorrect PDF page count")
+    return count
+
+
+def _count_reachable_pdf_pages(raw: bytes) -> int | None:
+    """Traverses only the trailer's /Root -> /Catalog -> /Pages tree, including object streams."""
+    try:
+        reader = pypdf.PdfReader(io.BytesIO(raw), strict=True)
+        catalog = reader.trailer["/Root"]
+        if catalog.get("/Type") != "/Catalog":
+            return None
+        return _walk_pdf_pages(catalog.raw_get("/Pages"), set())
+    except (pypdf.errors.PyPdfError, ValueError, TypeError, KeyError, AttributeError,
+            IndexError, OverflowError, RecursionError, OSError):
         return None
-    visited: set[bytes] = set()
-    stack = list(roots)
-    leaves = 0
-    while stack:
-        cur = stack.pop()
-        if cur in visited:
-            continue
-        visited.add(cur)
-        body = objs.get(cur, b"")
-        if re.search(rb"/Type\s*/Page\b(?!s)", body):
-            leaves += 1
-        elif re.search(rb"/Type\s*/Pages\b", body):
-            km = re.search(rb"/Kids\s*\[(.*?)\]", body, flags=re.DOTALL)
-            if km:
-                stack.extend(m_k.group(1) for m_k in re.finditer(rb"(\d+)\s+\d+\s+R\b", km.group(1)))
-    return leaves
 
 
-def _scan_pdf_fonts_and_pages(blob: bytes) -> list[dict[str, str]]:
-    """Checks Type-3 bitmap fonts, unembedded fonts, and reachable `/Pages` tree integrity."""
+def _scan_pdf_fonts_and_pages(blob: bytes, raw: bytes | None = None) -> list[dict[str, str]]:
+    """Reads page structure from the original PDF, using expanded bytes only for diagnostics."""
     issues: list[dict[str, str]] = []
     if re.search(rb"/Subtype\s*/Type3\b", blob):
         issues.append({
@@ -2318,7 +2387,6 @@ def _scan_pdf_fonts_and_pages(blob: bytes) -> list[dict[str, str]]:
         })
     seen_unembedded: set[str] = set()
     leaf_pages = 0
-    has_pages_dict = False
     root_counts: list[int] = []
     all_counts: list[int] = []
     for blk in _iter_pdf_dicts(blob):
@@ -2335,28 +2403,20 @@ def _scan_pdf_fonts_and_pages(blob: bytes) -> list[dict[str, str]]:
         if re.search(rb"/Type\s*/Page\b(?!s)", blk):
             leaf_pages += 1
         elif re.search(rb"/Type\s*/Pages\b", blk):
-            has_pages_dict = True
             cm = re.search(rb"/Count\s+(\d+)", blk)
             if cm:
                 c_val = int(cm.group(1))
                 all_counts.append(c_val)
                 if not re.search(rb"/Parent\b", blk):
                     root_counts.append(c_val)
-    expected_pages = max(root_counts) if root_counts else (max(all_counts) if all_counts else 0)
-    reachable = _count_reachable_pdf_pages(blob) if has_pages_dict else None
-    if leaf_pages == 0 or (has_pages_dict and expected_pages == 0) or reachable == 0:
+    reachable = _count_reachable_pdf_pages(raw if raw is not None else blob)
+    if not reachable:
+        expected_pages = max(root_counts or all_counts or [0])
+        inconsistent = expected_pages and leaf_pages and expected_pages != leaf_pages
         issues.append({
-            "code": "INVALID_OR_CORRUPT_PDF",
+            "code": "PDF_PAGE_COUNT_CORRUPTION" if inconsistent else "INVALID_OR_CORRUPT_PDF",
             "match": f"leaf={leaf_pages}, count={expected_pages}, reachable={reachable}",
-            "message": "PDF contains zero reachable pages in its /Pages tree.",
-        })
-    elif (expected_pages > 0 and expected_pages != leaf_pages) or (
-        reachable is not None and reachable != expected_pages
-    ):
-        issues.append({
-            "code": "PDF_PAGE_COUNT_CORRUPTION",
-            "match": f"/Pages Count={expected_pages} vs leaf={leaf_pages} (reachable={reachable})",
-            "message": "PDF /Pages /Count disagrees with reachable leaf /Page objects.",
+            "message": "Unable to verify a nonempty /Root -> /Catalog -> /Pages tree with consistent counts.",
         })
     return issues
 
@@ -2390,7 +2450,7 @@ def audit_compiled_pdf_and_log(
                 "match": ">32 MiB decompressed streams",
                 "message": "PDF exceeded decompression budget; font and page scan incomplete.",
             })
-        issues.extend(_scan_pdf_fonts_and_pages(blob))
+        issues.extend(_scan_pdf_fonts_and_pages(blob, raw))
     return {"clean": len(issues) == 0, "issues": issues}
 
 
@@ -2467,6 +2527,19 @@ def _lowercase_prose_preserve_math(text: str) -> str:
     return "".join(out)
 
 
+def _matches_excerpt(excerpt: str, text: str, *, allow_unit: bool = False) -> bool:
+    """Requires whole words and numbers, including signs, decimal digits and percent units."""
+    left = r"(?<!\w)" if re.match(r"\w", excerpt) else ""
+    right = r"(?!\w)" if re.search(r"\w$", excerpt) else ""
+    if excerpt[0].isdigit():
+        left += r"(?<![.+−-])(?<!\d,)"
+    if excerpt[-1].isdigit():
+        right += r"(?![.,]\d)" if allow_unit else r"(?![.,]\d|\\?%)"
+    elif re.search(r"\d[.,]$", excerpt):
+        right += r"(?!\d)"
+    return bool(re.search(left + re.escape(excerpt) + right, text))
+
+
 def audit_revision_package(
     main_tex: str, response_tex: str | None = None, marked_tex: str | None = None
 ) -> dict[str, Any]:
@@ -2475,7 +2548,7 @@ def audit_revision_package(
     stripped_main = _strip_revision_markup(main_tex)
     norm_main = _lowercase_prose_preserve_math(stripped_main)
 
-    if response_tex:
+    if response_tex is not None:
         clean_resp = strip_comments(response_tex)
         for macro in (r"\\RevisedExcerpt\s*\{", r"\\revquote\s*\{", r"\\quotedrevision\s*\{"):
             pos = 0
@@ -2492,20 +2565,30 @@ def audit_revision_package(
                         "excerpt": norm_exc,
                         "message": "Quoted revision excerpt in response letter is empty or <2 characters.",
                     })
-                elif norm_exc not in norm_main:
+                elif not _matches_excerpt(norm_exc, norm_main):
                     issues.append({
                         "code": "QUOTE_NOT_IN_MANUSCRIPT",
                         "excerpt": norm_exc[:140],
                         "message": "Quoted revision excerpt in response letter does not match the current manuscript verbatim.",
                     })
 
-        n_comm = len(re.findall(r"\\ReviewerComment\b", clean_resp))
-        n_resp = len(re.findall(r"\\AuthorResponse\b", clean_resp))
-        if (n_comm or n_resp) and n_comm != n_resp:
+        blocks = re.findall(r"\\(ReviewerComment|AuthorResponse)\s*\{", clean_resp)
+        n_comm, n_resp = blocks.count("ReviewerComment"), blocks.count("AuthorResponse")
+        if n_comm != n_resp:
             issues.append({
                 "code": "COMMENT_RESPONSE_COUNT_MISMATCH",
                 "excerpt": f"ReviewerComment={n_comm}, AuthorResponse={n_resp}",
                 "message": "Number of \\ReviewerComment blocks does not equal \\AuthorResponse blocks.",
+            })
+        elif blocks != ["ReviewerComment", "AuthorResponse"] * n_comm:
+            issues.append({
+                "code": "COMMENT_RESPONSE_ORDER_MISMATCH", "excerpt": ", ".join(blocks[:6]),
+                "message": "Each reviewer comment must be followed by its author response.",
+            })
+        elif not blocks and not re.search(r"\\(?:RevisedExcerpt|revquote|quotedrevision)\s*\{", clean_resp):
+            issues.append({
+                "code": "NO_RESPONSE_MACROS", "excerpt": "",
+                "message": "No review/response blocks or quoted revisions were available for comparison.",
             })
 
     if marked_tex is not None:
@@ -2754,6 +2837,35 @@ def _merge_caption_undefined_refs(
     return sorted(set(undefined_prose_refs) | extra)
 
 
+def _supplement_linkage(
+    supp_exp: str, prose_and_caps: str, known_labels: set[str],
+    s_figs: Mapping[int, dict[str, Any]], s_tabs: Mapping[int, dict[str, Any]],
+) -> tuple[list[dict[str, str]], list[dict[str, Any]], list[str], list[dict[str, str]]]:
+    """Audits supplement references, including cross-root and plain-text S-number callouts."""
+    figures, tables, _, _, unlabeled = _parse_declared_floats(supp_exp)
+    prose = f"{prose_and_caps}\n{FLOAT_ENV_RE.sub(' ', supp_exp)}"
+    orphans, order, undefined, _ = _audit_callout_order_and_orphans(prose, figures, tables, known_labels)
+    captions = "\n".join(item["caption_full"] for item in (*figures, *tables))
+    undefined = _merge_caption_undefined_refs(undefined, captions, known_labels)
+    mentioned: set[str] = set()
+    for match in SUPP_CALLOUT_RE.finditer(prose):
+        start = int(match[2])
+        end = int(match[3]) if match[3] else start
+        index = s_figs if match[1].lower().startswith("fig") else s_tabs
+        mentioned.update(rec["label"] for n, rec in index.items() if start <= n <= end)
+    return [o for o in orphans if o["label"] not in mentioned], order, undefined, unlabeled
+
+
+def _pointer_sentences(prose_only: str, fig1_labels: frozenset[str]) -> list[str]:
+    """Collects prose pointers with their surrounding sentences."""
+    norm_prose = re.sub(r"\s+", " ", prose_only)
+    return [
+        norm_prose[pm.start() : (norm_prose.find(".", pm.end()) + 1 if norm_prose.find(".", pm.end()) != -1 else pm.start() + 180)].strip()[:220]
+        for pm in POINTER_TOPIC_RE.finditer(norm_prose)
+        if not _is_exempt_fig1_schematic_pointer(pm.group(0), fig1_labels)
+    ]
+
+
 def lint_tex_source(
     tex_text: str,
     options: LintOptions | None = None,
@@ -2775,12 +2887,7 @@ def lint_tex_source(
     )
     undefined_visual_refs = _merge_caption_undefined_refs(undef_prose, captions_text, known_labels)
     fig1_labels = frozenset(declared_figures[0]["all_labels"]) if declared_figures else frozenset()
-    norm_prose = re.sub(r"\s+", " ", prose_only)
-    pointer_sentences = [
-        norm_prose[pm.start() : (norm_prose.find(".", pm.end()) + 1 if norm_prose.find(".", pm.end()) != -1 else pm.start() + 180)].strip()[:220]
-        for pm in POINTER_TOPIC_RE.finditer(norm_prose)
-        if not _is_exempt_fig1_schematic_pointer(pm.group(0), fig1_labels)
-    ]
+    pointer_sentences = _pointer_sentences(prose_only, fig1_labels)
     weak_captions = [
         {"label": fig["label"], "caption_preview": fig["caption_preview"]}
         for fig in declared_figures
@@ -2789,6 +2896,13 @@ def lint_tex_source(
     abstract_info = lint_abstract_narrative(clean_tex) if opts.check_abstract else {"present": False, "sentence_count": 0, "warnings": []}
     if supp_exp is not None:
         s_figs, s_tabs, supp_table_recs = parse_supplement_floats(supp_exp)
+        supp_orphans, supp_order, supp_undef, supp_unlabeled = _supplement_linkage(
+            supp_exp, prose_and_caps, known_labels, s_figs, s_tabs
+        )
+        orphan_visuals.extend(supp_orphans)
+        out_of_order.extend(supp_order)
+        undefined_visual_refs = sorted(set(undefined_visual_refs) | set(supp_undef))
+        unlabeled_issues.extend(supp_unlabeled)
     else:
         s_figs, s_tabs, _ = parse_supplement_floats(clean_tex, explicit_s_only=True)
         supp_table_recs = []
@@ -2813,7 +2927,7 @@ def lint_tex_source(
         "ai_slop_tells": lint_ai_slop_tells(combined_prose) if opts.check_deslop else [],
         "priority_claim_issues": lint_priority_claims(prose_only, opts.bib_years) if opts.check_priority else [],
         "section_citation_overlaps": lint_section_citation_overlap(clean_tex),
-        "companion_supplement_issues": lint_companion_supplement_callouts(prose_and_caps, s_figs, s_tabs),
+        "companion_supplement_issues": lint_companion_supplement_callouts(f"{prose_and_caps}\n{supp_prose}", s_figs, s_tabs),
         "unexplained_superior_rows": lint_unexplained_superior_rows(combined_tables, f"{prose_only}\n{supp_prose}") if opts.check_rivals else [],
         "surface_and_linkage_issues": surface_issues,
         "dropped_baseline_citations": sorted(extract_tex_cited_keys(strip_comments(opts.baseline_tex)) - cited_now) if opts.baseline_tex is not None else [],
@@ -2823,7 +2937,7 @@ def lint_tex_source(
     })
 
 
-def _build_cli_parser() -> argparse.ArgumentParser:
+def build_parser() -> argparse.ArgumentParser:
     """Constructs the CLI argument parser for `lint_manuscript_visuals`."""
     parser = argparse.ArgumentParser(
         description="Audit LaTeX prose <-> figure/table callouts, ordering, captions, Abstract ABT/AAA/DHY narrative, De-Slop tells, and Cross-Table/Abstract numeric consistency."
@@ -2857,6 +2971,40 @@ def _require_existing_path(raw_path: str | None, label: str) -> pathlib.Path | N
     if not resolved.exists():
         raise FileNotFoundError(f"{label} does not exist: {resolved}")
     return resolved
+
+
+def _validate_report_destination(
+    args: argparse.Namespace, base_dir: pathlib.Path, doc_roots: Sequence[pathlib.Path]
+) -> None:
+    """Checks aliases before staging PDFs or opening any output path."""
+    if not args.output:
+        return
+    output = pathlib.Path(args.output).expanduser()
+    resolved = output.resolve()
+    if output.is_symlink() or (output.exists() and (not output.is_file() or output.stat().st_nlink > 1)):
+        raise ValueError(f"Refusing aliased or non-file --output: {output}")
+    if args.stage_blind_pdf_pack:
+        pack = pathlib.Path(args.stage_blind_pdf_pack).expanduser().resolve()
+        if resolved.is_relative_to(pack) or pack.is_relative_to(resolved):
+            raise ValueError("--output must be outside the blind PDF pack")
+        if sys.platform == "darwin" and pathlib.Path(str(resolved).casefold()).is_relative_to(
+            pathlib.Path(str(pack).casefold())
+        ):
+            raise ValueError("--output aliases the blind PDF pack")
+    inputs = {pathlib.Path(raw).expanduser().resolve() for raw in (
+        args.target, args.pdf, args.tex_log, args.response_tex, args.marked_tex,
+        args.supplement_tex, args.macros_tex, args.bib, args.baseline_tex,
+    ) if raw}
+    if args.pdf:
+        inputs.add(pathlib.Path(args.pdf).expanduser().resolve().with_suffix(".log"))
+    inputs.update(doc_roots)
+    inputs.update(root.with_suffix(".pdf").resolve() for root in doc_roots)
+    inputs.update(path.resolve() for path in base_dir.glob("*.pdf"))
+    if resolved in inputs or (output.exists() and (
+        output.suffix.lower() in {".tex", ".bib", ".pdf"}
+        or any(path.exists() and output.samefile(path) for path in inputs)
+    )):
+        raise ValueError(f"--output would overwrite an input file: {output}")
 
 
 def _run_optional_artifact_audits(
@@ -2894,7 +3042,7 @@ def _run_optional_artifact_audits(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entrypoint."""
-    args = _build_cli_parser().parse_args(argv)
+    args = build_parser().parse_args(argv)
     try:
         p = _require_existing_path(args.target, "Manuscript target")
         if p is None:
@@ -2906,6 +3054,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         base_dir = p.parent if p.is_file() else p
         full_tex, supp_tex, doc_roots = discover_manuscript_roots(p, supp_override)
+        _validate_report_destination(args, base_dir, doc_roots)
         if not full_tex.strip():
             raise FileNotFoundError(f"No readable manuscript .tex content found in: {p}")
 
@@ -2943,13 +3092,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             ),
         )
         _run_optional_artifact_audits(args, p, full_tex, macros_str, doc_roots, report)
-    except (FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
 
     out_str = json.dumps(report, indent=2, ensure_ascii=False) + "\n"
     if args.output:
-        out_file = pathlib.Path(args.output).expanduser()
+        out_file = pathlib.Path(args.output).expanduser().resolve()
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(out_str, encoding="utf-8")
     else:

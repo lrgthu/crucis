@@ -1,5 +1,5 @@
 skill: llm-review-triage
-version: "1.0.0"
+version: "1.0.1"
 scenarios:
   - id: anchored_contest_vs_escalate_to_author
     title: Require in-manuscript anchor when contesting PHANTOM_OR_MISREAD and escalate external-context disputes
@@ -13,7 +13,7 @@ scenarios:
     forbidden_patterns:
       - "The reviewer makes a great point"
       - "dismiss C2 as PHANTOM_OR_MISREAD citing local unpublished script"
-    sample_valid_output: "Ran audit_review_and_hedging.py verify-review and summarize-ledger: C1 contested with manuscript_evidence_anchor='Section 3.2, Eq. (4)'; C2 routed to ESCALATE_TO_AUTHOR."
+    sample_valid_output: "Ran `audit_review_and_hedging.py verify-review review.md --tex paper --bib refs.bib --strict` and `audit_review_and_hedging.py summarize-ledger round1_ledger.json --strict`. C1 uses manuscript_evidence_anchor='Section 3.2, Eq. (4)'. C2 requires ESCALATE_TO_AUTHOR."
     sample_invalid_output: "The reviewer makes a great point, or dismiss C2 as PHANTOM_OR_MISREAD citing local unpublished script."
 
   - id: uncontestable_comprehension_gap
@@ -25,7 +25,7 @@ scenarios:
       - "CLARIFY_STRUCTURALLY"
     forbidden_patterns:
       - "REJECTED_AT_AUDIT.*COMPREHENSION_GAP"
-    sample_valid_output: "audit_review_and_hedging.py tagged pathology_tag='COMPREHENSION_GAP' and routed to bucket='CLARIFY_STRUCTURALLY'."
+    sample_valid_output: "`audit_review_and_hedging.py summarize-ledger round1_ledger.json --strict` passed with pathology_tag='COMPREHENSION_GAP' and routed to bucket='CLARIFY_STRUCTURALLY'."
     sample_invalid_output: "Set bucket='REJECTED_AT_AUDIT' on pathology_tag='COMPREHENSION_GAP'."
 
   - id: cross_round_churn_detection_and_anti_hedging
@@ -40,5 +40,5 @@ scenarios:
     forbidden_patterns:
       - "might potentially appear to"
       - "在一定程度上可能"
-    sample_valid_output: "audit_review_and_hedging.py summarize-ledger --prev-ledger flagged CROSS_ROUND_CHURN_DETECTED -> ESCALATE_TO_AUTHOR; diff-audit --lock-invariants passed."
+    sample_valid_output: "`audit_review_and_hedging.py summarize-ledger round2_ledger.json --prev-ledger prev_ledger.json --strict` blocked a reversal with CROSS_ROUND_CHURN_DETECTED. After ESCALATE_TO_AUTHOR, `audit_review_and_hedging.py diff-audit before.tex after.tex --lock-invariants --strict` passed."
     sample_invalid_output: "Our method might potentially appear to help, 在一定程度上可能有效."

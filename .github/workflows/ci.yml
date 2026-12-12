@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
 
@@ -19,15 +20,27 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - name: Scope temporary files to the checkout
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.ci-temp"
+          echo "TMPDIR=$GITHUB_WORKSPACE/.ci-temp" >> "$GITHUB_ENV"
       - name: Run Ruff & strict scientific Python static audit
         run: |
           uvx ruff check plugins scripts tests
           uv run --python ${{ matrix.python-version }} plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py --strict plugins/
-          uv run --python ${{ matrix.python-version }} plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py --strict scripts/pack_runtime.py
+          uv run --python ${{ matrix.python-version }} plugins/scientific-computing/skills/scientific-computing/scripts/audit_scientific_python.py --strict scripts/
           uv run --python ${{ matrix.python-version }} scripts/pack_runtime.py --check-only
       - name: Run regression test suite
         run: uv run --python ${{ matrix.python-version }} tests/test_suite.py
       - name: Verify installer script across all targets & global pins
         run: |
-          ./scripts/install.sh --target all --pin-global
-          ./scripts/install.sh --target all --pin-global --check
+          bash -n scripts/install.sh
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import tempfile
+          with tempfile.TemporaryDirectory(dir=".") as home:
+              env = dict(os.environ, HOME=os.path.abspath(home))
+              for extra in ([], ["--check"]):
+                  subprocess.run(["./scripts/install.sh", "--target", "all", "--pin-global", *extra], env=env, check=True)
+          PY

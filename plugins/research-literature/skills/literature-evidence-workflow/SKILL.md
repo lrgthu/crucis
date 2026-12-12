@@ -40,7 +40,9 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
   --out-dir ./literature/corpus
 ```
 *(Or pass explicit IDs/PDFs via `--papers "arXiv:2305.18290" "10.1038/..." "/path/to/paper.pdf"`.)*
-- Writes `corpus_manifest.json` (`latex_source`, `oa_pdf_fulltext`, `abstract_only`, `metadata_only`) plus clean, collision-free per-paper slots containing `fulltext.tex` + `tables.tex` (arXiv `.tar.gz` or local `.tex`/`.tar.gz`), page-stamped `fulltext.txt` (OA/local `.pdf`), or `abstract_only.txt` / `metadata_only.txt` fallbacks, atomically replacing stale slots.
+- Writes `corpus_manifest.json` and per-paper slots with `fulltext.tex` and `tables.tex` (`latex_source`), page-stamped `fulltext.txt` (`oa_pdf_fulltext`), or `abstract_only.txt` / `metadata_only.txt`. Inspect `unresolved_inputs`, `source_completeness` and `missing_tex_includes` before screening. Supply a complete archive when a standalone TeX file depends on other files.
+- Use `--papers` for local files. JSON cannot name local sources unless you pass `--allow-local-from-json` for a trusted file. That flag limits file access to the JSON directory and its descendants. Downloads check public DNS addresses and each redirect.
+- Rebuilds preflight the entire batch, keep previous slots for rollback, and replace the manifest last. Added files, changed SHA-256 hashes, and legacy slots without ownership records stop the rebuild. For migration, use a new output directory or back up the old corpus before passing `--force` to replace affected slots. Symlinks are rejected even with `--force`.
 - **Non-arXiv PDFs, Figures & Supplements (`paper-finder` + `paper-processing`, when installed)**: For journals without arXiv `.tex` source or papers needing 300-PPI figures and `.xlsx`/`.csv` supplement parsing, download via `paper-finder` (`get_papers.py`) and decompose via `paper-processing` (`process_paper.py`) instead of settling for `[abstract-only]` / `[metadata-only]`.
 
 ### Step 2.2 — Structured Screening & Extraction ([ml_extraction_schemas.md](./references/ml_extraction_schemas.md))
@@ -48,7 +50,7 @@ uv run "$WORKFLOW_DIR/scripts/unpack_paper_corpus.py" \
 - **$5\text{–}30+$ Papers**:
   - **Parallel Delegation**: Fan out one read-only **`crucis-evidence-extractor`** subagent per manifest entry coordinated via **`crucis-synthesizer`** (or run [`./references/evidence_matrix_workflow_template.py`](./references/evidence_matrix_workflow_template.py) in hosts supporting `run_workflow` with `Args={"manifest_path", "research_question", "inclusion_rubric", "output_json_path", "batch_size"}`, `1 <= batch_size <= 8`).
   - **Schema & Provenance Lock**: Follow [`./references/ml_extraction_schemas.md`](./references/ml_extraction_schemas.md) (`canonical_id`, `status`, locked `provenance_tier`), paginating `>800`-line `fulltext.tex` files and recording non-empty `provenance_anchor` + `verbatim_quote` on every included row.
-  - **Strict `not_run != 0 findings` Law**: Retry failed/timed-out workers at most once and stamp remaining failures `"status": "not_run"` (`"included": null`)—never count failed workers as `"included": false` or 0 findings.
+  - **Strict `not_run != 0 findings` Law**. Accept only `"status": "ok"` with boolean `included`, the assigned ID and tier. Retry failures and mismatches once. Record remaining failures as `"status": "not_run"` with `"included": null` and `failure_reason`.
 
 ### Step 2.3 — Compile CSV, Markdown & Booktabs LaTeX (`compile_evidence_matrix.py`)
 ```bash
@@ -61,7 +63,8 @@ uv run "$WORKFLOW_DIR/scripts/compile_evidence_matrix.py" \
   --label "tab:related_work" \
   --strict
 ```
-- `--manifest` locks each paper's authoritative `provenance_tier` from `corpus_manifest.json` and detects any manifest paper missing from `extractions.json`; `--strict` exits non-zero (`INCOMPLETE_EXTRACTION_WORKERS`) whenever any paper is `not_run` or missing. Emits `Artifact-First` `evidence_matrix.csv`, `evidence_matrix.md`, and `comparison_table.tex` (`booktabs` + `tabularx`).
+- `--manifest` locks each paper's `provenance_tier` and detects missing extractions. The compiler accepts legacy boolean decisions with omitted status or `completed` as `ok`. Other unknown statuses fail validation.
+- Successful runs write `evidence_matrix.csv`, `evidence_matrix.md`, and `comparison_table.tex` (`booktabs` + `tabularx`). Use a dedicated output directory. A strict run removes the previous table before validation and withholds the new table on failure. Missing or `not_run` workers return exit 1 (`INCOMPLETE_EXTRACTION_WORKERS`) with a CSV and Markdown audit. Invalid data returns exit 2. Formula-like text is quoted in CSV.
 - **Interactive Quantitative Tables (`dataset-curator` + `curated-dataset-viewer`, when installed)**: When curating multi-paper numerical measurement tables requiring interactive filtering, quote inspection, and `.xlsx` export, pair with `dataset-curator` (+ `curated-dataset-viewer` when supported by host IDE).
 
 ---

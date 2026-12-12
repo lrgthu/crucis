@@ -1,4 +1,4 @@
-# Crucis · Research Literature Intelligence (`v1.0.0`)
+# Crucis · Research Literature Intelligence (`v1.0.1`)
 
 Global Stage-1 plugin bridging scholarly literature/domain databases (`scientific-literature`, `neuroscience-datasets`, `genomics`, `chemistry`, `structural-biology`) and downstream manuscript/figure synthesis (`scientific-writing`) using a **100% open, zero-subscription scholarly stack** (Semantic Scholar Academic Graph & SPECTER2 Recommendations + OpenAlex + OpenReview + arXiv LaTeX/HTML + Crossref / Retraction Watch):
 

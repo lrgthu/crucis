@@ -1,13 +1,13 @@
 <div align="center">
-  <img src="./assets/crucis-logo.svg" alt="Crucis v1.0.0 — 强推论开源科研智能体技能套件" width="840">
+  <img src="./assets/crucis-logo.svg" alt="Crucis v1.0.1 — 强推论开源科研智能体技能套件" width="840">
 
   <p>
     <a href="./README.md">English Documentation (README.md)</a> · <strong>中文文档</strong>
   </p>
 
   <p>
-    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
-    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-84%2F84%20Offline%20Tests-10B981.svg" alt="Verification: 84/84 Offline Tests"></a>
+    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.1-0EA5E9.svg" alt="Crucis v1.0.1"></a>
+    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-124%2F124%20Offline%20Tests-10B981.svg" alt="Verification: 124/124 Offline Tests"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
     <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/Python-3.10%2B%20(uv%20PEP%20723)-3776AB.svg" alt="Python 3.10+ (uv)"></a>
     <a href="#安装与确定性分发打包"><img src="https://img.shields.io/badge/Agents-Antigravity%20%C2%B7%20Claude%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20Cursor-10B981.svg" alt="Supported Agents"></a>
@@ -26,7 +26,7 @@
 
 ---
 
-**Crucis**（**v1.0.0**）是一套面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端强推论科研智能体技能套件（*Experimentum Crucis* Skill Suite）**。
+**Crucis**（**v1.0.1**）是一套面向 **Google Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Gemini CLI** 与 **Cursor** 的**零订阅费、端到端强推论科研智能体技能套件（*Experimentum Crucis* Skill Suite）**。
 
 **Crucis** 得名于培根与牛顿的**关键判决实验（*Experimentum Crucis*）**——即在十字路口用一次最小判决性实验将相互竞争的假说 $H_1$ 与 $H_2/H_0$ 彻底分流——同时也指代南天导航星座**南十字座（*Crux*）**。Crucis 用贯穿科研全周期的**确定性代码证伪门禁**，系统性取代凭空拍脑袋的 AI 选题、割裂昂贵的商业文献 SaaS、缺乏随机流与地板校准的实验脚本、打补丁式改稿以及唯唯诺诺的多轮大模型审稿退化循环。
 
@@ -76,11 +76,11 @@ flowchart LR
 
 ## 5 大插件、7 个核心技能与 3 个隔离子智能体
 
-> **零破坏品牌层命名架构**：`Crucis` 作为套件品牌（`v1.0.0`）与子智能体命名空间（`crucis-*`），同时完整保留 5 个插件目录名与 7 个自然意图技能名（如 `scientific-ideation`、`scholarly-graph-audit`、`scientific-writing`），确保各宿主 Agent 基于自然语言意图自动触发时保持 100% 向下兼容。
+> **零破坏品牌层命名架构**：`Crucis` 作为套件品牌（`v1.0.1`）与子智能体命名空间（`crucis-*`），同时完整保留 5 个插件目录名与 7 个自然意图技能名（如 `scientific-ideation`、`scholarly-graph-audit`、`scientific-writing`），确保各宿主 Agent 基于自然语言意图自动触发时保持 100% 向下兼容。
 
 ### 插件、技能与常驻上下文预算表
 
-| 阶段 | 插件目录 (`v1.0.0`) | 技能 (`SKILL.md`) | 常驻规则体积 | 确定性 CLI 工具 (`uv run`) |
+| 阶段 | 插件目录 (`v1.0.1`) | 技能 (`SKILL.md`) | 常驻规则体积 | 确定性 CLI 工具 (`uv run`) |
 | :--- | :--- | :--- | :---: | :--- |
 | **Stage 0** | [`scientific-ideation`](./plugins/scientific-ideation/README.md) | `scientific-ideation` | `2,596 B` | `lint_research_ideas.py` · `research_status.py` |
 | **Stage 1** | [`research-literature`](./plugins/research-literature/README.md) | `scholarly-graph-audit`<br/>`literature-evidence-workflow` | `2,509 B` | `scholarly_graph.py` · `render_citation_map.py`<br/>`unpack_paper_corpus.py` · `compile_evidence_matrix.py` |
@@ -88,7 +88,7 @@ flowchart LR
 | **Stage 3** | [`scientific-writing`](./plugins/scientific-writing/README.md) | `scientific-writing` *(自动级联 `scientific-figures`)*<br/>`scientific-figures` | `3,732 B` | `compile_manuscript_metrics.py` · `lint_manuscript_visuals.py`<br/>`figure_asset_atlas.py` *(+ `publication_rcparams.py`)* |
 | **按需独立** | [`llm-review-triage`](./plugins/llm-review-triage/README.md) | `llm-review-triage` | **`0 B`** *(零常驻)* | `audit_review_and_hedging.py` |
 
-*（可选全局路由器 [`rules/GLOBAL_RESEARCH_ROUTER.md`](./rules/GLOBAL_RESEARCH_ROUTER.md) 仅 `3,644 B` `< 4,000 B`；4 个核心插件 `AGENTS.md` 合计 `12,097 B` `<= 18,500 B`；全部 YAML `description` 均 `<= 355` 字符。）*
+*（可选全局路由器 [`rules/GLOBAL_RESEARCH_ROUTER.md`](./rules/GLOBAL_RESEARCH_ROUTER.md) 仅 `3,700 B` `< 4,000 B`；4 个核心插件 `AGENTS.md` 合计 `12,097 B` `<= 18,500 B`；全部 YAML `description` 均 `<= 355` 字符。）*
 
 ### 3 个 `crucis-*` 上下文隔离子智能体（2 个只读 Worker + 1 个可写协调合成器）
 
@@ -96,9 +96,9 @@ flowchart LR
 
 | 子智能体名称 | 角色定位与权限级别 | 强制工具白名单与隔离策略 | 核心科研防伪契约 |
 | :--- | :--- | :--- | :--- |
-| **`crucis-blind-referee`** | **只读冷启动纯 PDF 盲审员** (`scientific-writing`) | **严格只读**（`Read, Grep, Glob` / `[read_file]`）；`omitClaudeMd: true`；禁用 `Write/Edit/Bash/Agent` | **锁死在仓库外部独立盲审目录 `../<project>_blind_pdf_pack`** 并使用异族模型；一旦检测到宿主仓库剧透标记立即报 `CONTAMINATED_BLIND_CONTEXT` 终止；强制先输出 Step-0 `Paraphrase-First`（`0A`/`0B` 独立复述）再执行四项数理/跨表审计。 |
-| **`crucis-evidence-extractor`** | **只读单篇文献证据抽取员** (`research-literature`) | **严格只读**（`Read, Grep, Glob` / `[read_file]`）；`omitClaudeMd: true`；禁用 `Write/Edit/Bash/Agent` | 先读 `tables.tex`，再按 800 行分块通读 `fulltext.tex` / `fulltext.txt` / `abstract_only.txt` / `metadata_only.txt`；输出带 `canonical_id`、`status`、锁定 `provenance_tier` 与逐字原句引用的 JSON，严禁在摘要级条目上脑补实验超参。 |
-| **`crucis-synthesizer`** | **Artifact-First 并行协调与合成器** (`research-literature`) | **只读 + 写产出物 + 派发子智能体**（`Read, Grep, Glob, Write, Agent`）；`omitClaudeMd: true`；禁用 `Bash/Edit` | 按 `<= 8` 并发批次调度抽取 Worker，超时/异常最多重试 1 次，仍失败条目强制记为 `"status": "not_run"`（铁律 **`not_run != 0 findings`**）；完整报告直接落盘，向主会话仅返回 `<= 250` 词高信噪比摘要。 |
+| **`crucis-blind-referee`** | **只读冷启动纯 PDF 盲审员** (`scientific-writing`) | `tools: [Read, Grep, Glob]` · `disallowedTools: [Write, Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` · Antigravity `[read_file]` | **锁死在仓库外部独立盲审目录 `../<project>_blind_pdf_pack`** 并使用异族模型；一旦检测到宿主仓库剧透标记立即报 `CONTAMINATED_BLIND_CONTEXT` 终止；强制先输出 Step-0 `Paraphrase-First`（`0A`/`0B` 独立复述）再执行四项数理/跨表审计。 |
+| **`crucis-evidence-extractor`** | **只读单篇文献证据抽取员** (`research-literature`) | `tools: [Read, Grep, Glob]` · `disallowedTools: [Write, Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` · Antigravity `[read_file]` | 先读 `tables.tex`，再按 800 行分块通读 `fulltext.tex` / `fulltext.txt` / `abstract_only.txt` / `metadata_only.txt`；输出带 `canonical_id`、`status`、锁定 `provenance_tier` 与逐字原句引用的 JSON，严禁在摘要级条目上脑补实验超参。 |
+| **`crucis-synthesizer`** | **Artifact-First 并行协调与合成器** (`research-literature`) | `tools: [Agent, Read, Grep, Glob, Write]` · `disallowedTools: [Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` | 按 `<= 8` 并发批次调度抽取 Worker，超时/异常最多重试 1 次，仍失败条目强制记为 `"status": "not_run"`（铁律 **`not_run != 0 findings`**）；完整报告直接落盘，向主会话仅返回 不超过 12 行的摘要。 |
 
 ---
 
@@ -106,12 +106,12 @@ flowchart LR
 
 ```text
 crucis/
-├── assets/crucis-logo.svg               # Crucis v1.0.0 矢量主视觉徽标（自适应 GitHub 亮/暗色主题）
+├── assets/crucis-logo.svg               # Crucis v1.0.1 矢量主视觉徽标（自适应 GitHub 亮/暗色主题）
 ├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code 市场清单与 `omitClaudeMd: true` 子智能体
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI 技能与子智能体目录清单
 ├── docs/{harnesses.md, claude.md, codex.md} # 跨宿主防剧透上下文隔离与 Artifact-First 交付规范
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # 可选全局常驻 Stage 0–3 科研路由 (--pin-global)
-├── scripts/{install.sh, pack_runtime.py}# 信号安全原子安装器与四目标确定性运行时打包器
+├── scripts/{install.sh, install_runtime.py, pack_runtime.py}  # 信号安全原子安装器与四目标确定性运行时打包器
 ├── tests/test_suite.py                  # 全量离线回归测试套件（Python 3.10+ 双版本验证）
 └── plugins/
     ├── scientific-ideation/             # Stage 0: 选题品味、强推论、TRIZ 假妥协分离与关键证伪预检
@@ -168,6 +168,8 @@ cd crucis
 ./scripts/install.sh --target all --pin-global --check
 ```
 
+安装器以 SHA-256 清单保护技能、插件和 Claude 子智能体。旧安装缺少有效清单时，只有内容与新版一致才能直接升级。遇到本地改动，请先备份，再决定是否用 `--force` 替换。单独运行 `--target codex --pin-global --check` 时，超出 32,768 B 上限将返回非零退出码。`--target all` 会报告 `SKIPPED BY CAP` 并继续检查其他目标。
+
 **Claude Code 插件市场**用户也可直接注册本仓库（获得与脚本安装完全一致的 `omitClaudeMd: true` 及只读工具白名单隔离）：
 ```text
 /plugin marketplace add lrgthu/crucis
@@ -178,7 +180,7 @@ cd crucis
 
 ```bash
 uv run python scripts/pack_runtime.py --check-only
-uv run python scripts/pack_runtime.py --target all --out-dir ./dist
+uv run python scripts/pack_runtime.py --target all --output ./dist
 ```
 
 ---
@@ -243,6 +245,8 @@ uv run "$WF_CLI/unpack_paper_corpus.py" \
   --max-papers 15 \
   --out-dir ./literature/corpus
 
+# 先让抽取 Worker 在 ./literature/extractions.json 中为每篇论文写入一行。
+# 已判定用 status=ok 和 included=true/false，未执行用 status=not_run 和 included=null。
 uv run "$WF_CLI/compile_evidence_matrix.py" \
   ./literature/extractions.json \
   --manifest ./literature/corpus/corpus_manifest.json \
@@ -268,13 +272,15 @@ FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_ass
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
 
 # 1. Stage 0 <-> Stage 3 预注册漂移对账（校验同一研究领域/数据集对应关系、等算力基线完整性、主终点 Kill Rule 与 Cloud Pivot）
-uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+# kv 示例与 Stage 0 的指标和预算一致。省略 --domain kv 会生成独立的 NSD 示例。
+uv run "$METRICS_CLI" init-template ./results/metrics_registry.json --domain kv
 uv run "$METRICS_CLI" check-prereg ./ideation/ideas_spec.json ./results/metrics_registry.json \
   --candidate-id idea_1_mechanism \
-  --tex ./manuscript \
   --strict
 
 # 2. 编译无碰撞 \Metric{<id>} 宏，强制校验 8 元组协议、均匀随机/零参先验硬地板、留一法 (LOCO) 稳健性及 statcheck 统计核验
+# 以下命令需已有稿件及编译产物。diff 需要两个独立的注册表快照。
+# statcheck --strict 未检测到统计元组时会失败。确认无需检查时可加 --allow-empty。
 uv run "$METRICS_CLI" compile ./results/metrics_registry.json \
   --tex ./manuscript \
   --tex-macros ./manuscript/generated/metrics_macros.tex \
@@ -294,10 +300,12 @@ uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
 uv run "$LINT_CLI" ./manuscript \
   --pdf ./manuscript/main.pdf \
   --tex-log ./manuscript/main.log \
-  --stage-blind-pdf-pack ../my_paper_blind_pdf_pack \
+  --stage-blind-pdf-pack ../crucis_blind_pdf_pack \
   --strict
 ```
-*（注意：`--stage-blind-pdf-pack` 必须指向**文稿仓库及任何含 `AGENTS.md`/`CLAUDE.md`/`.git` 祖先目录之外**的独立路径，如 `../my_paper_blind_pdf_pack`，以通过 `outside_repo_context_verified` 物理防剧透认证。）*
+*（注意：`--stage-blind-pdf-pack` 必须指向**文稿仓库及任何含 `AGENTS.md`/`CLAUDE.md`/`.git` 祖先目录之外**的独立路径，如 `../crucis_blind_pdf_pack`，以通过 `outside_repo_context_verified` 物理防剧透认证。）*
+
+盲审工具通过 `uv` 加载 `pypdf`，核验页面树并使用匿名文件名。旧盲审包没有 SHA-256 清单时，请另选空目录重新生成。
 
 ### 按需独立激活 — AI 外审意见 Area-Chair 分诊与防限定词退化盾（`/llm-review-triage`）
 ```bash

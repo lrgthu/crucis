@@ -57,11 +57,23 @@ ABT_RESOLUTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Bind the bound to an outcome. A setup value (n=10, 4 h, 20% budget)
+# somewhere else in the sentence cannot define a decision rule.
+_OUTCOME = (
+    r"\b(?:accuracy|recall|precision|f1|auc|auroc|ndcg|accuracy@\d+|recall@\d+|loss|error|"
+    r"perplexity|latency|throughput|gain|improvement|drop|change|difference|delta|"
+    r"effect(?:\s+size)?|score|correlation|p(?:-value)?|r2|r²|rmse|mae|mse|"
+    r"improve[sd]?|recover[sd]?|increase[sd]?|decrease[sd]?|reduce[sd]?)\b"
+    r"|准确率|召回率|延迟|吞吐量|误差|损失|增益|提升"
+)
+_BOUND = (
+    r"(?:[<>≤≥]=?|==?|\b(?:below|above|under|over|less\s+than|greater\s+than|"
+    r"at\s+least|at\s+most|within|exceeds?)\b|低于|高于|小于|大于|不足)"
+    r"\s*[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?"
+)
 QUANT_KILL_RE = re.compile(
-    r"(?:(?:[<>≤≥]=?|=)\s*[+-]?\d+(?:\.\d+)?|"
-    r"\b\d+(?:\.\d+)?\s*(?:%|pp|percentage\s+points?|fold|x|bits?|db|ms|sec|s|h|std|sd)\b|"
-    r"\bp\s*[<≤=>≥]\s*0?\.\d+|"
-    r"\b(?:below|above|under|over|less\s+than|greater\s+than|at\s+least|at\s+most|within|exceeds?)\s+[+-]?\d+(?:\.\d+)?)",
+    rf"(?:{_OUTCOME})\s*(?:(?:is|falls?|drops?|stays?|remains?|by|of|gain|improvement)\s+)*{_BOUND}"
+    rf"|{_BOUND}\s*(?:%|pp|percentage\s+points?|ms|s|db)?\s*(?:{_OUTCOME})",
     re.IGNORECASE,
 )
 
@@ -363,7 +375,7 @@ def _audit_candidate_core(cand: Mapping[str, Any], cid: str) -> list[dict[str, s
         issues.append({"candidate_id": cid, "severity": "ERROR", "code": "VAGUE_OR_MISSING_SPEC", "message": "Candidate `title` must be a string (>=5 chars)."})
     archetype = _req_str(cand, "archetype") or ""
     if archetype not in VALID_ARCHETYPES:
-        issues.append({"candidate_id": cid, "severity": "WARNING", "code": "UNKNOWN_ARCHETYPE", "message": f"Archetype `{archetype}` not in {sorted(VALID_ARCHETYPES)}."})
+        issues.append({"candidate_id": cid, "severity": "ERROR", "code": "UNKNOWN_ARCHETYPE", "message": f"Archetype `{archetype}` not in {sorted(VALID_ARCHETYPES)}."})
     c_abt = _req_str(cand, "c_abt") or ""
     if len(c_abt) < 35 or not _has_ordered_abt_structure(c_abt):
         issues.append({"candidate_id": cid, "severity": "ERROR", "code": "MISSING_ABT_CONTRADICTION", "message": "`c_abt` must be a string stating setup [AND] -> bottleneck contrast [BUT] -> falsifiable resolution [THEREFORE] in order."})
@@ -470,7 +482,8 @@ def _audit_triz_and_liabilities(
             ),
         })
 
-    is_prescriptive = str(cand.get("archetype") or "") in PRESCRIPTIVE_LIABILITY_ARCHETYPES
+    archetype = _req_str(cand, "archetype")
+    is_prescriptive = archetype in PRESCRIPTIVE_LIABILITY_ARCHETYPES
     raw_fc = cand.get("false_compromise_targeted")
     fc_active = False
     if raw_fc is None:
@@ -478,17 +491,29 @@ def _audit_triz_and_liabilities(
             fc_active = True
             issues.append({
                 "candidate_id": cid,
-                "severity": "WARNING",
+                "severity": "ERROR",
                 "code": "MISSING_FALSE_COMPROMISE_SPEC",
-                "message": "Prescriptive candidate omits `false_compromise_targeted` (`'Parameter X vs. Parameter Y'` or `'No false compromise detected'`).",
+                "message": "Prescriptive candidates must state the trade-off in `false_compromise_targeted`.",
             })
     elif not isinstance(raw_fc, str) or len(raw_fc.strip()) < 12:
         issues.append({"candidate_id": cid, "severity": "ERROR", "code": "VAGUE_OR_MISSING_SPEC", "message": "`false_compromise_targeted` must be a string (>=12 chars) or `'No false compromise detected'`."})
     else:
         fc_clean = raw_fc.strip()
-        fc_active = not fc_clean.lower().startswith("no false compromise")
-        if fc_active and not COMPROMISE_TENSION_RE.search(fc_clean):
-            issues.append({"candidate_id": cid, "severity": "WARNING", "code": "MALFORMED_FALSE_COMPROMISE", "message": "State `false_compromise_targeted` as `'Parameter X vs. Parameter Y'` or `'No false compromise detected'`."})
+        fc_active = not re.match(r"no\s+false\s+compromise\b", fc_clean, flags=re.IGNORECASE)
+        if not fc_active and archetype not in {"diagnostic_refutation", "scaling_or_boundary_law"}:
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "MALFORMED_FALSE_COMPROMISE",
+                "message": "Only diagnostic refutations and boundary laws may declare no false compromise.",
+            })
+        elif fc_active and not COMPROMISE_TENSION_RE.search(fc_clean):
+            issues.append({
+                "candidate_id": cid,
+                "severity": "ERROR",
+                "code": "MALFORMED_FALSE_COMPROMISE",
+                "message": "Describe the trade-off as 'Parameter X vs. Parameter Y'.",
+            })
     issues.extend(_audit_secondary_liabilities(cand, cid, fc_active=fc_active, is_prescriptive=is_prescriptive))
     return issues
 
@@ -516,18 +541,18 @@ def _audit_crucial_experiment(
                 "message": f"`crucial_experiment.{c_field}` must be a string (>={min_len} chars).",
             })
     kill = _req_str(crucial, "kill_condition")
-    if kill is None or len(kill) < 20 or not QUANT_KILL_RE.search(kill):
+    kc = crucial.get("kill_criteria")
+    if kc is None and not QUANT_KILL_RE.search(kill or ""):
         issues.append({
             "candidate_id": cid,
             "severity": "ERROR",
             "code": "MISSING_KILL_CONDITION",
-            "message": "`crucial_experiment.kill_condition` must be a quantitative falsification threshold (>=20 chars with an explicit numeric bound).",
+            "message": "Supply a numeric comparison tied to an outcome (e.g. recall gain < 5 pp), or structured `kill_criteria`.",
         })
-    kc = crucial.get("kill_criteria")
     if kc is not None:
         valid_kc = (
             isinstance(kc, Mapping)
-            and bool(_req_str(kc, "metric_id"))
+            and re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", _req_str(kc, "metric_id") or "")
             and (_req_str(kc, "operator") in KILL_OPERATORS)
             and _is_real_num(kc.get("threshold"))
         )
@@ -661,12 +686,18 @@ def _check_portfolio_diversity(
 def _build_ranked_entries(
     raw_cands: Sequence[Mapping[str, Any]],
     parsed_scores: Sequence[dict[str, float]],
-    tiers: Sequence[int],
+    issues: Sequence[Mapping[str, str]],
 ) -> list[dict[str, Any]]:
     """Builds Pareto-sorted candidate summary records."""
     ranked: list[dict[str, Any]] = []
-    for idx, (cand, sdict, tier) in enumerate(zip(raw_cands, parsed_scores, tiers)):
-        scores_valid = all(sdict[k] >= 1.0 for k in SCORE_KEYS)
+    invalid_ids = {i["candidate_id"] for i in issues if i["severity"] == "ERROR"}
+    eligible = [
+        idx for idx, cand in enumerate(raw_cands)
+        if _req_str(cand, "id") and cand["id"] not in invalid_ids
+    ]
+    points = [(parsed_scores[i]["feasibility"], parsed_scores[i]["knowledge_gain"]) for i in eligible]
+    for idx, tier in zip(eligible, compute_pareto_tiers(points)):
+        cand, sdict = raw_cands[idx], parsed_scores[idx]
         composite = round(
             0.35 * sdict["knowledge_gain"]
             + 0.30 * sdict["feasibility"]
@@ -677,6 +708,10 @@ def _build_ranked_entries(
         raw_crucial = cand.get("crucial_experiment")
         crucial = raw_crucial if isinstance(raw_crucial, Mapping) else {}
         est_h = crucial.get("estimated_hours")
+        rule = crucial.get("kill_criteria")
+        kill = _req_str(crucial, "kill_condition")
+        if not kill and isinstance(rule, Mapping):
+            kill = f"{rule['metric_id']} {rule['operator']} {rule['threshold']}"
         raw_liab = cand.get("secondary_liabilities")
         liab_list = (
             [x.strip() for x in raw_liab if isinstance(x, str) and x.strip()]
@@ -689,12 +724,12 @@ def _build_ranked_entries(
             "title": str(cand.get("title") or ""),
             "archetype": str(cand.get("archetype") or ""),
             "pareto_tier": tier,
-            "is_pareto_optimal": bool(tier == 1 and scores_valid),
+            "is_pareto_optimal": tier == 1,
             "composite_score": composite,
             "scores": sdict,
             "false_compromise_targeted": str(cand.get("false_compromise_targeted") or ""),
             "secondary_liabilities": liab_list,
-            "kill_condition": str(crucial.get("kill_condition") or ""),
+            "kill_condition": kill,
             "estimated_hours": float(est_h) if _is_real_num(est_h) else None,
             "cloud_pivot_plan": str(cand.get("cloud_pivot_plan") or ""),
         })
@@ -810,7 +845,13 @@ def _extract_valid_candidates(
     if isinstance(raw_list, list):
         for idx, item in enumerate(raw_list):
             if isinstance(item, Mapping):
-                raw_cands.append(item)
+                normalized = {
+                    key: value.strip() if isinstance(value, str) else value
+                    for key, value in item.items()
+                }
+                if normalized.get("archetype") == "scaling_law_or_boundary":
+                    normalized["archetype"] = "scaling_or_boundary_law"
+                raw_cands.append(normalized)
             else:
                 top_issues.append({
                     "candidate_id": f"candidates[{idx}]",
@@ -869,8 +910,7 @@ def audit_portfolio(payload: Any) -> dict[str, Any]:
     issues, parsed_scores = _evaluate_all_candidates(raw_cands, max_hours, weekly_focus)
     issues = top_issues + issues
     issues.extend(_check_portfolio_diversity(raw_cands))
-    tiers = compute_pareto_tiers([(s["feasibility"], s["knowledge_gain"]) for s in parsed_scores])
-    ranked = _build_ranked_entries(raw_cands, parsed_scores, tiers)
+    ranked = _build_ranked_entries(raw_cands, parsed_scores, issues)
     errors = sum(1 for item in issues if item["severity"] == "ERROR")
     warnings = sum(1 for item in issues if item["severity"] == "WARNING")
     return {
@@ -962,8 +1002,8 @@ def render_markdown_brief(
     return "\n".join(lines)
 
 
-def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    """Parses CLI arguments for lint_research_ideas."""
+def build_parser() -> argparse.ArgumentParser:
+    """Builds the Stage-0 candidate audit parser."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "input_json",
@@ -1002,7 +1042,12 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Return exit code 1 if any ERROR or WARNING is found.",
     )
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parses CLI arguments for lint_research_ideas."""
+    return build_parser().parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1038,7 +1083,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("w", encoding="utf-8") as handle:
             handle.write(out_text)
-    if args.markdown_out is not None and isinstance(payload, Mapping):
+    if args.markdown_out is not None and isinstance(payload, Mapping) and (not args.strict or report["clean"]):
         md_text = render_markdown_brief(payload, report)
         args.markdown_out.parent.mkdir(parents=True, exist_ok=True)
         with args.markdown_out.open("w", encoding="utf-8") as handle:

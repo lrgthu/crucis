@@ -407,9 +407,21 @@ def executable_body_lines(
 
 
 def _collect_imported_rng_aliases(tree: ast.Module) -> set[str]:
-    """Finds direct symbol aliases imported from `random`, `numpy.random`, or `torch`."""
+    """Find direct function aliases and dotted calls through aliased RNG modules."""
     aliases: set[str] = set()
     for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    prefix = alias.name + "."
+                    aliases.update(
+                        f"{alias.asname}.{call[len(prefix):]}"
+                        for call in GLOBAL_RNG_CALLS if call.startswith(prefix)
+                    )
+        if isinstance(node, ast.ImportFrom) and node.module == "numpy":
+            for alias in node.names:
+                if alias.name == "random":
+                    aliases.update(f"{alias.asname or alias.name}.{fn}" for fn in _NP_RNG_FUNCS)
         if isinstance(node, ast.ImportFrom) and node.module in {
             "random",
             "numpy.random",
@@ -760,6 +772,21 @@ def _extract_assigned_names(target: ast.AST) -> set[str]:
     return set()
 
 
+def _nan_rejections(test: ast.AST) -> set[str]:
+    """Return variables whose NaN makes the condition true on its own."""
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+        return set().union(*(_nan_rejections(part) for part in test.values))
+    negated = isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+    call = test.operand if negated else test
+    if isinstance(call, ast.Call) and len(call.args) == 1:
+        predicate = "isfinite" if negated else "isnan"
+        if dotted_name(call.func) in {f"{mod}.{predicate}" for mod in ("math", "np", "numpy")}:
+            name = dotted_name(call.args[0])
+            if name:
+                return {name}
+    return set()
+
+
 def _check_single_sided_float_bounds(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     float_params: set[str],
@@ -813,13 +840,12 @@ def _check_unclosed_figures_and_float_bounds(
                     bound = [nm for nm in _extract_assigned_names(t) if nm != "_"]
                     if bound:
                         fig_vars.add(bound[0])
-        elif isinstance(sub, (ast.If, ast.Assert)):
-            for call_n in ast.walk(sub.test):
-                if isinstance(call_n, ast.Call) and (dotted_name(call_n.func) or "").endswith(("isnan", "isfinite")):
-                    for arg in call_n.args:
-                        aname = dotted_name(arg)
-                        if aname:
-                            finite_guard_lines.setdefault(aname, sub.lineno)
+        elif isinstance(sub, ast.If):
+            rejected = _nan_rejections(sub.test)
+            float_params.update(rejected)
+            if sub in fn.body and any(isinstance(stmt, ast.Raise) for stmt in sub.body):
+                for name in rejected:
+                    finite_guard_lines.setdefault(name, sub.lineno)
         elif isinstance(sub, ast.Return) and sub.value is not None:
             if (
                 isinstance(sub.value, ast.Call)
@@ -1021,7 +1047,7 @@ def _audit_except_and_bounds(node: ast.AST, rel_file: str) -> list[Finding]:
                     "Broad `except Exception:` without logging or re-raising silently masks numerical/data corruption (Google §2.4).",
                 ))
     elif isinstance(node, ast.If) and any(isinstance(s, ast.Raise) for s in node.body):
-        reported_vars: set[str] = set()
+        reported_vars = _nan_rejections(node.test)
         for sub_t in ast.walk(node.test):
             if isinstance(sub_t, ast.BoolOp) and isinstance(sub_t.op, ast.Or) and len(sub_t.values) >= 2:
                 dirs_by_var: dict[str, set[str]] = {}
@@ -1308,7 +1334,7 @@ def audit_target(target: pathlib.Path) -> dict[str, Any]:
     }
 
 
-def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     """Parses CLI options for audit_scientific_python."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -1328,7 +1354,12 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Exit with code 1 if any ERROR or WARNING finding is reported.",
     )
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse command line arguments."""
+    return build_parser().parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

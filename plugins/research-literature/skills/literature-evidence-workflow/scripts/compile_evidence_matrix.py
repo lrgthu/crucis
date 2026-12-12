@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import json
 import math
 import pathlib
 import re
 import sys
+import tempfile
 import types
 from collections.abc import Mapping, Sequence
 from typing import Any, NoReturn
@@ -232,7 +234,7 @@ def latex_escape(val: Any, *, protect_leading_bracket: bool = False) -> str:
 def md_escape(val: Any) -> str:
     """Escapes pipes and control/newline characters inside Markdown table headers, cells, and bullets."""
     s = re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(val if val is not None else "—")).strip()
-    return s.replace("|", r"\|")
+    return html.escape(s, quote=False).replace("|", r"\|")
 
 
 def is_numeric_column(rows: Sequence[dict[str, Any]], col: str) -> bool:
@@ -332,6 +334,18 @@ def _is_not_run_row(row: Mapping[str, Any]) -> bool:
     return str(row.get("status") or "").strip().lower() == "not_run"
 
 
+def _csv_cell(value: Any) -> Any:
+    """Quotes formula-like spreadsheet cells without changing signed numeric data."""
+    if not isinstance(value, str):
+        return value
+    stripped = value.strip()
+    if stripped.startswith(("=", "+", "-", "@")) and not re.fullmatch(
+        r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?%?", stripped
+    ):
+        return "'" + value
+    return value
+
+
 def _write_csv_table(
     csv_path: pathlib.Path,
     included_rows: Sequence[dict[str, Any]],
@@ -347,13 +361,13 @@ def _write_csv_table(
         )
     )
     with csv_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=all_keys, extrasaction="ignore")
-        writer.writeheader()
+        writer = csv.writer(f)
+        writer.writerow([_csv_cell(k) for k in all_keys])
         for r in included_rows:
             row_copy = dict(r)
             if not row_copy.get("provenance_anchor") and row_copy.get("section_or_table"):
                 row_copy["provenance_anchor"] = row_copy["section_or_table"]
-            writer.writerow(row_copy)
+            writer.writerow([_csv_cell(row_copy.get(k, "")) for k in all_keys])
 
 
 def _write_csv_and_markdown(
@@ -544,11 +558,16 @@ def _validate_extraction_rows(
         if not isinstance(orig_item, dict):
             _fail_extraction(f"Row {idx} must be a JSON object, got {type(orig_item).__name__}.")
         item = dict(orig_item)
-        not_run = _is_not_run_row(item)
+        # Legacy records omitted status or used "completed". Only boolean decisions qualify.
+        status = item.get("status", "ok")
+        if not isinstance(status, str) or status not in {"ok", "completed", "not_run"}:
+            _fail_extraction(f"Row {idx} has unknown worker status {status!r}.")
+        not_run = status == "not_run"
+        item["status"] = "not_run" if not_run else "ok"
         inc = item.get("included")
         if not_run:
-            if inc is True:
-                _fail_extraction(f"Row {idx} has status='not_run' and cannot declare included=true.")
+            if "included" not in item or inc is not None:
+                _fail_extraction(f"Row {idx} with status='not_run' must declare included=null.")
         elif not isinstance(inc, bool):
             _fail_extraction(
                 f"Row {idx} must declare boolean 'included' (true/false) or status='not_run', got {inc!r}."
@@ -623,8 +642,36 @@ def _load_manifest_maps(
     return tiers, labels
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint."""
+def _publish_matrix(
+    out_dir: pathlib.Path,
+    rows: Sequence[dict[str, Any]],
+    included: list[dict[str, Any]],
+    missing: Sequence[dict[str, Any]],
+    args: argparse.Namespace,
+) -> int:
+    """Stages all outputs before replacing them, withholding TeX when strict coverage fails."""
+    cols = _resolve_columns(args.columns, included)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out_dir, prefix=".matrix-") as temp:
+        stage = pathlib.Path(temp)
+        csv_path, md_path = _write_csv_and_markdown(stage, rows, included, cols, not_run_rows=missing)
+        outputs = [csv_path, md_path]
+        if not (missing and args.strict):
+            outputs.append(_write_booktabs_tex(stage, included, cols, args.caption, args.label))
+        for src in outputs:
+            src.replace(out_dir / src.name)
+    if missing and args.strict:
+        sys.stderr.write(
+            f"[INCOMPLETE_EXTRACTION_WORKERS] {len(missing)} paper(s) missing or not_run "
+            f"(see {out_dir / md_path.name}; comparison_table.tex withheld).\n"
+        )
+        return 1
+    sys.stdout.write(f"Compiled {len(included)} rows -> {', '.join(str(out_dir / p.name) for p in outputs)}\n")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Builds the command-line parser for clients and example validation."""
     parser = argparse.ArgumentParser(description="Compile JSON paper extractions into CSV, Markdown, and Booktabs LaTeX.")
     parser.add_argument("extractions_json", help="Input JSON array (or {'rows': [...]}) of extracted paper records")
     parser.add_argument("--out-dir", required=True, help="Output directory for evidence_matrix.{csv,md} & comparison_table.tex")
@@ -640,45 +687,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--label", default="tab:literature_comparison", help="LaTeX table label")
     parser.add_argument("--manifest", help="Optional corpus_manifest.json to enforce authoritative provenance_tier per canonical_id")
     parser.add_argument("--strict", action="store_true", help="Exit 1 if any worker has status='not_run' or is missing from extractions")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = build_parser().parse_args(argv)
 
     src_path = pathlib.Path(args.extractions_json).expanduser()
-    if not src_path.is_file():
-        sys.stderr.write(f"Extractions JSON not found: {src_path}\n")
-        return 2
-    manifest_tiers: dict[str, str] | None = None
-    manifest_labels: dict[str, str] | None = None
-    if args.manifest:
-        m_path = pathlib.Path(args.manifest).expanduser()
-        if not m_path.is_file():
-            sys.stderr.write(f"Corpus manifest JSON not found: {m_path}\n")
-            return 2
-        try:
-            manifest_tiers, manifest_labels = _load_manifest_maps(m_path)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            sys.stderr.write(f"Invalid corpus manifest JSON {m_path}: {exc}\n")
-            return 2
+    manifest = pathlib.Path(args.manifest).expanduser() if args.manifest else None
+    out_dir = pathlib.Path(args.out_dir).expanduser()
     try:
+        if out_dir.is_symlink():
+            raise ValueError("Refusing symlinked output directory.")
+        table = out_dir / "comparison_table.tex"
+        outputs = (table, out_dir / "evidence_matrix.csv", out_dir / "evidence_matrix.md")
+        for src in (src_path, manifest):
+            if src and any(src.resolve() == output.resolve() for output in outputs):
+                raise ValueError("The extraction inputs and matrix outputs must be distinct.")
+        if args.strict:
+            # Invalidate the previous manuscript input even if parsing or validation fails.
+            table.unlink(missing_ok=True)
+        tiers, labels = _load_manifest_maps(manifest) if manifest else (None, None)
         raw = json.loads(src_path.read_text(encoding="utf-8"))
-        rows, included_rows = _validate_extraction_rows(raw, manifest_tiers=manifest_tiers)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        rows, included = _validate_extraction_rows(raw, manifest_tiers=tiers)
+        missing = _collect_not_run_rows(rows, manifest_labels=labels)
+        return _publish_matrix(out_dir, rows, included, missing, args)
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-    not_run_rows = _collect_not_run_rows(rows, manifest_labels=manifest_labels)
-    cols = _resolve_columns(args.columns, included_rows)
-
-    out_dir = pathlib.Path(args.out_dir).expanduser().resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    csv_path, md_path = _write_csv_and_markdown(out_dir, rows, included_rows, cols, not_run_rows=not_run_rows)
-    if not_run_rows and args.strict:
-        sys.stderr.write(
-            f"[INCOMPLETE_EXTRACTION_WORKERS] {len(not_run_rows)} paper(s) have status='not_run' "
-            f"or missing extraction records (audit written to {md_path}; comparison_table.tex withheld).\n"
-        )
-        return 1
-    tex_path = _write_booktabs_tex(out_dir, included_rows, cols, args.caption, args.label)
-    sys.stdout.write(f"Compiled {len(included_rows)} rows -> {csv_path}, {md_path}, {tex_path}\n")
-    return 0
 
 
 if __name__ == "__main__":

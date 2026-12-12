@@ -216,7 +216,7 @@ def audit_palette_accessibility(
 
     step_dl_floor = (
         min(eff_dl, 35.0 / max(1, len(hex_colors) - 1))
-        if (eff_mode == "sequential" and min_delta_lstar is None)
+        if (eff_mode == "sequential" and min_delta_lstar is None and len(hex_colors) > 6)
         else eff_dl
     )
     entries, lin_rgbs, labs, warnings = _evaluate_palette_stops(hex_colors, eff_mode)

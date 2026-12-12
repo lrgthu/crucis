@@ -1,13 +1,13 @@
 <div align="center">
-  <img src="./assets/crucis-logo.svg" alt="Crucis v1.0.0 — Strong-Inference Scientific Research Skills" width="840">
+  <img src="./assets/crucis-logo.svg" alt="Crucis v1.0.1 — Strong-Inference Scientific Research Skills" width="840">
 
   <p>
     <strong>English</strong> · <a href="./README_zh.md">中文文档 (README_zh.md)</a>
   </p>
 
   <p>
-    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.0-0EA5E9.svg" alt="Crucis v1.0.0"></a>
-    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-84%2F84%20Offline%20Tests-10B981.svg" alt="Verification: 84/84 Offline Tests"></a>
+    <a href="https://github.com/lrgthu/crucis/releases"><img src="https://img.shields.io/badge/Crucis-v1.0.1-0EA5E9.svg" alt="Crucis v1.0.1"></a>
+    <a href="./tests/test_suite.py"><img src="https://img.shields.io/badge/Verification-124%2F124%20Offline%20Tests-10B981.svg" alt="Verification: 124/124 Offline Tests"></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
     <a href="https://docs.astral.sh/uv/"><img src="https://img.shields.io/badge/Python-3.10%2B%20(uv%20PEP%20723)-3776AB.svg" alt="Python 3.10+ (uv)"></a>
     <a href="#installation--runtime-packaging"><img src="https://img.shields.io/badge/Agents-Antigravity%20%C2%B7%20Claude%20%C2%B7%20Codex%20%C2%B7%20Gemini%20%C2%B7%20Cursor-10B981.svg" alt="Supported Agents"></a>
@@ -26,7 +26,7 @@
 
 ---
 
-**Crucis** (**v1.0.0**) is an end-to-end, **zero-subscription Strong-Inference scientific research skill suite** (*Experimentum Crucis*) for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
+**Crucis** (**v1.0.1**) is an end-to-end, **zero-subscription Strong-Inference scientific research skill suite** (*Experimentum Crucis*) for coding and research agents (**Google Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Gemini CLI**, and **Cursor**).
 
 Named after Francis Bacon and Isaac Newton's ***Experimentum Crucis***—a decisive experiment whose outcome splits two competing hypotheses at a crossroad—and ***Crux*** (the Southern Cross navigational constellation), Crucis replaces ad-hoc LLM brainstorming, fragmented commercial SaaS literature tabs, uncalibrated experiment scripts, patchwork LaTeX edits, and sycophantic AI peer-review loops with **deterministic falsification gates** across the entire scientific lifecycle.
 
@@ -76,11 +76,11 @@ flowchart LR
 
 ## 5 Plugins, 7 Skills & 3 Subagents
 
-> **Zero-Breaking Naming Architecture**: Crucis serves as the unified suite brand (`v1.0.0`) and subagent namespace (`crucis-*`), while preserving natural-intent plugin and skill directory names (`scientific-ideation`, `scholarly-graph-audit`, `scientific-writing`, etc.) so host agents trigger them automatically from user intent with zero breaking changes.
+> **Zero-Breaking Naming Architecture**: Crucis serves as the unified suite brand (`v1.0.1`) and subagent namespace (`crucis-*`), while preserving natural-intent plugin and skill directory names (`scientific-ideation`, `scholarly-graph-audit`, `scientific-writing`, etc.) so host agents trigger them automatically from user intent with zero breaking changes.
 
 ### Plugin & Skill Matrix
 
-| Stage | Plugin (`v1.0.0`) | Skills (`SKILL.md`) | Always-On Budget | Deterministic CLIs (`uv run`) |
+| Stage | Plugin (`v1.0.1`) | Skills (`SKILL.md`) | Always-On Budget | Deterministic CLIs (`uv run`) |
 | :--- | :--- | :--- | :---: | :--- |
 | **Stage 0** | [`scientific-ideation`](./plugins/scientific-ideation/README.md) | `scientific-ideation` | `2,596 B` | `lint_research_ideas.py` · `research_status.py` |
 | **Stage 1** | [`research-literature`](./plugins/research-literature/README.md) | `scholarly-graph-audit`<br/>`literature-evidence-workflow` | `2,509 B` | `scholarly_graph.py` · `render_citation_map.py`<br/>`unpack_paper_corpus.py` · `compile_evidence_matrix.py` |
@@ -88,7 +88,7 @@ flowchart LR
 | **Stage 3** | [`scientific-writing`](./plugins/scientific-writing/README.md) | `scientific-writing` *(auto-loads `scientific-figures`)*<br/>`scientific-figures` | `3,732 B` | `compile_manuscript_metrics.py` · `lint_manuscript_visuals.py`<br/>`figure_asset_atlas.py` *(+ `publication_rcparams.py`)* |
 | **On-Demand** | [`llm-review-triage`](./plugins/llm-review-triage/README.md) | `llm-review-triage` | **`0 B`** *(none)* | `audit_review_and_hedging.py` |
 
-*(Optional global router [`rules/GLOBAL_RESEARCH_ROUTER.md`](./rules/GLOBAL_RESEARCH_ROUTER.md): `3,644 B` `< 4,000 B`; 4-plugin `AGENTS.md` total: `12,097 B` `<= 18,500 B`; every YAML `description <= 355` chars.)*
+*(Optional global router [`rules/GLOBAL_RESEARCH_ROUTER.md`](./rules/GLOBAL_RESEARCH_ROUTER.md): `3,700 B` `< 4,000 B`; 4-plugin `AGENTS.md` total: `12,097 B` `<= 18,500 B`; every YAML `description <= 355` chars.)*
 
 ### Context-Isolated `crucis-*` Subagents (2 Read-Only Workers + 1 Artifact-First Coordinator)
 
@@ -96,9 +96,9 @@ Both `.claude-plugin/agents/` (used by `install.sh --target claude`) and `plugin
 
 | Subagent | Role & Access Profile | Enforced Tool Policy | Key Scientific Guarantee |
 | :--- | :--- | :--- | :--- |
-| **`crucis-blind-referee`** | **Read-Only Cold-Start Referee** (`scientific-writing`) | Read-only (`Read, Grep, Glob` / `[read_file]`); `omitClaudeMd: true`; `disallowedTools: [Write, Edit, MultiEdit, Bash, Agent, Task]` | Operates **strictly inside an outside-repo `../<project>_blind_pdf_pack` directory** in an orthogonal model family; halts with `CONTAMINATED_BLIND_CONTEXT` on repo spoilers; enforces Step-0 `Paraphrase-First` (`0A`/`0B`) before 4 mathematical/table audits. |
-| **`crucis-evidence-extractor`** | **Read-Only Single-Paper Extractor** (`research-literature`) | Read-only (`Read, Grep, Glob` / `[read_file]`); `omitClaudeMd: true`; `disallowedTools: [Write, Edit, MultiEdit, Bash, Agent, Task]` | Reads `tables.tex` + `fulltext.tex` / `fulltext.txt` / `abstract_only.txt` / `metadata_only.txt` in 800-line chunks; returns schema-locked JSON (`canonical_id`, `status`, locked `provenance_tier`, verbatim quote); never guesses unstated numbers. |
-| **`crucis-synthesizer`** | **Artifact-First Coordinator & Compiler** (`research-literature`) | Read + Write + Subagent fan-out (`Read, Grep, Glob, Write, Agent` / `[read_file, write_file, invoke_subagent, ...]`); `omitClaudeMd: true`; no `Bash`/`Edit` | Coordinates bounded parallel batches (`<= 8` workers), retries failed workers once, stamps incomplete items `"status": "not_run"` (**`not_run != 0 findings`**), writes full artifacts to disk, and returns `<= 250`-word executive summaries. |
+| **`crucis-blind-referee`** | **Read-Only Cold-Start Referee** (`scientific-writing`) | `tools: [Read, Grep, Glob]` · `disallowedTools: [Write, Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` · Antigravity `[read_file]` | Operates **strictly inside an outside-repo `../<project>_blind_pdf_pack` directory** in an orthogonal model family; halts with `CONTAMINATED_BLIND_CONTEXT` on repo spoilers; enforces Step-0 `Paraphrase-First` (`0A`/`0B`) before 4 mathematical/table audits. |
+| **`crucis-evidence-extractor`** | **Read-Only Single-Paper Extractor** (`research-literature`) | `tools: [Read, Grep, Glob]` · `disallowedTools: [Write, Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` · Antigravity `[read_file]` | Reads `tables.tex` + `fulltext.tex` / `fulltext.txt` / `abstract_only.txt` / `metadata_only.txt` in 800-line chunks; returns schema-locked JSON (`canonical_id`, `status`, locked `provenance_tier`, verbatim quote); never guesses unstated numbers. |
+| **`crucis-synthesizer`** | **Artifact-First Coordinator & Compiler** (`research-literature`) | `tools: [Agent, Read, Grep, Glob, Write]` · `disallowedTools: [Edit, MultiEdit, Bash, NotebookEdit]` · `omitClaudeMd: true` | Coordinates bounded parallel batches (`<= 8` workers), retries failed workers once, stamps incomplete items `"status": "not_run"` (**`not_run != 0 findings`**), writes full artifacts to disk, and returns summaries of at most 12 lines. |
 
 ---
 
@@ -106,12 +106,12 @@ Both `.claude-plugin/agents/` (used by `install.sh --target claude`) and `plugin
 
 ```text
 crucis/
-├── assets/crucis-logo.svg               # Vector Crucis v1.0.0 hero emblem (Light/Dark GitHub ready)
+├── assets/crucis-logo.svg               # Vector Crucis v1.0.1 hero emblem (Light/Dark GitHub ready)
 ├── .claude-plugin/{marketplace.json, agents/crucis-*.md} # Claude Code marketplace & `omitClaudeMd: true` subagents
 ├── .codex-plugin/marketplace.json       # Codex CLI / OpenAI skill & subagent catalog
 ├── docs/{harnesses.md, claude.md, codex.md} # Cross-harness anti-spoiler isolation & Artifact-First guide
 ├── rules/GLOBAL_RESEARCH_ROUTER.md      # Optional Always-On Stage 0–3 global research router (--pin-global)
-├── scripts/{install.sh, pack_runtime.py}# Safe atomic installer & deterministic 4-target runtime packager
+├── scripts/{install.sh, install_runtime.py, pack_runtime.py}  # Safe atomic installer & deterministic 4-target runtime packager
 ├── tests/test_suite.py                  # Full offline regression suite (Python 3.10+ verified)
 └── plugins/
     ├── scientific-ideation/             # Stage 0: Problem Taste, Strong Inference, TRIZ & Kill Tests
@@ -168,6 +168,8 @@ cd crucis
 ./scripts/install.sh --target all --pin-global --check
 ```
 
+SHA-256 manifests protect skills, plugins and Claude agents. A legacy install without valid hashes must match the staged files exactly. Back up any local changes before choosing `--force`. A skipped 32,768 B pin fails `--target codex --pin-global --check`. With `--target all`, the check reports `SKIPPED BY CAP` and continues checking the other hosts.
+
 **Claude Code Plugin Marketplace** users can also add the repository directly (receiving the exact same `omitClaudeMd: true` and read-only `tools` restrictions):
 ```text
 /plugin marketplace add lrgthu/crucis
@@ -178,7 +180,7 @@ Package clean, byte-reproducible `.zip` archives and directory bundles (`antigra
 
 ```bash
 uv run python scripts/pack_runtime.py --check-only
-uv run python scripts/pack_runtime.py --target all --out-dir ./dist
+uv run python scripts/pack_runtime.py --target all --output ./dist
 ```
 
 ---
@@ -243,6 +245,8 @@ uv run "$WF_CLI/unpack_paper_corpus.py" \
   --max-papers 15 \
   --out-dir ./literature/corpus
 
+# Have extraction workers write one row per paper to ./literature/extractions.json first.
+# Use status=ok with included=true/false, or status=not_run with included=null.
 uv run "$WF_CLI/compile_evidence_matrix.py" \
   ./literature/extractions.json \
   --manifest ./literature/corpus/corpus_manifest.json \
@@ -268,13 +272,15 @@ FIG_CLI="plugins/scientific-writing/skills/scientific-figures/scripts/figure_ass
 LINT_CLI="plugins/scientific-writing/skills/scientific-writing/scripts/lint_manuscript_visuals.py"
 
 # 1. Reconcile Stage-0 pre-registration vs. Stage-3 metrics (catches domain mismatch, dropped baselines & kill triggers)
-uv run "$METRICS_CLI" init-template ./results/metrics_registry.json
+# The KV example matches Stage 0. Omitting --domain kv creates an independent NSD example.
+uv run "$METRICS_CLI" init-template ./results/metrics_registry.json --domain kv
 uv run "$METRICS_CLI" check-prereg ./ideation/ideas_spec.json ./results/metrics_registry.json \
   --candidate-id idea_1_mechanism \
-  --tex ./manuscript \
   --strict
 
 # 2. Compile collision-safe \Metric{<id>} macros, verify random/0-param floors & LOCO stability, & run statcheck
+# Supply your manuscript and compiled artifacts below. The diff needs two registry snapshots.
+# Strict statcheck fails on zero tuples. Use --allow-empty only when you expect none.
 uv run "$METRICS_CLI" compile ./results/metrics_registry.json \
   --tex ./manuscript \
   --tex-macros ./manuscript/generated/metrics_macros.tex \
@@ -294,10 +300,12 @@ uv run "$FIG_CLI" audit-render ./manuscript/figures/fig1_overview.pdf --strict
 uv run "$LINT_CLI" ./manuscript \
   --pdf ./manuscript/main.pdf \
   --tex-log ./manuscript/main.log \
-  --stage-blind-pdf-pack ../my_paper_blind_pdf_pack \
+  --stage-blind-pdf-pack ../crucis_blind_pdf_pack \
   --strict
 ```
-*(Important: Always stage `--stage-blind-pdf-pack` **outside** the manuscript repository and ancestor `AGENTS.md`/`CLAUDE.md`/`.git` trees—such as `../my_paper_blind_pdf_pack`—so `outside_repo_context_verified` and cold-start subagent isolation hold strictly.)*
+*(Important: Always stage `--stage-blind-pdf-pack` **outside** the manuscript repository and ancestor `AGENTS.md`/`CLAUDE.md`/`.git` trees—such as `../crucis_blind_pdf_pack`—so `outside_repo_context_verified` and cold-start subagent isolation hold strictly.)*
+
+The visual linter loads `pypdf` through `uv`, checks the PDF page tree and stages neutral filenames. Regenerate older blind packs without SHA-256 hashes in a fresh directory.
 
 ### On-Demand — Area-Chair Triage & Anti-Hedging Diff Guard (`/llm-review-triage`)
 ```bash

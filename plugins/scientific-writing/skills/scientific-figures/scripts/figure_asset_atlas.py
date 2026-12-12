@@ -189,7 +189,7 @@ def fetch_cached_json(
                 return json.load(fh)
 
     cache_file.parent.mkdir(parents=True, exist_ok=True)
-    headers = {"User-Agent": "CrucisFigureAssetAtlas/1.0.0"}
+    headers = {"User-Agent": "CrucisFigureAssetAtlas/1.0.1"}
     with httpx.Client(timeout=45.0, follow_redirects=True, headers=headers) as client:
         resp = client.get(url)
         resp.raise_for_status()
@@ -226,7 +226,7 @@ def download_binary(url: str, dest_path: pathlib.Path, refresh: bool = False) ->
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     if not refresh and dest_path.is_file() and dest_path.stat().st_size > 0:
         return dest_path
-    headers = {"User-Agent": "CrucisFigureAssetAtlas/1.0.0"}
+    headers = {"User-Agent": "CrucisFigureAssetAtlas/1.0.1"}
     hf_tok = os.environ.get("HF_TOKEN", "").strip()
     if hf_tok and _is_trusted_hf_https_url(url):
         headers["Authorization"] = f"Bearer {hf_tok}"
@@ -1216,8 +1216,6 @@ def _matched_css_style_for_chain(
     css_rules: Sequence[tuple[tuple[int, int, int], str, str]],
 ) -> str:
     """Combines matching `<style>` rules and inline `style` in CSS specificity order."""
-    if not css_rules:
-        return node.attrib.get("style", "")
     matched: list[tuple[tuple[int, int, int], int, str]] = []
     for idx, (spec, sel, decls) in enumerate(css_rules):
         if _match_css_chain(sel.split(" "), chain):
@@ -1227,7 +1225,19 @@ def _matched_css_style_for_chain(
     inline = node.attrib.get("style", "").strip()
     if inline:
         parts.append(inline)
-    return "; ".join(parts)
+    # Specificity and source order break ties within each importance level.
+    ordered: dict[str, str] = {}
+    important: dict[str, str] = {}
+    for block in parts:
+        for entry in re.sub(r"/\*.*?\*/", " ", block, flags=re.DOTALL).split(";"):
+            name, sep, value = entry.partition(":")
+            name = name.strip().lower()
+            if not sep or not value.strip():
+                continue
+            val, priority = re.subn(r"!\s*important\s*$", "", value, flags=re.IGNORECASE)
+            slot = "font-size" if name == "font" else name
+            (important if priority else ordered)[slot] = f"{name}: {val.strip()}"
+    return "; ".join((ordered | important).values())
 
 
 def _parse_svg_font_size(
@@ -1243,7 +1253,7 @@ def _parse_svg_font_size(
     )
     m_sh = list(
         re.finditer(
-            rf"(?:^|;)\s*font\s*:[^;]*?(?<![/\d.eE+-])({_SVG_POS_NUM_RE})\s*(px|pt|mm|cm|in|em|rem|%)(?:/[^\s;]+)?\s+['\"A-Za-z_-]",
+            rf"(?:^|;)\s*font\s*:[^;]*?(?<![/\d.eE+-])({_SVG_POS_NUM_RE})\s*(px|pt|mm|cm|in|em|rem|%)(?:\s*/\s*[^\s;]+)?\s+['\"A-Za-z_-]",
             style_attr,
             re.IGNORECASE,
         )
@@ -1301,7 +1311,7 @@ def _compute_svg_viewport_geometry(
     if has_vb:
         vb_width = vb_parts[2]
     elif explicit_pt is not None:
-        vb_width = explicit_pt if width_unit == "pt" else (explicit_pt / 0.75)
+        vb_width = explicit_pt / 0.75
     else:
         vb_width = phys_width_pt / 0.75
     unit_to_pt = phys_width_pt / vb_width
@@ -1314,14 +1324,43 @@ def _compute_svg_viewport_geometry(
 
 def _is_svg_hidden(node: et.Element, style_attr: str) -> bool:
     """Returns True when `display:none` or `visibility:hidden` hides an SVG subtree."""
-    disp = node.attrib.get("display", "").strip().lower()
-    vis = node.attrib.get("visibility", "").strip().lower()
-    if disp == "none" or vis in {"hidden", "collapse"}:
-        return True
-    return bool(
-        re.search(r"(?:^|;)\s*display\s*:\s*none\b", style_attr, re.IGNORECASE)
-        or re.search(r"(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\b", style_attr, re.IGNORECASE)
-    )
+    disp = re.search(r"(?:^|;)\s*display\s*:\s*([^;]+)", style_attr)
+    vis = re.search(r"(?:^|;)\s*visibility\s*:\s*([^;]+)", style_attr)
+    display = disp[1] if disp else node.attrib.get("display", "")
+    visibility = vis[1] if vis else node.attrib.get("visibility", "")
+    return display.strip().lower() == "none" or visibility.strip().lower() in {"hidden", "collapse"}
+
+
+def _symbol_scale(
+    use: et.Element, symbol: et.Element, style: str, warnings: list[str]
+) -> tuple[float, float, float, float, float, float]:
+    """Scales symbol coordinates into the use instance's viewport, omitting translation."""
+    box = [float(x) for x in re.findall(_PDF_NUM_RE, symbol.attrib.get("viewBox", ""))]
+    identity = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    if not box:
+        return identity
+    if len(box) != 4 or not (box[2] > 0 and box[3] > 0):
+        warnings.append("UNVERIFIED_SYMBOL_VIEWPORT: invalid symbol viewBox.")
+        return identity
+    ratios: list[float] = []
+    for key, span in zip(("width", "height"), box[2:]):
+        css = re.search(rf"(?:^|;)\s*{key}\s*:\s*([^;]+)", style)
+        size = css[1] if css else use.attrib.get(key, symbol.attrib.get(key, ""))
+        if not size or size == "auto":
+            continue
+        points, _ = _parse_svg_width_pt(size)
+        if points is None:
+            warnings.append(f"UNVERIFIED_SYMBOL_VIEWPORT: unsupported {key}={size!r}.")
+        else:
+            ratios.append(points / (0.75 * span))
+    if not ratios:
+        warnings.append("UNVERIFIED_SYMBOL_VIEWPORT: no resolvable instance dimensions.")
+        return identity
+    aspect = symbol.attrib.get("preserveAspectRatio", "xMidYMid meet").split()
+    if "none" in aspect and len(ratios) == 2:
+        return (ratios[0], 0.0, 0.0, ratios[1], 0.0, 0.0)
+    scale = max(ratios) if "slice" in aspect else min(ratios)
+    return (scale, 0.0, 0.0, scale, 0.0, 0.0)
 
 
 def _walk_svg_rendered_tree(
@@ -1348,20 +1387,15 @@ def _walk_svg_rendered_tree(
     tag_low = node.tag.split("}")[-1].lower()
     if tag_low in {"foreignobject", "script"}:
         warnings.append(f"SVG_FORBIDDEN_TAG: <{node.tag.split('}')[-1]}> breaks print/PDF pipelines.")
-    if tag_low in _SVG_NON_RENDERED_TAGS:
+    instance = tag_low == "symbol" and node.attrib.get("id") in active_uses
+    if tag_low in _SVG_NON_RENDERED_TAGS and not instance:
         return
     chain = (*ancestors, (tag_low, node.attrib.get("id", "").strip(), frozenset(node.attrib.get("class", "").split())))
     eff_style = _matched_css_style_for_chain(node, chain, css_rules)
     if _is_svg_hidden(node, eff_style):
         return
-    attr_mat = _parse_svg_transform_matrix(node.attrib.get("transform", ""))
-    css_mat = _parse_svg_transform_matrix(_extract_css_transform(eff_style))
-    next_ctm = _mat2d_mul(_mat2d_mul(css_mat, attr_mat), cur_ctm)
-    if tag_low == "use":
-        tx = float(node.attrib.get("x", "0") or 0.0) if re.fullmatch(_PDF_NUM_RE, node.attrib.get("x", "").strip()) else 0.0
-        ty = float(node.attrib.get("y", "0") or 0.0) if re.fullmatch(_PDF_NUM_RE, node.attrib.get("y", "").strip()) else 0.0
-        if tx or ty:
-            next_ctm = _mat2d_mul((1.0, 0.0, 0.0, 1.0, tx, ty), next_ctm)
+    transform = _extract_css_transform(eff_style) or node.attrib.get("transform", "")
+    next_ctm = _mat2d_mul(_parse_svg_transform_matrix(transform), cur_ctm)
     local_uu = _parse_svg_font_size(eff_style, node.attrib.get("font-size", ""), inherited_uu, pt_to_uu)
     now_in_text = in_text_ctx or tag_low in {"text", "tspan", "textpath"}
     children = list(node)
@@ -1379,11 +1413,11 @@ def _walk_svg_rendered_tree(
         if ref_id and ref_id in id_map and ref_id not in active_uses:
             target_el = id_map[ref_id]
             t_tag = target_el.tag.split("}")[-1].lower()
-            if t_tag == "symbol":
-                for sym_child in list(target_el):
-                    _walk_svg_rendered_tree(sym_child, ctx, (next_ctm, local_uu, chain, now_in_text, active_uses | {ref_id}))
-            else:
-                _walk_svg_rendered_tree(target_el, ctx, (next_ctm, local_uu, chain, now_in_text, active_uses | {ref_id}))
+            if t_tag in {"symbol", "svg"}:
+                next_ctm = _mat2d_mul(_symbol_scale(node, target_el, eff_style, warnings), next_ctm)
+            _walk_svg_rendered_tree(target_el, ctx, (next_ctm, local_uu, chain, now_in_text, active_uses | {ref_id}))
+        else:
+            warnings.append(f"UNRESOLVED_SVG_USE: missing or cyclic reference {href!r}")
         return
     for child in children:
         _walk_svg_rendered_tree(child, ctx, (next_ctm, local_uu, chain, now_in_text, active_uses))

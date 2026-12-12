@@ -135,7 +135,7 @@ CAUSAL_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 NUM_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_\\])[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:[kKmMbB](?![A-Za-z0-9_])|%)?(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z0-9_\\])[+-]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:[A-Za-zµμΩ°]+(?:/[A-Za-zµμΩ°]+)?|%)?(?![A-Za-z0-9_])"
 )
 ATTRIB_CONTEXT_RE = re.compile(
     r"(?:\b(?:paper|manuscript|authors?|abstract|section|sec\.|table|caption|draft|"
@@ -180,10 +180,10 @@ ABSTRACT_MD_RE = re.compile(
 )
 _SPECIFIC_LOCATOR_ANCHOR_RE = re.compile(
     r"(?:\b(?:abstract|intro(?:duction)?|discussion|limitations?|conclusion)\b|"
-    r"\b(?:app(?:endix)?|supp(?:lement)?)\s*[A-Z0-9]*\b.*(?:\d|[A-Z]\b|table|fig|sec)|"
+    r"\b(?:app(?:endix)?|supp(?:lement)?)\.?\s*(?:[A-Z]\d*|\d+)\b|"
     r"\b(?:sec(?:tion)?|eq(?:uation)?|tab(?:le)?|fig(?:ure)?|alg(?:orithm)?|thm|theorem|"
     r"lemma|prop(?:osition)?|cor(?:ollary)?|line|page|caption)s?\s*(?:[:.#~(]*\s*(?:S?\d+|[IVX]+\b|[A-Z]\b|\\ref))|"
-    r"§\s*\d|第\s*[0-9一二三四五六七八九十]+\s*[章节部分行页]|表\s*[0-9S]|图\s*[0-9S]|式\s*\(?[0-9]|摘要|引言|讨论|局限)",
+    r"§\s*\d|第\s*[0-9一二三四五六七八九十]+\s*[章节部分行页]|[表图]\s*S?\d+|式\s*\(?[0-9]|摘要|引言|讨论|局限)",
     re.IGNORECASE,
 )
 _EXTERNAL_ONLY_ANCHOR_RE = re.compile(
@@ -396,14 +396,14 @@ def split_clauses_with_lines(text: str) -> list[tuple[int, str]]:
     protected = _ABBREV_DOT_RE.sub(lambda m: f"{m.group(1)}@@DOT@@", text)
     out: list[tuple[int, str]] = []
     pos = 0
-    for match in re.finditer(r"(?:(?<!\d)\.(?!\d)|[!;?。！？；]|\n\s*\n)+|\Z", protected):
+    for match in re.finditer(_CLAUSE_SPLIT_RE.pattern + r"|\Z", protected):
         raw_span = protected[pos : match.start()]
         pos = match.end()
         if not raw_span.strip():
             continue
         lead_ws = len(raw_span) - len(raw_span.lstrip())
         start_offset = match.start() - len(raw_span) + lead_ws
-        lineno = text.count("\n", 0, max(0, start_offset)) + 1
+        lineno = protected.count("\n", 0, max(0, start_offset)) + 1
         collapsed = re.sub(r"[ \t]*\n[ \t]*", " ", raw_span).replace("@@DOT@@", ".").strip()
         if collapsed:
             out.append((lineno, collapsed))
@@ -578,7 +578,7 @@ def _macro_diff_warnings(
     density_delta = round(density_after - density_before, 3)
     length_growth_pct = round(100.0 * (units_after - units_before) / units_before, 2)
 
-    if units_after >= 80 and density_delta > 0.40:
+    if units_after >= 80 and density_delta > 0.40 and count_hedges(clean_after) > count_hedges(clean_before):
         warnings.append({
             "line": 1,
             "severity": "WARNING",
@@ -649,18 +649,19 @@ def _check_invariant_lock_finding(
     }]
 
 
-def _extract_novel_after_spans(clean_before: str, clean_after: str) -> list[tuple[int, str]]:
-    """Extracts newly added/modified line spans in `clean_after` with exact 1-indexed lines."""
-    before_lines = clean_before.splitlines()
-    after_lines = clean_after.splitlines()
-    matcher = difflib.SequenceMatcher(a=before_lines, b=after_lines)
-    novel: list[tuple[int, str]] = []
-    for tag, _, _, j1, j2 in matcher.get_opcodes():
-        if tag == "equal" or j1 >= j2:
-            continue
-        for offset, ln_txt in enumerate(after_lines[j1:j2]):
-            if ln_txt.strip():
-                novel.append((j1 + offset + 1, ln_txt))
+def _new_language_findings(before: str, after: str) -> list[dict[str, Any]]:
+    """Compares clause-level findings as multisets, preserving repeated and intensified chains."""
+    def signature(finding: Mapping[str, Any]) -> tuple[str, tuple[str, ...]]:
+        return finding["code"], tuple(re.sub(r"\s+", " ", hit.casefold()) for hit in finding["matches"])
+
+    old = collections.Counter(signature(f) for f in audit_added_lines(split_clauses_with_lines(before)))
+    novel: list[dict[str, Any]] = []
+    for finding in audit_added_lines(split_clauses_with_lines(after)):
+        key = signature(finding)
+        if old[key]:
+            old[key] -= 1
+        else:
+            novel.append(finding)
     return novel
 
 
@@ -714,18 +715,7 @@ def run_diff_audit(
     clean_after = strip_comments(after_text, is_tex=tex_mode)
     metrics = _compute_bilingual_hedge_metrics(clean_before, clean_after)
 
-    added_lines = _extract_novel_after_spans(clean_before, clean_after)
-    before_clauses = set(split_clauses(clean_before))
-    novel_clauses = [
-        (ln, cl) for ln, cl in split_clauses_with_lines(clean_after) if cl not in before_clauses
-    ]
-    clause_hedge_findings = [
-        f for f in audit_added_lines(novel_clauses) if f["code"] == "STACKED_HEDGE_CHAIN"
-    ]
-    line_findings = [
-        f for f in audit_added_lines(added_lines) if f["code"] != "STACKED_HEDGE_CHAIN"
-    ]
-    findings = clause_hedge_findings + line_findings
+    findings = _new_language_findings(clean_before, clean_after)
     findings.extend(
         _macro_diff_warnings(
             clean_before,
@@ -783,47 +773,49 @@ def _normalize_for_quote_match(text: str, *, is_tex: bool = True) -> str:
 
 
 def _compact_cjk_preserving_ops(norm_text: str) -> str:
-    """Compacts CJK prose whitespace/punctuation while preserving `<`, `>`, `=`, `!`, `+`, `-`, `%`."""
-    return re.sub(r"[^\w<>=!+\-%/]+", "", norm_text, flags=re.UNICODE).replace("_", "")
+    """Compacts CJK text while preserving decimal points, signs and mathematical operators."""
+    return re.sub(r"[^\w<>=!+\-%/.]+", "", norm_text, flags=re.UNICODE).replace("_", "")
 
 
-def _bib_entry_author_blob(entry_body: str) -> str:
-    """Extracts the BibTeX citation key plus `author`/`editor` field text (excluding `title`)."""
-    head_key = entry_body.split(",", 1)[0].strip() if "," in entry_body else ""
-    parts = [head_key]
-    for fm in re.finditer(
-        r"(?:^|[,\n])\s*(?:author|editor)\s*=\s*(\{(?:[^{}]|\{[^{}]*\})*\}|\"(?:[^\"]|\\.)*\")",
-        entry_body,
-        flags=re.IGNORECASE,
-    ):
-        parts.append(fm.group(1))
-    return " ".join(parts)
+def _bib_author_year_fields(entry: str) -> dict[str, str]:
+    """Reads top-level fields, keeping quoted names and nested title braces intact."""
+    fields: dict[str, str] = {}
+    depth = 0
+    start = 0
+    quoted = escaped = False
+    for i, char in enumerate(entry + ","):
+        if escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char == "{":
+            depth += 1
+        elif char == "}" and depth:
+            depth -= 1
+        elif not depth and char == '"':
+            quoted = not quoted
+        elif not depth and not quoted and char in ",})":
+            key, sep, value = entry[start:i].partition("=")
+            if sep and key.strip().lower() in {"author", "editor", "year"}:
+                fields[key.strip().lower()] = value.strip(' \t\r\n{}"')
+            start = i + 1
+            if char != ",":
+                break
+    return fields
 
 
 def _author_year_is_grounded(s_ascii: str, y_digits: str, ms_ascii: str, bib_raw: str) -> bool:
-    """Verifies `(surname, year)` co-occurs in `.bib` `author`/`editor`+`year` or in manuscript prose."""
+    """Verifies a paired author and year field or an explicit author-year prose citation."""
     if not s_ascii:
         return False
-    s_word_re = re.compile(rf"\b{re.escape(s_ascii)}\b")
-    y_word_re = re.compile(rf"\b{re.escape(y_digits)}[a-z]?\b")
-    for ent_m in re.finditer(r"@\w+\s*[{(](.*?)(?=\n\s*@\w+\s*[{(]|\Z)", bib_raw, flags=re.DOTALL):
-        raw_block = ent_m.group(1)
-        folded_block = _fold_author_ascii(raw_block)
-        if not y_word_re.search(folded_block):
-            continue
-        author_only = _fold_author_ascii(_bib_entry_author_blob(raw_block))
-        if s_word_re.search(author_only):
+    surname = rf"\b{re.escape(s_ascii)}\b"
+    year = rf"{re.escape(y_digits)}[a-z]?"
+    for block in re.split(r"@\w+\s*[{(]", bib_raw)[1:]:
+        fields = _bib_author_year_fields(block)
+        authors = " ".join(fields.get(field, "") for field in ("author", "editor"))
+        if re.search(surname, _fold_author_ascii(authors)) and re.fullmatch(year, fields.get("year", "")):
             return True
-    if re.search(
-        rf"\\(?:[a-z]*cite[a-z]*)\*?(?:\[[^\]]*\])*\{{[^}}]*{re.escape(s_ascii)}[^}}]*{re.escape(y_digits)}",
-        ms_ascii,
-    ):
-        return True
-    for sm in s_word_re.finditer(ms_ascii):
-        win = ms_ascii[max(0, sm.start() - 25) : min(len(ms_ascii), sm.end() + 55)]
-        if y_word_re.search(win):
-            return True
-    return False
+    return bool(re.search(rf"{surname}(?:\s+et\s+al\.?)?[\s,~]*\(?\s*{year}\b", ms_ascii))
 
 
 def _extract_unverified_author_years(
@@ -853,6 +845,15 @@ def _extract_unverified_author_years(
     return unverified
 
 
+def _quote_in_text(quote: str, text: str) -> bool:
+    """Avoids matching a decimal prefix, suffix, or a fraction of a longer number."""
+    if not quote:
+        return False
+    left = r"(?<![0-9.+-])" if quote[0].isdigit() else ""
+    right = r"(?!\d|\.\d|%)" if quote[-1].isdigit() else ""
+    return bool(re.search(left + re.escape(quote) + right, text))
+
+
 def verify_external_review(
     review_text: str,
     manuscript_tex: str,
@@ -867,7 +868,7 @@ def verify_external_review(
     norm_ms_cjk = _compact_cjk_preserving_ops(norm_ms)
     combined_bib_tex = f"{manuscript_tex}\n{bib_text}".lower()
     unverified_quotes: list[dict[str, str]] = []
-    quote_re = re.compile(r'(?:"([^"]{8,260})"|“([^”]{6,260})”|「([^」]{6,260})」)')
+    quote_re = re.compile(r'(?:"([^"]{1,260})"|“([^”]{1,260})”|「([^」]{1,260})」)')
     for qm in quote_re.finditer(review_text):
         raw_q = (qm.group(1) or qm.group(2) or qm.group(3) or "").strip()
         if "\n\n" in raw_q:
@@ -879,9 +880,10 @@ def verify_external_review(
             continue
         norm_q = _normalize_for_quote_match(raw_q, is_tex=False)
         cjk_len = len(re.findall(r"[\u4e00-\u9fff]", norm_q))
-        is_substantive = len(norm_q.split()) >= 4 or cjk_len >= 6
-        matched = (norm_q in norm_ms) or (
-            cjk_len >= 6 and _compact_cjk_preserving_ops(norm_q) in norm_ms_cjk
+        numeric_quote = bool(re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)%?", norm_q))
+        is_substantive = len(norm_q.split()) >= 4 or cjk_len >= 6 or numeric_quote
+        matched = _quote_in_text(norm_q, norm_ms) or (
+            cjk_len >= 6 and _quote_in_text(_compact_cjk_preserving_ops(norm_q), norm_ms_cjk)
         )
         if is_substantive and not matched:
             unverified_quotes.append({
@@ -937,7 +939,9 @@ def _audit_critical_scrutiny_block(
     prem_chk = str(crit.get("premise_validity_challenge") or "").strip()
     impact_chk = str(crit.get("first_order_impact") or "").strip()
     survives = crit.get("survives_scrutiny")
-    if len(fact_chk) < 20 or len(prem_chk) < 20 or len(impact_chk) < 10 or not isinstance(survives, bool):
+    fields = ("manuscript_fact_check", "premise_validity_challenge", "first_order_impact")
+    if (not all(isinstance(crit.get(key), str) for key in fields)
+            or len(fact_chk) < 20 or len(prem_chk) < 20 or len(impact_chk) < 10 or not isinstance(survives, bool)):
         return [_issue(
             "MISSING_CRITICAL_AUDIT",
             f"Comment `{cid}` has incomplete `critical_audit` fields; require substantive `manuscript_fact_check`, `premise_validity_challenge`, `first_order_impact`, and boolean `survives_scrutiny`.",
@@ -1000,22 +1004,28 @@ def _audit_contest_and_comprehension_rules(
     survives = crit.get("survives_scrutiny")
 
     if ptag == "COMPREHENSION_GAP" and (
-        disp == "CONTEST" or bucket not in ACCEPTED_BUCKETS or survives is False
+        disp == "CONTEST" or bucket not in {"CLARIFY_STRUCTURALLY", "ESCALATE_TO_AUTHOR"}
+        or (bucket == "CLARIFY_STRUCTURALLY" and survives is False)
     ):
         issues.append(_issue(
             "ILLEGAL_CONTEST_OF_COMPREHENSION_GAP",
             f"Comment `{cid}` is tagged `COMPREHENSION_GAP` yet contested or rejected (`{bucket}`); clarify exposition structurally instead of contesting a cold-start reader comprehension gap.",
         ))
 
+    if disp == "CONTEST" and bucket not in SETTLED_BUCKETS:
+        issues.append(_issue(
+            "INCOMPATIBLE_CONTEST_BUCKET",
+            f"Comment {cid} cannot be contested in {bucket}. Reject with a locator or escalate without CONTEST.",
+        ))
     needs_anchor = (
         ptag in {"PHANTOM_OR_MISREAD", "ALREADY_ADDRESSED_IN_TEXT", "LIMITATION_BOOMERANG"}
         or disp == "CONTEST"
         or (bucket == "REJECTED_AT_AUDIT" and ptag not in NON_FACT_REJECTION_TAGS)
     )
-    if needs_anchor and bucket not in ACCEPTED_BUCKETS and bucket != "ESCALATE_TO_AUTHOR":
+    if disp == "CONTEST" or (needs_anchor and bucket in SETTLED_BUCKETS):
         anchor = str(item.get("manuscript_evidence_anchor") or "").strip()
         if (
-            len(anchor) < 6
+            not isinstance(item.get("manuscript_evidence_anchor"), str)
             or _EXTERNAL_ONLY_ANCHOR_RE.search(anchor)
             or not _SPECIFIC_LOCATOR_ANCHOR_RE.search(anchor)
         ):
@@ -1040,7 +1050,7 @@ def _strict_opt_bool(
 
 
 def _audit_single_comment(
-    item: Any, round_idx: int, app_verified: Any, by_bucket: dict[str, int]
+    item: Any, round_idx: int, by_bucket: dict[str, int]
 ) -> list[dict[str, str]]:
     """Validates one triaged review comment across Stage A and Stage B."""
     if not isinstance(item, Mapping):
@@ -1069,21 +1079,23 @@ def _audit_single_comment(
     if bucket in ACCEPTED_BUCKETS and (len(plan) < 8 or plan.lower() in NO_OP_PLANS):
         issues.append(_issue("MISSING_PLANNED_ACTION", f"Accepted comment `{cid}` requires a concrete `planned_action` string (>=8 chars)."))
     crit = item.get("critical_audit") if isinstance(item.get("critical_audit"), Mapping) else {}
-    is_fatal = fatal_flag or _has_affirmative_self_falsification(
+    _strict_opt_bool(item, "reverts_prior_fix", cid, issues)
+    # Reviewer allegations prompt scrutiny but never authorize a late-round edit.
+    allegation = _has_affirmative_self_falsification(
         f"{item.get('summary', '')}. {crit.get('manuscript_fact_check', '')}"
     )
-    if is_fatal and bucket in VALID_BUCKETS and bucket not in {"DO_NOW_SUBSTANCE", "PIVOT_GENRE_OR_THESIS"}:
+    if (fatal_flag or allegation) and bucket in SETTLED_BUCKETS:
         issues.append(_issue(
             "ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION",
-            f"Comment `{cid}` exposes internal thesis self-falsification yet was placed in `{bucket}`; promote to `DO_NOW_SUBSTANCE` or `PIVOT_GENRE_OR_THESIS`!",
+            f"Comment {cid} raises possible internal falsification. Verify the evidence or escalate before dismissal.",
         ))
     if bucket in ACCEPTED_BUCKETS and DEFENSIVE_PLAN_RE.search(plan):
         issues.append(_issue("DEFENSIVE_ACTION_PLAN", f"Accepted comment `{cid}` plans to soften/add qualifiers (`{plan}`); scope by exact domain noun/number instead."))
 
-    if round_idx >= 2 and bucket == "PIVOT_GENRE_OR_THESIS" and not (obj_bug or is_fatal or app_verified is False):
+    if round_idx >= 2 and bucket == "PIVOT_GENRE_OR_THESIS" and not (obj_bug or fatal_flag):
         issues.append(_issue(
             "UNGROUNDED_LATE_ROUND_PIVOT",
-            f"Comment `{cid}` requests `PIVOT_GENRE_OR_THESIS` in Round {round_idx} without `objective_bug=true`, `fatal_falsification=true`, or `appendix_vs_abstract_verified=false`.",
+            f"Comment `{cid}` requests `PIVOT_GENRE_OR_THESIS` in Round {round_idx} without a verified objective bug or fatal falsification.",
         ))
 
     is_exempt_cold_gap = ptag == "COMPREHENSION_GAP" and bucket == "CLARIFY_STRUCTURALLY"
@@ -1091,19 +1103,18 @@ def _audit_single_comment(
         bucket in ACCEPTED_BUCKETS
         and bucket != "PIVOT_GENRE_OR_THESIS"
         and not obj_bug
-        and not is_fatal
         and not is_exempt_cold_gap
     )
     if round_idx == 2 and non_pivot_non_bug:
         issues.append(_issue("ROUND_2_NON_BUG_EDIT", f"Comment `{cid}` accepted in Round 2 without `objective_bug=true` (or cold-start `COMPREHENSION_GAP`); Round 2 freezes stylistic/scope edits."))
     if round_idx >= 3 and non_pivot_non_bug:
-        issues.append(_issue("ROUND_3_DRIFT_RISK", f"Comment `{cid}` accepted in Round {round_idx} without `objective_bug=true`, `fatal_falsification=true`, or cold-start `COMPREHENSION_GAP`; halt recursive edits at Round >= 3."))
+        issues.append(_issue("ROUND_3_DRIFT_RISK", f"Comment `{cid}` accepted in Round {round_idx} without an objective bug or cold-start clarification; halt recursive edits at Round >= 3."))
     return issues
 
 
 def _parse_round_index(soul: Mapping[str, Any], issues: list[dict[str, str]]) -> int:
     """Extracts and validates `round_index` (or fallback `review_round`) as a positive integer."""
-    raw_r = soul.get("round_index", soul.get("review_round", 1))
+    raw_r = soul.get("round_index", soul.get("review_round"))
     if isinstance(raw_r, bool) or not isinstance(raw_r, int) or raw_r < 1:
         issues.append(_issue("INVALID_ROUND_INDEX", f"`soul_anchor.round_index` must be an integer >= 1, got {raw_r!r}."))
         return 1
@@ -1116,13 +1127,20 @@ def _validate_ledger_soul_and_title(
     """Validates manuscript title, `disclosed_limitations`, `core_thesis_kabt`, and `round_index`."""
     raw_title = payload.get("manuscript_title")
     ms_title = raw_title.strip() if isinstance(raw_title, str) else ""
+    if not ms_title:
+        issues.append(_issue("MISSING_MANUSCRIPT_TITLE", "A nonempty manuscript_title is required."))
+    if "manuscript_id" in payload and not (isinstance(payload["manuscript_id"], str) and payload["manuscript_id"].strip()):
+        issues.append(_issue("INVALID_MANUSCRIPT_ID", "manuscript_id must be a nonempty string."))
+    genre = soul.get("paper_archetype", soul.get("paper_genre"))
+    if not isinstance(genre, str) or not genre.strip():
+        issues.append(_issue("MISSING_PAPER_ARCHETYPE", "Specify soul_anchor.paper_archetype."))
     if ms_title.lower().startswith("replace with your"):
         issues.append(_issue("UNEDITED_TEMPLATE_TITLE", "`manuscript_title` still uses starter placeholder text.", severity="WARNING"))
     raw_lims = soul.get("disclosed_limitations")
-    if raw_lims is not None and (not isinstance(raw_lims, list) or any(not isinstance(x, str) for x in raw_lims)):
+    if not isinstance(raw_lims, list) or any(not isinstance(x, str) for x in raw_lims):
         issues.append(_issue("INVALID_DISCLOSED_LIMITATIONS", "`soul_anchor.disclosed_limitations` must be a list of strings."))
-    thesis = str(soul.get("core_thesis_kabt") or soul.get("core_thesis") or "").strip()
-    if len(thesis) < 25:
+    thesis = soul.get("core_thesis_kabt") or soul.get("core_thesis")
+    if not isinstance(thesis, str) or len(thesis.strip()) < 25:
         issues.append(_issue("MISSING_SOUL_ANCHOR", "`soul_anchor.core_thesis_kabt` must be locked (>=25 chars) before triaging comments."))
     return _parse_round_index(soul, issues)
 
@@ -1238,6 +1256,28 @@ def _verify_appendix_soul_lock(
         ))
 
 
+def _validated_previous_ledger(
+    payload: Mapping[str, Any], previous: Any, current_round: int, issues: list[dict[str, str]]
+) -> Mapping[str, Any] | None:
+    """Validates the previous ledger independently before indexing any of its comments."""
+    if previous is None:
+        return None
+    report = summarize_triage_ledger(previous)
+    if not report["clean"]:
+        issues.append(_issue("INVALID_PREVIOUS_LEDGER", "Resolve prior-ledger findings before comparing rounds."))
+        for problem in report["issues"]:
+            issues.append({**problem, "message": "Previous ledger: " + problem["message"]})
+        return None
+    if report["round_index"] + 1 != current_round:
+        issues.append(_issue("NONCONSECUTIVE_REVIEW_ROUNDS", "--prev-ledger must immediately precede this round."))
+        return None
+    field = "manuscript_id" if "manuscript_id" in previous or "manuscript_id" in payload else "manuscript_title"
+    if str(previous.get(field, "")).strip() != str(payload.get(field, "")).strip():
+        issues.append(_issue("MANUSCRIPT_IDENTITY_MISMATCH", f"The ledgers disagree on {field}."))
+        return None
+    return previous
+
+
 def summarize_triage_ledger(
     payload: Any, prev_payload: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -1261,10 +1301,15 @@ def summarize_triage_ledger(
         issues.append(_issue("EMPTY_COMMENTS", "Ledger `comments` must be a non-empty JSON array."))
 
     by_bucket: dict[str, int] = {b: 0 for b in sorted(VALID_BUCKETS)}
-    app_ver = soul.get("appendix_vs_abstract_verified")
+    seen: set[str] = set()
     for item in comments:
-        issues.extend(_audit_single_comment(item, round_idx, app_ver, by_bucket))
-    transitions, unmatched_ids, churn_issues = _audit_cross_round_transitions(comments, prev_payload)
+        issues.extend(_audit_single_comment(item, round_idx, by_bucket))
+        cid = str(item.get("id") or "").strip() if isinstance(item, Mapping) else ""
+        if cid and cid in seen:
+            issues.append(_issue("DUPLICATE_COMMENT_ID", f"Repeated comment ID {cid!r} within one round."))
+        seen.add(cid)
+    previous = _validated_previous_ledger(payload, prev_payload, round_idx, issues)
+    transitions, unmatched_ids, churn_issues = _audit_cross_round_transitions(comments, previous)
     issues.extend(churn_issues)
     _verify_appendix_soul_lock(soul, comments, issues)
 
@@ -1478,6 +1523,8 @@ def _dispatch_audit_command(args: argparse.Namespace) -> dict[str, Any]:
                 raise FileNotFoundError(f"Previous ledger file not found: {args.prev_ledger}")
             with args.prev_ledger.open("r", encoding="utf-8") as prev_h:
                 prev_payload = json.load(prev_h)
+            if prev_payload is None:
+                raise ValueError("--prev-ledger cannot be null")
         report = summarize_triage_ledger(payload, prev_payload=prev_payload)
         if args.markdown_out is not None and isinstance(payload, Mapping) and not (args.strict and not report["clean"]):
             md_content = render_ledger_markdown(payload, report)

@@ -23,9 +23,11 @@ import dataclasses
 import datetime
 import json
 import keyword
+import os
 import pathlib
 import re
 import sys
+import tempfile
 from collections.abc import Sequence
 
 _PACKAGE_RE = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -54,6 +56,7 @@ _PROVENANCE_TEMPLATE = '''r"""Machine-readable provenance capture for reproducib
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import datetime
 import hashlib
 import importlib.metadata
@@ -62,7 +65,6 @@ import pathlib
 import platform
 import re
 import subprocess
-from collections.abc import Mapping, Sequence
 from typing import Any
 
 _NON_SEMANTIC_NAME_RE = re.compile(
@@ -231,8 +233,9 @@ def validate_config(config: SimulationConfig) -> None:
     Raises:
         ValueError: If any parameter is negative, out of bounds, or NaN.
     """
-    if isinstance(config.num_steps, bool) or not config.num_steps >= 1:
-        raise ValueError(f"num_steps must be >= 1, got {config.num_steps!r}.")
+    if (isinstance(config.num_steps, bool) or not isinstance(config.num_steps, int)
+            or config.num_steps < 1):
+        raise ValueError(f"num_steps must be a positive int, got {config.num_steps!r}.")
     if not 0.0 < config.dt_seconds <= 10.0:
         raise ValueError(
             f"dt_seconds must lie in (0.0, 10.0], got {config.dt_seconds!r}."
@@ -440,6 +443,12 @@ import pytest
 from __PKG_NAME__ import core
 
 _REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+
+
+@pytest.mark.parametrize("steps", [True, 1.5])
+def test_step_count_requires_an_integer(steps) -> None:
+    with pytest.raises(ValueError):
+        core.validate_config(core.SimulationConfig(num_steps=steps))
 
 
 def test_deterministic_limit_matches_closed_form_exponential() -> None:
@@ -824,7 +833,10 @@ def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib
         FileExistsError: If a target file already exists and force is False.
         ValueError: If any intermediate path traverses a symlink outside `project_dir`.
     """
-    project_root = spec.project_dir.expanduser().resolve()
+    root = spec.project_dir.expanduser()
+    if root.is_symlink():
+        raise ValueError(f"Refusing to scaffold a symlinked project: {root}")
+    project_root = root.resolve()
     files = build_file_map(spec)
     targets = {rel: _resolve_confined_dest(project_root, rel) for rel in sorted(files)}
     if not force:
@@ -840,18 +852,24 @@ def scaffold_project(spec: ScaffoldSpec, *, force: bool = False) -> list[pathlib
         if dest.exists() and dest.is_dir():
             raise IsADirectoryError(f"Refusing to overwrite directory with file: {dest}")
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if force and dest.exists():
-            dest.chmod(0o644)
-        dest.write_text(files[rel_path], encoding="utf-8")
+        mode = 0o644
         if rel_path.startswith("scripts/") and rel_path.endswith(".py"):
-            dest.chmod(0o755)
+            mode = 0o755
         elif rel_path.startswith("data/raw/"):
-            dest.chmod(0o444)
+            mode = 0o444
+        with tempfile.TemporaryDirectory(dir=dest.parent) as stage:
+            temp_file = pathlib.Path(stage) / dest.name
+            temp_file.write_text(files[rel_path], encoding="utf-8")
+            temp_file.chmod(mode)
+            if force:
+                os.replace(temp_file, dest)
+            else:
+                os.link(temp_file, dest)
         written.append(dest)
     return written
 
 
-def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
+def build_parser() -> argparse.ArgumentParser:
     """Parses command-line arguments for scaffold_research_project."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -887,7 +905,12 @@ def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Overwrite existing scaffold files if present.",
     )
-    return parser.parse_args(argv)
+    return parser
+
+
+def parse_cli(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    """Parse command line arguments."""
+    return build_parser().parse_args(argv)
 
 
 _PY_SPEC_CLAUSE_RE = re.compile(
@@ -911,29 +934,37 @@ def _validate_python_req(python_req: str) -> str:
     clauses = [c.strip() for c in clean.split(",")]
     if any(not c for c in clauses):
         raise ValueError(f"Malformed requires-python specifier: {python_req!r}.")
-    has_min_310 = False
+    # Intersect stable Python releases as half-open (major, minor, patch)
+    # intervals. Ordered exclusions can advance the first possible release.
+    lower = (0, 0, 0)
+    upper = None
+    excluded = []
     for clause in clauses:
-        m = _PY_SPEC_CLAUSE_RE.match(clause)
-        if not m:
-            raise ValueError(f"Invalid PEP 440 requires-python clause {clause!r} in {python_req!r}.")
-        op = m.group(1)
-        major = int(m.group(2))
-        minor = int(m.group(3)) if m.group(3) is not None else 0
-        ver = (major, minor)
-        if op in {">=", "==", "~="}:
-            if ver < (3, 10):
-                raise ValueError(f"Scaffolded templates require Python >= 3.10, got {python_req!r}.")
-            has_min_310 = True
-        elif op == ">":
-            if (major < 3) or (major == 3 and minor < 9):
-                raise ValueError(f"Scaffolded templates require Python >= 3.10, got {python_req!r}.")
-            has_min_310 = True
-        elif (op == "<" and ver <= (3, 10)) or (op == "<=" and ver < (3, 10)):
-            raise ValueError(f"Upper bound {clause!r} excludes Python >= 3.10 in {python_req!r}.")
-    if not has_min_310:
-        raise ValueError(
-            f"requires-python must declare a >=3.10 lower bound (e.g. '>=3.10'), got {python_req!r}."
-        )
+        match = _PY_SPEC_CLAUSE_RE.fullmatch(clause)
+        if not match:
+            raise ValueError(f"Invalid PEP 440 requires-python clause: {clause!r}")
+        op, major, minor, patch = match.groups()
+        wildcard = patch == "*"
+        if (wildcard and op not in {"==", "!="}) or (op == "~=" and minor is None):
+            raise ValueError(f"Invalid PEP 440 requires-python clause: {clause!r}")
+        a, b, c = int(major), int(minor or 0), int(patch or 0) if not wildcard else 0
+        start = (a, b, c)
+        end = (a, b + 1, 0) if wildcard else (a, b, c + 1)
+        if op == "!=":
+            excluded.append((start, end))
+            continue
+        if op in {">", ">=", "==", "~="}:
+            lower = max(lower, end if op == ">" else start)
+        if op in {"<", "<=", "==", "~="}:
+            limit = start if op == "<" else end
+            if op == "~=":
+                limit = (a + 1, 0, 0) if patch is None else (a, b + 1, 0)
+            upper = limit if upper is None else min(limit, upper)
+    for start, end in sorted(excluded):
+        if start <= lower < end:
+            lower = end
+    if lower < (3, 10, 0) or (upper is not None and lower >= upper):
+        raise ValueError(f"Expected a nonempty Python >= 3.10 release range: {python_req!r}")
     return ", ".join(clauses)
 
 
@@ -943,7 +974,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         python_req = _validate_python_req(args.python_req)
         author = _sanitize_author_name(args.author)
-        project_dir = args.project_dir.expanduser().resolve()
+        project_dir = args.project_dir.expanduser().absolute()
         pkg_name = derive_package_name(args.name or project_dir.name)
         dist_name = pkg_name.replace("_", "-")
         spec = ScaffoldSpec(

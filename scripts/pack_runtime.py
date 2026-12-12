@@ -33,7 +33,7 @@ import zipfile
 from collections.abc import Sequence
 from typing import Any
 
-RELEASE_VERSION = "1.0.0"
+RELEASE_VERSION = "1.0.1"
 VALID_TARGETS: tuple[str, ...] = ("antigravity", "claude", "codex", "openai")
 FIXED_ZIP_DT: tuple[int, int, int, int, int, int] = (2026, 1, 1, 0, 0, 0)
 PLUGINS: tuple[str, ...] = (
@@ -44,8 +44,71 @@ PLUGINS: tuple[str, ...] = (
     "llm-review-triage",
 )
 TEXT_SUFFIXES = frozenset({".md", ".py", ".json", ".yaml", ".yml", ".svg", ".txt", ".sh"})
-ALLOWED_SKILL_SUBDIRS = frozenset({"agents", "assets", "references", "resources", "scripts"})
-ALLOWED_SKILL_EXTENSIONS = frozenset({".md", ".py", ".json", ".yaml", ".svg"})
+# Exact runtime inventory shared with install.sh, including source archives without Git.
+SKILL_PLUGINS: dict[str, str] = {
+    "llm-review-triage": "llm-review-triage",
+    "literature-evidence-workflow": "research-literature",
+    "scholarly-graph-audit": "research-literature",
+    "scientific-computing": "scientific-computing",
+    "scientific-ideation": "scientific-ideation",
+    "scientific-figures": "scientific-writing",
+    "scientific-writing": "scientific-writing",
+}
+
+
+SKILL_FILES: dict[str, tuple[str, ...]] = {
+    "llm-review-triage": (
+        "references/anti-hedging-and-soul-preservation.md",
+        "references/lrm-critic-pathologies-and-ac-triage.md",
+        "scripts/audit_review_and_hedging.py",
+    ),
+    "literature-evidence-workflow": (
+        "references/evidence_matrix_workflow_template.py",
+        "references/ml_extraction_schemas.md",
+        "scripts/compile_evidence_matrix.py",
+        "scripts/unpack_paper_corpus.py",
+    ),
+    "scholarly-graph-audit": (
+        "scripts/render_citation_map.py",
+        "scripts/scholarly_graph.py",
+    ),
+    "scientific-computing": (
+        "references/google-python-scientific-style.md",
+        "references/project-data-and-reproducibility.md",
+        "references/testing-profiling-and-numerical-rigor.md",
+        "scripts/audit_scientific_python.py",
+        "scripts/scaffold_research_project.py",
+    ),
+    "scientific-ideation": (
+        "references/crucial-experiment-and-murder-board.md",
+        "references/problem-taste-and-pareto-selection.md",
+        "references/strong-inference-and-anti-slop-audit.md",
+        "scripts/lint_research_ideas.py",
+        "scripts/research_status.py",
+    ),
+    "scientific-figures": (
+        "references/chart-directory-and-encodings.md",
+        "references/design-principles-tables-and-storytelling.md",
+        "references/figure-table-assertion-evidence-audit.md",
+        "references/ml-and-neuroscience-figure-workflows.md",
+        "resources/palette_accessibility.py",
+        "resources/publication_rcparams.py",
+        "scripts/figure_asset_atlas.py",
+    ),
+    "scientific-writing": (
+        "references/cross-artifact-consistency-audit.md",
+        "references/macro-structure-and-sections.md",
+        "references/micro-style-flow-and-condensing.md",
+        "references/scfl-editing-and-examples.md",
+        "scripts/compile_manuscript_metrics.py",
+        "scripts/lint_manuscript_visuals.py",
+    ),
+}
+AGENT_PLUGINS: dict[str, str] = {
+    "crucis-blind-referee": "scientific-writing",
+    "crucis-evidence-extractor": "research-literature",
+    "crucis-synthesizer": "research-literature",
+}
 FENCED_CODE_RE = re.compile(r"(?ms)^([ \t]*)(`{3,}|~{3,})[^\n]*\n.*?\n\1\2[ \t]*$")
 INLINE_CODE_RE = re.compile(r"(`+)([^`]*?)\1")
 MD_INLINE_TARGET_RE = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
@@ -130,23 +193,9 @@ def _stage_skill_tree(
 ) -> None:
     """Copies allowlisted runtime files of one skill and enforces required skill metadata."""
     _assert_confined_non_symlink(skill_src, repo_root)
-    for req_rel in ("SKILL.md", "agents/openai.yaml", "assets/icon.svg"):
-        req_p = skill_src / req_rel
-        if not req_p.is_file():
-            raise FileNotFoundError(f"Skill missing required runtime file {req_rel}: {skill_src}")
-    _copy_allowlisted_file(skill_src / "SKILL.md", skill_dst / "SKILL.md", repo_root)
-    for sub_name in sorted(ALLOWED_SKILL_SUBDIRS):
-        sub_dir = skill_src / sub_name
-        if not sub_dir.exists():
-            continue
-        _assert_confined_non_symlink(sub_dir, repo_root)
-        for item in sorted(sub_dir.rglob("*")):
-            if "__pycache__" in item.parts or item.name in {".DS_Store", "test_scenarios.yaml"}:
-                continue
-            _assert_confined_non_symlink(item, repo_root)
-            if item.is_file() and item.suffix.lower() in ALLOWED_SKILL_EXTENSIONS:
-                rel = item.relative_to(skill_src)
-                _copy_allowlisted_file(item, skill_dst / rel, repo_root)
+    files = ("SKILL.md", "agents/openai.yaml", "assets/icon.svg", *SKILL_FILES[skill_src.name])
+    for rel in files:
+        _copy_allowlisted_file(skill_src / rel, skill_dst / rel, repo_root)
 
 
 def _stage_plugin_tree(
@@ -158,31 +207,35 @@ def _stage_plugin_tree(
 ) -> None:
     """Copies one complete plugin's runtime files (`plugin.json`, `README`, `assets`, `rules`, `agents`, `skills`)."""
     _assert_confined_non_symlink(plugin_src, repo_root)
-    for top_name in ("plugin.json", "README.md"):
-        _copy_allowlisted_file(plugin_src / top_name, plugin_dst / top_name, repo_root)
-    for opt_dir, exts in (("assets", {".svg"}), ("rules", {".md"}), ("agents", {".md"})):
-        src_d = plugin_src / opt_dir
-        if not src_d.exists():
-            continue
-        _assert_confined_non_symlink(src_d, repo_root)
-        for fp in sorted(src_d.iterdir()):
-            if fp.name == ".DS_Store":
-                continue
-            _assert_confined_non_symlink(fp, repo_root)
-            if fp.is_file() and fp.suffix.lower() in exts:
-                dst_fp = plugin_dst / opt_dir / fp.name
-                _copy_allowlisted_file(fp, dst_fp, repo_root)
-                if opt_dir == "agents" and antigravity_agents:
-                    converted = rewrite_antigravity_agent_markdown(
-                        dst_fp.read_text(encoding="utf-8"), fp.stem
-                    )
-                    dst_fp.write_text(converted, encoding="utf-8")
-    skills_root = plugin_src / "skills"
-    _assert_confined_non_symlink(skills_root, repo_root)
-    for sdir in sorted(skills_root.iterdir()):
-        _assert_confined_non_symlink(sdir, repo_root)
-        if sdir.is_dir():
-            _stage_skill_tree(sdir, plugin_dst / "skills" / sdir.name, repo_root)
+    name = plugin_src.name
+    files = ["plugin.json", "README.md", "assets/logo.svg"]
+    if name != "llm-review-triage":
+        files.append("rules/AGENTS.md")
+    files.extend(f"agents/{agent}.md" for agent, owner in AGENT_PLUGINS.items() if owner == name)
+    for rel in files:
+        dst = plugin_dst / rel
+        _copy_allowlisted_file(plugin_src / rel, dst, repo_root)
+        if rel.startswith("agents/") and antigravity_agents:
+            converted = rewrite_antigravity_agent_markdown(dst.read_text(encoding="utf-8"), dst.stem)
+            dst.write_text(converted, encoding="utf-8")
+    for skill, owner in SKILL_PLUGINS.items():
+        if owner == name:
+            _stage_skill_tree(plugin_src / "skills" / skill, plugin_dst / "skills" / skill, repo_root)
+
+
+def _verify_catalog(payload: dict, key: str, paths: dict[str, str]) -> None:
+    """Require exactly one correctly routed entry per expected identity."""
+    entries = payload.get(key) if isinstance(payload, dict) else None
+    field = "source" if key == "plugins" else "path"
+    if not isinstance(entries, list) or len(entries) != len(paths):
+        raise ValueError(f"Incomplete marketplace {key}")
+    pending = paths.copy()
+    for entry in entries:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not isinstance(name, str) or name not in pending or entry.get(field) != pending.pop(name):
+            raise ValueError(f"Invalid or duplicate marketplace {key} entry: {entry}")
+        if key != "agents" and entry.get("version") != RELEASE_VERSION:
+            raise ValueError(f"Marketplace version mismatch: {entry}")
 
 
 def _stage_codex_marketplace(repo_root: pathlib.Path, bundle_dir: pathlib.Path) -> None:
@@ -192,6 +245,12 @@ def _stage_codex_marketplace(repo_root: pathlib.Path, bundle_dir: pathlib.Path) 
     if not codex_mp.is_file():
         raise FileNotFoundError(f"Missing required Codex marketplace catalog: {codex_mp}")
     payload = json.loads(codex_mp.read_text(encoding="utf-8"))
+    _verify_catalog(payload, "skills", {
+        k: f"./plugins/{v}/skills/{k}" for k, v in SKILL_PLUGINS.items()
+    })
+    _verify_catalog(payload, "agents", {
+        k: f"./plugins/{v}/agents/{k}.md" for k, v in AGENT_PLUGINS.items()
+    })
     for item in payload.get("skills", []):
         skill_leaf = pathlib.PurePosixPath(str(item["path"])).name
         item["path"] = f"./skills/{skill_leaf}"
@@ -229,7 +288,8 @@ def _stage_target_tree(repo_root: pathlib.Path, target: str, bundle_dir: pathlib
         )
         c_agents = repo_root / ".claude-plugin/agents"
         _assert_confined_non_symlink(c_agents, repo_root)
-        for af in sorted(c_agents.glob("*.md")):
+        for agent in AGENT_PLUGINS:
+            af = c_agents / f"{agent}.md"
             _copy_allowlisted_file(af, bundle_dir / ".claude-plugin/agents" / af.name, repo_root)
         for doc_name in ("harnesses.md", "claude.md", "codex.md"):
             _copy_allowlisted_file(
@@ -244,19 +304,13 @@ def _stage_target_tree(repo_root: pathlib.Path, target: str, bundle_dir: pathlib
             )
         return
 
-    for pname in PLUGINS:
-        p_src = repo_root / "plugins" / pname
-        _assert_confined_non_symlink(p_src, repo_root)
-        skills_dir = p_src / "skills"
-        _assert_confined_non_symlink(skills_dir, repo_root)
-        for sdir in sorted(skills_dir.iterdir()):
-            _assert_confined_non_symlink(sdir, repo_root)
-            if sdir.is_dir():
-                _stage_skill_tree(sdir, bundle_dir / "skills" / sdir.name, repo_root)
-        if target == "codex" and (p_src / "agents").exists():
-            _assert_confined_non_symlink(p_src / "agents", repo_root)
-            for af in sorted((p_src / "agents").glob("*.md")):
-                _copy_allowlisted_file(af, bundle_dir / "agents" / af.name, repo_root)
+    for skill, owner in SKILL_PLUGINS.items():
+        src = repo_root / "plugins" / owner / "skills" / skill
+        _stage_skill_tree(src, bundle_dir / "skills" / skill, repo_root)
+    if target == "codex":
+        for agent, owner in AGENT_PLUGINS.items():
+            src = repo_root / "plugins" / owner / "agents" / f"{agent}.md"
+            _copy_allowlisted_file(src, bundle_dir / "agents" / src.name, repo_root)
 
     if target == "codex":
         _stage_codex_marketplace(repo_root, bundle_dir)
@@ -334,16 +388,29 @@ def _verify_internal_markdown_links(bundle_dir: pathlib.Path, target: str) -> No
                     )
 
 
+def _verify_name(path: pathlib.Path, name: str) -> None:
+    """Check the YAML identity rather than trusting a filename."""
+    if not path.is_file():
+        raise ValueError(f"Missing runtime file: {path}")
+    header, delimiter, _ = path.read_text(encoding="utf-8").partition("\n---\n")
+    if not delimiter or not header.startswith("---\n") or re.findall(r"(?m)^name:[ \t]*(\S+)[ \t]*$", header) != [name]:
+        raise ValueError(f"Invalid runtime name in {path}, expected {name}")
+
+
 def _verify_skill_dirs(bundle_dir: pathlib.Path, target: str) -> None:
     """Verifies required files and `openai.yaml` icon paths in every staged skill directory."""
     resolved_root = bundle_dir.resolve()
-    skill_files = list(resolved_root.glob("skills/*/SKILL.md")) + list(
-        resolved_root.glob("plugins/*/skills/*/SKILL.md")
-    )
-    if len(skill_files) != 7:
-        raise ValueError(f"[{target}] Expected 7 staged skills, found {len(skill_files)}")
-    for sk_md in sorted(skill_files):
-        sdir = sk_md.parent
+    nested = target in ("antigravity", "claude")
+    expected = {
+        resolved_root / (f"plugins/{p}/skills/{k}" if nested else f"skills/{k}")
+        for k, p in SKILL_PLUGINS.items()
+    }
+    actual = {d for pattern in ("skills/*", "plugins/*/skills/*")
+              for d in resolved_root.glob(pattern) if d.is_dir()}
+    if actual != expected:
+        raise ValueError(f"[{target}] Expected exact skill directories, mismatch: {actual ^ expected}")
+    for sdir in sorted(actual):
+        _verify_name(sdir / "SKILL.md", sdir.name)
         yaml_p = sdir / "agents/openai.yaml"
         if not yaml_p.is_file() or not (sdir / "assets/icon.svg").is_file():
             raise ValueError(f"[{target}] Staged skill missing openai.yaml or icon.svg: {sdir}")
@@ -357,7 +424,22 @@ def _verify_manifest_paths(bundle_dir: pathlib.Path, target: str) -> None:
     """Validates all JSON/YAML manifest references inside `bundle_dir`."""
     resolved_root = bundle_dir.resolve()
     _verify_skill_dirs(resolved_root, target)
+    expected_agents = set()
     if target in ("antigravity", "claude"):
+        expected_agents.update(resolved_root / f"plugins/{p}/agents/{a}.md"
+                               for a, p in AGENT_PLUGINS.items())
+    if target in ("claude", "codex"):
+        parent = ".claude-plugin/agents" if target == "claude" else "agents"
+        expected_agents.update(resolved_root / parent / f"{a}.md" for a in AGENT_PLUGINS)
+    actual_agents = {path for pattern in ("plugins/*/agents/*.md", ".claude-plugin/agents/*.md",
+                                          "agents/*.md") for path in resolved_root.glob(pattern)}
+    if actual_agents != expected_agents:
+        raise ValueError(f"[{target}] Incorrect agent inventory: {actual_agents ^ expected_agents}")
+    for path in actual_agents:
+        _verify_name(path, path.stem)
+    if target in ("antigravity", "claude"):
+        if {p.name for p in (resolved_root / "plugins").iterdir() if p.is_dir()} != set(PLUGINS):
+            raise ValueError(f"[{target}] Incorrect plugin inventory")
         for pname in PLUGINS:
             pj_path = resolved_root / "plugins" / pname / "plugin.json"
             pdata = json.loads(pj_path.read_text(encoding="utf-8"))
@@ -369,27 +451,40 @@ def _verify_manifest_paths(bundle_dir: pathlib.Path, target: str) -> None:
                 raise ValueError(f"[{target}] Broken plugin logo path in {pj_path}: {logo_rel}")
     if target == "claude":
         mp = json.loads((resolved_root / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-        if mp.get("metadata", {}).get("version") != RELEASE_VERSION:
-            raise ValueError(f"[claude] Marketplace version mismatch: {mp.get('metadata')}")
-        for entry in mp.get("plugins", []):
-            src_p = (resolved_root / str(entry.get("source", ""))).resolve()
-            if not src_p.is_relative_to(resolved_root) or not (src_p / "plugin.json").is_file():
-                raise ValueError(f"[claude] Broken marketplace plugin source: {entry}")
+        if (not isinstance(mp, dict) or not isinstance(mp.get("metadata"), dict)
+                or mp["metadata"].get("version") != RELEASE_VERSION):
+            raise ValueError("[claude] Invalid marketplace or version")
+        _verify_catalog(mp, "plugins", {name: f"./plugins/{name}" for name in PLUGINS})
     if target == "codex":
         mp_file = resolved_root / ".codex-plugin/marketplace.json"
         if not mp_file.is_file():
             raise ValueError("[codex] Missing .codex-plugin/marketplace.json in bundle")
         mp = json.loads(mp_file.read_text(encoding="utf-8"))
-        if mp.get("version") != RELEASE_VERSION:
-            raise ValueError(f"[codex] Marketplace version mismatch: {mp.get('version')}")
-        for sk in mp.get("skills", []):
-            sk_p = (resolved_root / str(sk.get("path", ""))).resolve()
-            if not sk_p.is_relative_to(resolved_root) or not (sk_p / "SKILL.md").is_file():
-                raise ValueError(f"[codex] Broken skill path in marketplace.json: {sk}")
-        for ag in mp.get("agents", []):
-            ag_p = (resolved_root / str(ag.get("path", ""))).resolve()
-            if not ag_p.is_relative_to(resolved_root) or not ag_p.is_file():
-                raise ValueError(f"[codex] Broken agent path in marketplace.json: {ag}")
+        if not isinstance(mp, dict) or mp.get("version") != RELEASE_VERSION:
+            raise ValueError("[codex] Invalid marketplace or version")
+        _verify_catalog(mp, "skills", {name: f"./skills/{name}" for name in SKILL_PLUGINS})
+        _verify_catalog(mp, "agents", {name: f"./agents/{name}.md" for name in AGENT_PLUGINS})
+
+
+_DARWIN_OS_ROOT_SYMLINKS = frozenset({
+    pathlib.Path("/var"),
+    pathlib.Path("/tmp"),
+    pathlib.Path("/etc"),
+})
+
+
+def reject_symlink_components(path: pathlib.Path) -> None:
+    """Inspect lexical ancestors, including dangling links, before resolving paths."""
+    for part in (*reversed(path.parents), path):
+        if not part.is_symlink():
+            continue
+        if (
+            sys.platform == "darwin"
+            and part in _DARWIN_OS_ROOT_SYMLINKS
+            and part.resolve() == pathlib.Path("/private") / part.name
+        ):
+            continue
+        raise ValueError(f"Symlinked path component: {part}")
 
 
 def _is_bundle_executable(bundle_dir: pathlib.Path, fp: pathlib.Path) -> bool:
@@ -444,28 +539,30 @@ def build_runtime_packages(
         raise ValueError(f"Unsupported runtime target(s): {unknown}; allowed: {VALID_TARGETS}")
 
     raw_repo = repo_root.expanduser()
-    if raw_repo.is_symlink():
-        raise ValueError(f"Repository root cannot be a symlink: {raw_repo}")
+    reject_symlink_components(raw_repo)
     resolved_repo = raw_repo.resolve()
+    reject_symlink_components(output_dir.expanduser())
     resolved_out = output_dir.expanduser().resolve()
     if resolved_out.exists() and any(resolved_out.iterdir()):
         raise FileExistsError(f"Refusing to clobber non-empty output directory: {resolved_out}")
-    resolved_out.mkdir(parents=True, exist_ok=True)
-
+    resolved_out.parent.mkdir(parents=True, exist_ok=True)
     built: dict[str, dict[str, Any]] = {}
-    for target in targets:
-        bundle_dir = resolved_out / target
-        zip_path = resolved_out / f"crucis-{target}.zip"
-        _stage_target_tree(resolved_repo, target, bundle_dir)
-        _verify_manifest_paths(bundle_dir, target)
-        _verify_internal_markdown_links(bundle_dir, target)
-        n_files, sha256 = _normalize_and_zip_bundle(bundle_dir, zip_path)
-        built[target] = {
-            "bundle_dir": str(bundle_dir),
-            "zip_path": str(zip_path),
-            "file_count": n_files,
-            "sha256": sha256,
-        }
+    with tempfile.TemporaryDirectory(prefix=".crucis-build-", dir=resolved_out.parent) as work:
+        staging = pathlib.Path(work) / "bundles"
+        for target in targets:
+            bundle = staging / target
+            archive = staging / f"crucis-{target}.zip"
+            _stage_target_tree(resolved_repo, target, bundle)
+            _verify_manifest_paths(bundle, target)
+            _verify_internal_markdown_links(bundle, target)
+            n_files, sha256 = _normalize_and_zip_bundle(bundle, archive)
+            built[target] = {
+                "bundle_dir": str(resolved_out / target),
+                "zip_path": str(resolved_out / archive.name),
+                "file_count": n_files,
+                "sha256": sha256,
+            }
+        staging.replace(resolved_out)
     return {"clean": True, "version": RELEASE_VERSION, "targets": built}
 
 
@@ -476,9 +573,9 @@ def check_runtime_packages(
     with tempfile.TemporaryDirectory(prefix="srs_pack_check_") as tmp_a, tempfile.TemporaryDirectory(
         prefix="srs_pack_check_b_"
     ) as tmp_b:
-        rep_a = build_runtime_packages(repo_root, pathlib.Path(tmp_a) / "dist", targets=targets)
+        rep_a = build_runtime_packages(repo_root, pathlib.Path(tmp_a).resolve() / "dist", targets=targets)
         rep_b = build_runtime_packages(
-            repo_root, pathlib.Path(tmp_b) / "scripts" / "dist", targets=targets
+            repo_root, pathlib.Path(tmp_b).resolve() / "scripts" / "dist", targets=targets
         )
         summary: dict[str, dict[str, Any]] = {}
         for target in targets:
@@ -494,8 +591,8 @@ def check_runtime_packages(
         return {"clean": True, "version": RELEASE_VERSION, "targets": summary}
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint."""
+def build_parser() -> argparse.ArgumentParser:
+    """Construct the runtime packaging CLI."""
     default_repo = pathlib.Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -523,7 +620,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="Verify allowlist integrity, manifests, links, and deterministic ZIP hashes in temp storage.",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = build_parser().parse_args(argv)
 
     targets = VALID_TARGETS if args.target == "all" else (args.target,)
     try:
@@ -534,7 +636,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sys.stderr.write("Provide `--output <dir>` or pass `--check-only`.\n")
                 return 2
             report = build_runtime_packages(args.repo_root, args.output, targets=targets)
-    except (FileExistsError, FileNotFoundError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 1
 

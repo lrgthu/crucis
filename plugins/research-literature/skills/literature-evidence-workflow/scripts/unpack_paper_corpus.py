@@ -28,8 +28,10 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Sequence
@@ -53,7 +55,7 @@ ARXIV_RE = re.compile(
     r"((?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[a-z\-]+)?/\d{7})(?:v\d+)?)(?:\.pdf)?$",
     re.IGNORECASE,
 )
-INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+INPUT_RE = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
 TABLE_RE = re.compile(
     r"(\\begin\{(?:table\*?|sidewaystable\*?|wraptable|longtable|supertabular)\}.*?"
     r"\\end\{(?:table\*?|sidewaystable\*?|wraptable|longtable|supertabular)\})",
@@ -67,58 +69,72 @@ _SUPP_STEM_RE = re.compile(
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal", ".home.arpa")
 
 
+def _public_download_target(url: str) -> tuple[httpx.URL, str] | None:
+    """Validates every DNS answer and selects a public address for a pinned connection."""
+    try:
+        parsed = httpx.URL(url.strip())
+        host = parsed.raw_host.decode("ascii").lower().rstrip(".")
+        if parsed.scheme not in {"http", "https"} or not host or parsed.userinfo:
+            return None
+        if host in {"localhost", "ip6-localhost"} or host.endswith(_BLOCKED_HOST_SUFFIXES):
+            return None
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(info[4][0]) for info in answers]
+        for ip in addresses:
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if not ip.is_global or ip.is_reserved or ip.is_multicast or (
+                isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local
+            ):
+                return None
+        return (parsed, str(addresses[0])) if addresses else None
+    except (ValueError, OSError, httpx.InvalidURL, OverflowError):
+        return None
+
+
 def _is_safe_public_http_url(url: str) -> bool:
-    """Rejects non-HTTP(S), loopback, link-local, RFC1918, and internal hostnames (SSRF guard)."""
-    try:
-        parsed = urllib.parse.urlparse(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
-        return False
-    host = parsed.hostname.strip().lower().rstrip(".")
-    if host in {"localhost", "ip6-localhost"} or host.endswith(_BLOCKED_HOST_SUFFIXES):
-        return False
-    try:
-        ip = ipaddress.ip_address(host)
-    except ValueError:
-        return True
-    return not (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    """Rejects unsupported URLs, failed DNS queries and non-public addresses."""
+    return _public_download_target(url) is not None
 
 
 def _download_bounded_bytes(
     client: httpx.Client, url: str, max_bytes: int
 ) -> bytes | None:
-    """Streams an HTTP GET response while enforcing public-host checks and `max_bytes` cap."""
-    if not _is_safe_public_http_url(url):
-        logger.warning("Blocked non-public or unsupported URL: %s", url)
-        return None
+    """Validates each hop before connecting and caps the decoded response size."""
     try:
-        with client.stream("GET", url) as resp:
-            if resp.status_code != 200 or not _is_safe_public_http_url(str(resp.url)):
+        for _ in range(6):
+            target = _public_download_target(url)
+            if target is None:
+                logger.warning("Blocked non-public or unsupported download URL")
                 return None
-            cl_hdr = resp.headers.get("Content-Length")
-            if cl_hdr and cl_hdr.isdigit() and int(cl_hdr) > max_bytes:
-                logger.warning("Response Content-Length %s exceeds %d B cap for %s", cl_hdr, max_bytes, url)
-                return None
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in resp.iter_bytes(chunk_size=65536):
-                total += len(chunk)
-                if total > max_bytes:
-                    logger.warning("Streamed download exceeded %d B cap for %s", max_bytes, url)
+            parsed, address = target
+            # Keep the original virtual host and TLS identity. Do not re-resolve
+            # the name after validation or reuse TLS sessions for another host.
+            with client.stream(
+                "GET", parsed.copy_with(host=address), follow_redirects=False,
+                headers={"Host": parsed.netloc.decode("ascii"), "Connection": "close"},
+                extensions={"sni_hostname": parsed.raw_host.decode("ascii")},
+            ) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                    url = str(parsed.join(resp.headers["location"]))
+                    continue
+                if resp.status_code != 200:
                     return None
-                chunks.append(chunk)
-            return b"".join(chunks)
-    except httpx.HTTPError as exc:
-        logger.warning("Download failed for %s: %s", url, exc)
-        return None
+                size = resp.headers.get("Content-Length", "")
+                if size.isdigit() and int(size) > max_bytes:
+                    return None
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return None
+                    chunks.append(chunk)
+                return b"".join(chunks)
+    except (ValueError, httpx.HTTPError, httpx.InvalidURL) as exc:
+        logger.warning("Download failed: %s", type(exc).__name__)
+    return None
 
 
 def _load_dotenv_if_present() -> None:
@@ -334,7 +350,7 @@ def _flatten_tex_archive_bytes(content: bytes, paper_dir: pathlib.Path) -> dict[
 
     flattened = primary_flattened + "".join(supp_flattened)
     non_ws_chars = len(re.sub(r"(?:%[^\n]*|\s)+", "", flattened))
-    if non_ws_chars < MIN_SUBSTANTIVE_TEX_CHARS or not _looks_like_latex_bytes(flattened.encode("utf-8")):
+    if (non_ws_chars < MIN_SUBSTANTIVE_TEX_CHARS and not unresolved) or not _looks_like_latex_bytes(flattened.encode("utf-8")):
         return None
 
     full_tex_path = paper_dir / "fulltext.tex"
@@ -354,6 +370,9 @@ def _flatten_tex_archive_bytes(content: bytes, paper_dir: pathlib.Path) -> dict[
         "table_count": len(tables),
         "char_count": len(flattened),
         "unresolved_tex_includes": unresolved,
+        "missing_tex_includes": unresolved,
+        "source_completeness": "partial" if unresolved else "complete",
+        "parsed_tex_file_count": len(visited),
     }
 
 
@@ -526,12 +545,30 @@ def _try_resolve_s2_or_openreview(client: httpx.Client, s: str) -> dict[str, Any
     return None
 
 
+def _validate_json_item(spec: dict[str, Any], local_root: pathlib.Path | None) -> dict[str, Any]:
+    """Allows file access only for trusted JSON within its source directory."""
+    item = dict(spec)
+    for key, value in item.items():
+        if not key.startswith("local_"):
+            continue
+        if local_root is None or key not in {"local_tex_archive", "local_pdf"}:
+            raise ValueError(f"Disallowed JSON field {key!r}. Use --papers or --allow-local-from-json.")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Invalid path for {key!r}.")
+        path = (local_root / value).resolve()
+        suffixes = (".pdf",) if key == "local_pdf" else (".tex", ".tar.gz", ".tgz", ".gz")
+        if not path.is_relative_to(local_root) or not path.is_file() or not path.name.lower().endswith(suffixes):
+            raise ValueError(f"Expected an existing {key} file inside the JSON directory.")
+        item[key] = str(path)
+    return item
+
+
 def resolve_lightweight_item(
-    client: httpx.Client, spec: str | dict[str, Any], api_key: str = ""
+    client: httpx.Client, spec: str | dict[str, Any], api_key: str = "", *, local_json_root: pathlib.Path | None = None
 ) -> dict[str, Any]:
     """Resolves a local `.pdf`/`.tex`/`.tar.gz` path, arXiv ID/URL, DOI, OpenAlex ID, or title."""
     if isinstance(spec, dict):
-        return spec
+        return _validate_json_item(spec, local_json_root)
     s = spec.strip()
     local_p = pathlib.Path(s).expanduser()
     low_name = local_p.name.lower()
@@ -618,18 +655,49 @@ def _write_abstract_or_metadata_fallback(meta: dict[str, Any], folder: pathlib.P
     }
 
 
-def _assert_safe_slot_dir(slot_dir: pathlib.Path, out_root: pathlib.Path) -> None:
-    """Ensures `slot_dir` and its children contain zero symlinks and stay inside `out_root`."""
-    if out_root.is_symlink() or slot_dir.is_symlink():
-        raise ValueError(f"Refusing to operate on symlinked corpus slot: {slot_dir}")
-    resolved_root = out_root.resolve()
-    if slot_dir.exists():
-        resolved_slot = slot_dir.resolve()
-        if not resolved_slot.is_relative_to(resolved_root):
-            raise ValueError(f"Corpus slot escapes output root: {slot_dir}")
-        for child in slot_dir.rglob("*"):
-            if child.is_symlink():
-                raise ValueError(f"Refusing to overwrite corpus slot containing symlink: {child}")
+def _slot_inventory(slot_dir: pathlib.Path) -> dict[str, str]:
+    """Hashes every generated file, including nested raw TeX, and records empty directories."""
+    inventory = {}
+    for path in slot_dir.rglob("*"):
+        if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            raise ValueError(f"Refusing symlink or special file in corpus slot: {path}")
+        rel = path.relative_to(slot_dir).as_posix()
+        if path.is_dir():
+            inventory[rel] = "directory"
+        else:
+            digest = hashlib.sha256()
+            with path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(65536), b""):
+                    digest.update(chunk)
+            inventory[rel] = digest.hexdigest()
+    return inventory
+
+
+def _assert_safe_slot_dir(
+    slot_dir: pathlib.Path, out_root: pathlib.Path, *, force: bool = False
+) -> None:
+    """Protects unowned slots, local notes and edits from default replacement."""
+    if out_root.is_symlink() or slot_dir.is_symlink() or slot_dir.parent.resolve() != out_root.resolve():
+        raise ValueError(f"Unsafe corpus slot: {slot_dir}")
+    if not slot_dir.exists():
+        return
+    if not slot_dir.is_dir():
+        raise ValueError(f"Not a corpus directory: {slot_dir}")
+    contents = _slot_inventory(slot_dir)
+    if not contents or force:
+        return
+    metadata = slot_dir / "metadata.json"
+    if not metadata.is_file():
+        raise ValueError(f"Unmanaged corpus slot {slot_dir} lacks metadata.json. Back up before using --force.")
+    item = json.loads(metadata.read_text(encoding="utf-8"))
+    contents.pop("metadata.json")
+    if (
+        not isinstance(item, dict)
+        or item.get("folder") != str(slot_dir)
+        or item.get("managed_files_sha256") != contents
+        or not item.get("canonical_id")
+    ):
+        raise ValueError(f"Unmanaged or modified files in {slot_dir}. Back up before using --force.")
 
 
 def _populate_staged_slot(
@@ -646,7 +714,7 @@ def _populate_staged_slot(
     local_pdf_s = str(meta.get("local_pdf") or "").strip()
     if local_pdf_s:
         lp = pathlib.Path(local_pdf_s).expanduser()
-        if lp.is_file() and lp.suffix.lower() == ".pdf":
+        if lp.is_file() and lp.suffix.lower() == ".pdf" and lp.stat().st_size <= MAX_PDF_DOWNLOAD_BYTES:
             res = extract_pdf_bytes_to_text(lp.read_bytes(), stage_dir)
             if res is not None:
                 return res
@@ -656,7 +724,7 @@ def _populate_staged_slot(
         if res is not None:
             return res
     oa_url = str(meta.get("oa_pdf_url") or "").strip()
-    if oa_url and _is_safe_public_http_url(oa_url):
+    if oa_url:
         time.sleep(0.5)
         pdf_bytes = _download_bounded_bytes(client, oa_url, MAX_PDF_DOWNLOAD_BYTES)
         if pdf_bytes and pdf_bytes[:5].startswith(b"%PDF-"):
@@ -680,63 +748,144 @@ def _rebase_extraction_paths(
     return rebased
 
 
-def _unpack_one_candidate(
-    client: httpx.Client,
-    item: str | dict[str, Any],
-    idx: int,
-    total: int,
-    papers_root: pathlib.Path,
-    api_key: str = "",
+def _stage_paper(
+    client: httpx.Client, meta: dict[str, Any], idx: int, final_dir: pathlib.Path, stage: pathlib.Path
 ) -> dict[str, Any]:
-    """Resolves and atomically unpacks one paper into `<papers_root>/<idx>_<slug>/`."""
-    meta = resolve_lightweight_item(client, item, api_key=api_key)
-    cid = str(meta.get("canonical_id") or f"local:paper_{idx}")
-    final_dir = papers_root / f"{idx:02d}_{slugify(cid)}"
-    _assert_safe_slot_dir(final_dir, papers_root)
-
-    stage_dir = papers_root / f".stage_{idx:02d}_{os.getpid()}"
-    shutil.rmtree(stage_dir, ignore_errors=True)
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        raw_info = _populate_staged_slot(client, meta, stage_dir)
-        extraction_info = _rebase_extraction_paths(raw_info, stage_dir, final_dir)
-        entry = {
-            "index": idx,
-            "canonical_id": cid,
-            "title": meta.get("title"),
-            "authors": meta.get("authors", []),
-            "year": meta.get("year"),
-            "venue": meta.get("venue"),
-            "doi": meta.get("doi"),
-            "arxiv_id": meta.get("arxiv_id"),
-            "folder": str(final_dir),
-            **extraction_info,
-        }
-        (stage_dir / "metadata.json").write_text(
-            json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
-        if final_dir.exists():
-            shutil.rmtree(final_dir)
-        stage_dir.rename(final_dir)
-    finally:
-        if stage_dir.exists():
-            shutil.rmtree(stage_dir, ignore_errors=True)
-
-    logger.info(
-        "[%d/%d] %s -> %s (%d chars)",
-        idx,
-        total,
-        str(meta.get("title", cid))[:55],
-        entry["provenance_tier"],
-        entry["char_count"],
+    """Builds a complete paper slot without touching the published corpus."""
+    stage_dir = stage / final_dir.name
+    stage_dir.mkdir()
+    info = _populate_staged_slot(client, meta, stage_dir)
+    entry = {
+        "index": idx,
+        "canonical_id": meta["canonical_id"],
+        "title": meta.get("title"),
+        "authors": meta.get("authors", []),
+        "year": meta.get("year"),
+        "venue": meta.get("venue"),
+        "doi": meta.get("doi"),
+        "arxiv_id": meta.get("arxiv_id"),
+        "folder": str(final_dir),
+        **_rebase_extraction_paths(info, stage_dir, final_dir),
+        "managed_files_sha256": _slot_inventory(stage_dir),
+    }
+    (stage_dir / "metadata.json").write_text(
+        json.dumps(entry, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
+    if entry.get("missing_tex_includes"):
+        logger.warning("Incomplete TeX for %s: %s", entry["canonical_id"], entry["missing_tex_includes"])
+    logger.info("[%d] %s -> %s (%d chars)", idx, entry["canonical_id"], entry["provenance_tier"], entry["char_count"])
     return entry
+
+
+def _preflight_slots(
+    slots: Sequence[pathlib.Path], manifest: pathlib.Path, force: bool
+) -> None:
+    """Rejects untrusted old slots and manifests before staging or renaming anything."""
+    if manifest.is_symlink() or (manifest.exists() and not manifest.is_file()):
+        raise ValueError(f"Unsafe corpus manifest: {manifest}")
+    previous = {}
+    if manifest.exists() and not force:
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("corpus_dir") != str(manifest.parent):
+            raise ValueError(f"Unmanaged corpus manifest: {manifest}. Back up before using --force.")
+        entries = payload.get("papers")
+        if not isinstance(entries, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("folder"), str) for p in entries
+        ):
+            raise ValueError(f"Invalid managed corpus manifest: {manifest}. Back up before using --force.")
+        previous = {p["folder"]: p for p in entries}
+    for slot in slots:
+        _assert_safe_slot_dir(slot, manifest.parent, force=force)
+        if not force and slot.is_dir() and (slot / "metadata.json").exists():
+            entry = previous.get(str(slot))
+            if entry is None or (slot / "metadata.json").read_text(encoding="utf-8") != (
+                json.dumps(entry, indent=2, ensure_ascii=False) + "\n"
+            ):
+                raise ValueError(f"Modified or untracked slot metadata in {slot}. Back up before using --force.")
+
+
+def _publish_corpus(
+    stage: pathlib.Path, slots: Sequence[pathlib.Path], manifest: pathlib.Path
+) -> None:
+    """Rolls back the entire batch if a slot swap or final manifest replacement fails."""
+    backups = stage / "previous"
+    backups.mkdir()
+    moved: list[pathlib.Path] = []
+    try:
+        for slot in slots:
+            moved.append(slot)
+            if slot.exists():
+                slot.rename(backups / slot.name)
+            (stage / slot.name).rename(slot)
+        os.replace(stage / manifest.name, manifest)
+    except BaseException:
+        if (stage / manifest.name).exists():
+            for slot in reversed(moved):
+                old = backups / slot.name
+                if not (stage / slot.name).exists():
+                    slot.rename(stage / slot.name)
+                if old.exists():
+                    old.rename(slot)
+        raise
+
+
+def _build_corpus(
+    client: httpx.Client, candidates: Sequence[str | dict[str, Any]], root: pathlib.Path,
+    api_key: str, args: argparse.Namespace
+) -> None:
+    """Resolves and checks the batch before writing any staged paper."""
+    local_root = pathlib.Path(args.from_json).expanduser().resolve().parent if (
+        args.allow_local_from_json and args.from_json
+    ) else None
+    papers, slots = [], []
+    seen: set[str] = set()
+    for idx, item in enumerate(candidates, start=1):
+        meta = resolve_lightweight_item(client, item, api_key=api_key, local_json_root=local_root)
+        cid = meta.get("canonical_id")
+        if not isinstance(cid, str) or not cid.strip():
+            raise ValueError(f"Missing canonical_id at input {idx}.")
+        norm = re.sub(r"^oa:", "openalex:", re.sub(r"\s*:\s*", ":", cid.strip().lower()))
+        if norm in seen:
+            raise ValueError(f"Duplicate canonical_id resolved in corpus input: {cid}")
+        seen.add(norm)
+        papers.append(meta)
+        slots.append(root / f"{idx:02d}_{slugify(cid)}")
+    manifest = root / "corpus_manifest.json"
+    _preflight_slots(slots, manifest, args.force)
+    root.mkdir(parents=True, exist_ok=True)
+    stage = pathlib.Path(tempfile.mkdtemp(dir=root, prefix=".corpus-"))
+    committed = False
+    try:
+        entries = [_stage_paper(client, p, i, slot, stage) for i, (p, slot) in enumerate(zip(papers, slots), 1)]
+        payload = {
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "corpus_dir": str(root),
+            "paper_count": len(entries),
+            "unresolved_inputs": args.unresolved_inputs,
+            "tier_counts": {
+                tier: sum(1 for x in entries if x["provenance_tier"] == tier)
+                for tier in ("latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only")
+            },
+            "papers": entries,
+        }
+        (stage / manifest.name).write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        _preflight_slots(slots, manifest, args.force)
+        _publish_corpus(stage, slots, manifest)
+        committed = True
+        logger.info("Wrote corpus manifest -> %s", manifest)
+    finally:
+        backups = stage / "previous"
+        if not committed and backups.is_dir() and any(backups.iterdir()):
+            logger.error("Rollback could not finish. Backups retained at %s", backups)
+        else:
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 def _load_candidates_from_cli(args: argparse.Namespace) -> list[str | dict[str, Any]]:
     """Loads and validates candidate paper specs from `--papers` and `--from-json`."""
     if args.max_papers < 1:
         raise ValueError(f"--max-papers must be >= 1, got {args.max_papers}")
+    args.unresolved_inputs = []
     candidates: list[str | dict[str, Any]] = list(args.papers)
     if args.from_json:
         src_json = pathlib.Path(args.from_json).expanduser()
@@ -748,31 +897,48 @@ def _load_candidates_from_cli(args: argparse.Namespace) -> list[str | dict[str, 
         if "nodes" in jdata:
             if not isinstance(jdata["nodes"], list) or any(not isinstance(n, dict) for n in jdata["nodes"]):
                 raise ValueError(f"'nodes' in {src_json} must be a list of JSON objects")
+            summary = jdata.get("summary", {})
+            if not isinstance(summary, dict) or not isinstance(summary.get("unresolved_seeds", []), list):
+                raise ValueError("Expected a graph summary with an optional unresolved_seeds array.")
+            args.unresolved_inputs.extend(summary.get("unresolved_seeds", []))
             allowed = set(args.roles)
             candidates.extend([n for n in jdata["nodes"] if n.get("role") in allowed])
         elif "results" in jdata:
             if not isinstance(jdata["results"], list) or any(not isinstance(r, dict) for r in jdata["results"]):
                 raise ValueError(f"'results' in {src_json} must be a list of JSON objects")
-            candidates.extend([r["resolved"] for r in jdata["results"] if isinstance(r.get("resolved"), dict)])
+            for row in jdata["results"]:
+                if isinstance(row.get("resolved"), dict):
+                    candidates.append(row["resolved"])
+                else:
+                    args.unresolved_inputs.append(row.get("input") or "(unknown input)")
+    if args.unresolved_inputs:
+        logger.warning("Unresolved upstream inputs: %d", len(args.unresolved_inputs))
     selected = candidates[: args.max_papers]
     if not selected:
         raise ValueError("Zero candidate papers resolved from --papers / --from-json.")
     return selected
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint."""
+def build_parser() -> argparse.ArgumentParser:
+    """Builds the command-line parser for clients and example validation."""
     parser = argparse.ArgumentParser(description="Unpack candidate papers into a local full-text/LaTeX corpus.")
     parser.add_argument("--papers", nargs="*", default=[], help="Paper IDs (arXiv, DOI, title) or local .pdf/.tex/.tar.gz paths")
     parser.add_argument("--from-json", help="Path to JSON from scholarly_graph.py (lineage or resolve)")
     parser.add_argument("--roles", nargs="*", default=["seed", "ancestor", "frontier", "semantic_sibling"], help="Roles to include when reading --from-json")
     parser.add_argument("--max-papers", type=int, default=25, help="Max papers to unpack (default: 25)")
     parser.add_argument("--out-dir", required=True, help="Output corpus directory")
-    args = parser.parse_args(argv)
+    parser.add_argument("--force", action="store_true", help="Replace even unowned or locally modified slots")
+    parser.add_argument("--allow-local-from-json", action="store_true", help="Trust local paths inside the JSON directory")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = build_parser().parse_args(argv)
 
     try:
         candidates = _load_candidates_from_cli(args)
-    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
     raw_out = pathlib.Path(args.out_dir).expanduser()
@@ -780,44 +946,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"Refusing symlinked output directory: {raw_out}\n")
         return 2
     out_root = raw_out.resolve()
-    out_root.mkdir(parents=True, exist_ok=True)
     _load_dotenv_if_present()
     oa_key = os.environ.get("OPENALEX_API_KEY", "").strip()
     mailto = os.environ.get("OPENALEX_MAILTO", "").strip()
-    ua = f"CrucisCorpusUnpacker/1.0.0 ({mailto})" if mailto else "CrucisCorpusUnpacker/1.0.0"
-    manifest_items: list[dict[str, Any]] = []
-    seen_cids: set[str] = set()
+    ua = f"CrucisCorpusUnpacker/1.0.1 ({mailto})" if mailto else "CrucisCorpusUnpacker/1.0.1"
     try:
-        with httpx.Client(timeout=40.0, follow_redirects=True, headers={"User-Agent": ua}) as client:
-            for idx, item in enumerate(candidates, start=1):
-                entry = _unpack_one_candidate(
-                    client, item, idx, len(candidates), out_root, api_key=oa_key
-                )
-                norm_cid = str(entry["canonical_id"]).strip().lower()
-                if norm_cid in seen_cids:
-                    shutil.rmtree(pathlib.Path(entry["folder"]), ignore_errors=True)
-                    raise ValueError(
-                        f"Duplicate canonical_id resolved in corpus input: {entry['canonical_id']}"
-                    )
-                seen_cids.add(norm_cid)
-                manifest_items.append(entry)
-    except (FileNotFoundError, ValueError) as exc:
+        with httpx.Client(timeout=40.0, follow_redirects=False, trust_env=False, headers={"User-Agent": ua}) as client:
+            _build_corpus(client, candidates, out_root, oa_key, args)
+    except (OSError, ValueError, RuntimeError) as exc:
         sys.stderr.write(f"{exc}\n")
         return 2
-
-    manifest = {
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "corpus_dir": str(out_root),
-        "paper_count": len(manifest_items),
-        "tier_counts": {
-            tier: sum(1 for x in manifest_items if x["provenance_tier"] == tier)
-            for tier in ("latex_source", "oa_pdf_fulltext", "abstract_only", "metadata_only")
-        },
-        "papers": manifest_items,
-    }
-    manifest_path = out_root / "corpus_manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    logger.info("Wrote corpus manifest -> %s", manifest_path)
     return 0
 
 

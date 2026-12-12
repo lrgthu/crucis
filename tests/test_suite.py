@@ -16,6 +16,7 @@ Covers:
 #   "pypdf>=4.0.0",
 #   "python-dotenv>=1.0.0",
 #   "pyyaml>=6.0",
+#   "ruff>=0.6",
 #   "tomli>=2.0.1; python_version < '3.11'",
 # ]
 # ///
@@ -76,6 +77,374 @@ prc = load_module("publication_rcparams", RCPARAMS_MODULE)
 prt = load_module("pack_runtime", PACK_RUNTIME_SCRIPT)
 
 
+def _one_page_pdf() -> bytes:
+    """Builds a complete PDF with trailer, xref, catalog, page tree, and page resources."""
+    import io
+
+    import pypdf
+
+    stream = io.BytesIO()
+    writer = pypdf.PdfWriter()
+    writer.add_metadata({"/Producer": "pypdf"})
+    writer.add_blank_page(width=120, height=160)
+    writer.write(stream)
+    return stream.getvalue()
+
+
+class TestRuntimeIntegrity(unittest.TestCase):
+    """Exercise the real installer against disposable homes only."""
+
+    def setUp(self):
+        import os
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.home = self.root / "home | spaces\nand newline"
+        self.home.mkdir()
+        self.env = dict(os.environ, HOME=str(self.home))
+        self.repo = REPO_ROOT
+        self.skill = self.home / ".codex/skills/scientific-ideation"
+        self.agent = self.home / ".claude/agents/crucis-blind-referee.md"
+        self.marker = ".scientific-research-skills-managed"
+
+    def install(self, target, *args, code=0):
+        run = subprocess.run(
+            ["bash", str(self.repo / "scripts/install.sh"), "--target", target, *args],
+            env=self.env, capture_output=True, text=True, timeout=60, check=False,
+        )
+        self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+        return run.stdout + run.stderr
+
+    def snapshot(self):
+        return {p.relative_to(self.home): p.read_bytes()
+                for p in self.home.rglob("*") if p.is_file()}
+
+    def checkout(self):
+        import shutil
+        self.repo = self.root / "source"
+        for folder in ("plugins", ".claude-plugin", "scripts", "rules", "docs"):
+            shutil.copytree(REPO_ROOT / folder, self.repo / folder, symlinks=True)
+
+    def test_installed_hashes_upgrade_adoption_and_local_edits(self):
+        import hashlib
+        self.checkout()
+        self.install("codex")
+        marker = self.skill / self.marker
+        skill = self.skill / "SKILL.md"
+        script = self.skill / "scripts/lint_research_ideas.py"
+        hashes = json.loads(marker.read_bytes())["sha256"]
+        for path in (skill, script):
+            rel = path.relative_to(self.skill).as_posix()
+            self.assertEqual(hashes[rel], hashlib.sha256(path.read_bytes()).hexdigest())
+        source = self.repo / IDEA_LINT_SCRIPT.relative_to(REPO_ROOT)
+        source.write_bytes(source.read_bytes() + b"\n# New release\n")
+        self.install("codex")
+        self.assertEqual(script.read_bytes(), source.read_bytes())
+        marker.unlink()
+        self.install("codex")
+        marker.write_text("crucis\nscientific-research-skills\n")
+        self.install("codex")
+        self.install("codex", "--check")
+        for path in (skill, script, self.skill / "extra.md"):
+            path.write_bytes(b"local\x00changes")
+            before = self.snapshot()
+            self.assertIn("MODIFIED", self.install("codex", "--check", code=1))
+            self.install("codex", code=1)
+            self.assertEqual(before, self.snapshot())
+            self.install("codex", "--force")
+        script.unlink()
+        self.assertIn("MISSING", self.install("codex", "--check", code=1))
+        self.install("codex", code=1)
+        marker.write_text("invalid")
+        self.install("codex", code=1)
+        self.assertFalse(script.exists())
+
+    def test_failed_all_targets_leave_earlier_hosts_and_pins_unchanged(self):
+        self.checkout()
+        self.install("all", "--pin-global")
+        self.install("all", "--pin-global", "--check")
+        self.agent.write_text("keep my custom referee")
+        original = self.snapshot()
+        source = self.repo / IDEA_LINT_SCRIPT.relative_to(REPO_ROOT)
+        source.write_text("# simulated update")
+        self.install("all", "--pin-global", code=1)
+        self.assertEqual(self.snapshot(), original)
+        source.write_bytes(IDEA_LINT_SCRIPT.read_bytes())
+        self.assertIn("MODIFIED", self.install("claude", "--check", code=1))
+        self.install("claude", code=1)
+        self.install("claude", "--force")
+        expected = self.repo / ".claude-plugin/agents" / self.agent.name
+        self.assertEqual(self.agent.read_bytes(), expected.read_bytes())
+        expected.write_bytes(expected.read_bytes() + b"\nUpdated referee.\n")
+        self.assertIn("MODIFIED", self.install("claude", "--check", code=1))
+        self.install("claude")
+        self.assertEqual(self.agent.read_bytes(), expected.read_bytes())
+
+    def test_source_inventory_and_destination_symlinks(self):
+        self.checkout()
+        src = self.repo / IDEA_LINT_SCRIPT.relative_to(REPO_ROOT)
+        (src.parent / "private.py").write_text("private")
+        (src.parent.parent / "references/private.json").write_text("{}")
+        self.install("codex")
+        self.assertFalse((self.skill / "scripts/private.py").exists())
+        self.assertFalse((self.skill / "references/private.json").exists())
+        self.install("codex", "--check")
+        extra = self.skill / "empty"
+        extra.mkdir()
+        self.install("codex", code=1)
+        extra.rmdir()
+        extra.symlink_to(self.root / "absent")
+        self.install("codex", code=1)
+        self.assertTrue(extra.is_symlink())
+        extra.unlink()
+        real = self.root / "skills"
+        self.skill.parent.rename(real)
+        self.skill.parent.symlink_to(real)
+        self.install("codex", "--check", code=1)
+        self.install("codex", "--force", code=1)
+        self.skill.parent.unlink()
+        real.rename(self.skill.parent)
+        saved = self.root / "original"
+        src.parent.rename(saved)
+        src.parent.symlink_to(saved)
+        self.install("codex", "--force", code=1)
+        self.assertTrue((self.skill / "scripts" / src.name).is_file())
+
+    def test_signals_and_failed_rename_restore_full_batch(self):
+        import shutil
+        self.install("all", "--pin-global")
+        self.agent.write_bytes(b"user edit")
+        (self.home / ".gemini/GEMINI.md").write_bytes(b"prior pin")
+        original = self.snapshot()
+        shim = self.root / "mv"
+        real_mv = shutil.which("mv")
+        self.env["PATH"] = str(self.root) + ":" + self.env["PATH"]
+        for signal, code, edge in (("TERM", 143, "stage"), ("INT", 130, "backup"), ("", 1, "fail")):
+            with self.subTest(signal=signal):
+                shim.write_text(
+                    '#!/bin/bash\n'
+                    'case "$1|$2" in\n'
+                    + ('  */stage/*/crucis-blind-referee.md) exit 1 ;;\n' if edge == "fail" else '')
+                    + 'esac\n'
+                    + f'"{real_mv}" "$@" || exit 1\n'
+                    + 'case "$1|$2" in\n'
+                    + (f'  */stage/*/crucis-blind-referee.md) kill -{signal} "$PPID" ;;\n'
+                       if edge == "stage" else
+                       f'  */crucis-blind-referee.md"|"*/backup/*) kill -{signal} "$PPID" ;;\n'
+                       if edge == "backup" else '')
+                    + 'esac\n'
+                )
+                shim.chmod(0o755)
+                self.install("all", "--pin-global", "--force", code=code)
+                self.assertEqual(self.snapshot(), original)
+                self.assertFalse(list(self.home.glob(".crucis-*")))
+
+    def test_interrupted_fresh_install_removes_new_trees(self):
+        import shutil
+        real_mv = shutil.which("mv")
+        shim = self.root / "mv"
+        shim.write_text(
+            '#!/bin/bash\n'
+            f'"{real_mv}" "$@" || exit 1\n'
+            'case "$2" in */.claude/agents/crucis-synthesizer.md) kill -TERM "$PPID" ;; esac\n'
+        )
+        shim.chmod(0o755)
+        self.env["PATH"] = str(self.root) + ":" + self.env["PATH"]
+        self.install("all", "--pin-global", code=143)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+    def test_pin_capacity_policy(self):
+        self.install("all")
+        pin = self.home / ".codex/AGENTS.md"
+        pin.write_bytes(b"x" * 30000)
+        self.install("all", "--pin-global")
+        self.assertEqual(pin.read_bytes(), b"x" * 30000)
+        self.assertIn("SKIPPED BY CAP", self.install("codex", "--pin-global", "--check", code=1))
+        self.assertIn("SKIPPED BY CAP", self.install("all", "--pin-global", "--check"))
+        self.install("codex", "--check")
+
+    def test_exact_markets_and_identity_sets(self):
+        out = self.root / "bundles"
+        prt.build_runtime_packages(REPO_ROOT, out)
+        for host, keys in (("codex", ["skills", "agents"]), ("claude", ["plugins"])):
+            catalog = out / host / f".{host}-plugin/marketplace.json"
+            original = catalog.read_bytes()
+            for key in keys:
+                data = json.loads(original)
+                rows = data[key]
+                for broken in ([], rows[:-1], rows[:-1] + [rows[0]]):
+                    data[key] = broken
+                    catalog.write_text(json.dumps(data))
+                    with self.assertRaises(ValueError):
+                        prt._verify_manifest_paths(out / host, host)
+                catalog.write_bytes(original)
+        for host, path in (("openai", "skills/scientific-writing"),
+                           ("codex", "agents/crucis-blind-referee.md"),
+                           ("antigravity", "plugins/scientific-writing")):
+            item = out / host / path
+            item.rename(item.with_name("renamed" + item.suffix))
+            with self.assertRaises(ValueError):
+                prt._verify_manifest_paths(out / host, host)
+
+    def test_failed_package_build_and_raw_output_symlink(self):
+        self.checkout()
+        import shutil
+        shutil.copyfile(REPO_ROOT / "LICENSE", self.repo / "LICENSE")
+        link = self.root / "link"
+        link.symlink_to(self.home)
+        for dest in (link, link / "subdir", link / ".." / "escape"):
+            with self.assertRaises(ValueError):
+                prt.build_runtime_packages(self.repo, dest)
+        mp = self.repo / ".claude-plugin/marketplace.json"
+        mp.write_text(json.dumps({"metadata": {"version": prt.RELEASE_VERSION}, "plugins": []}))
+        out = self.root / "packages"
+        self.assertEqual(prt.main(["--repo-root", str(self.repo), "--output", str(out)]), 1)
+        self.assertFalse(out.exists())
+        out.mkdir()
+        with self.assertRaises(ValueError):
+            prt.build_runtime_packages(self.repo, out)
+        self.assertEqual(list(out.iterdir()), [])
+        self.assertFalse(list(self.root.glob(".crucis-build-*")))
+
+
+class TestComputingHardening(unittest.TestCase):
+    def test_rng_module_aliases_and_nan_control_flow(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "example.py"
+            common = ('"""Example."""\nimport math\nimport numpy as n\nimport numpy as np\n'
+                      'import numpy.random as npr\nimport torch as th\n'
+                      'def validate(x):\n    """Check x."""\n')
+            path.write_text(common + '    if math.isnan(x): pass\n'
+                            '    if x < 0.0: raise ValueError()\n'
+                            '    return n.random.rand(), npr.randn(), th.rand(3)\n')
+            run = subprocess.run([sys.executable, str(PY_AUDIT_SCRIPT), "--strict", str(path)],
+                                 capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 1)
+            counts = json.loads(run.stdout)["counts"]["by_rule"]
+            self.assertEqual(counts["legacy_global_rng"], 3)
+            self.assertEqual(counts["nan_unsafe_range_check"], 1)
+            for guard in ("not math.isfinite(x)", "not np.isfinite(x)", "math.isnan(x)"):
+                path.write_text(common + f'    if {guard} or x < 0 or x > 1: raise ValueError()\n'
+                                '    return npr.default_rng(17).random()\n')
+                report = asp.audit_target(path)
+                self.assertTrue(report["clean"], report)
+            path.write_text(common + '    if not math.isfinite(y) or x < 0 or x > 1: raise ValueError()\n')
+            self.assertFalse(asp.audit_target(path)["clean"])
+
+    def test_scaffold_release_intersection_hardlinks_and_integer_steps(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            project = root / "sample"
+            for constraint in (">=3.12,<3.11", ">=3.10.*", ">=3.10,<3.11,!=3.10.*", ">=3.10,<3.10"):
+                self.assertEqual(srp.main([str(project), "--python", constraint]), 2)
+                self.assertFalse(project.exists())
+            self.assertEqual(srp.main([str(project), "--python", ">=3.10,<3.10.5"]), 0)
+            core = load_module("example_core", project / "src/sample/core.py")
+            for steps in (1.5, True):
+                with self.assertRaises(ValueError):
+                    core.validate_config(core.SimulationConfig(num_steps=steps))
+            core.validate_config(core.SimulationConfig(num_steps=1))
+            doc = project / "README.md"
+            other = root / "original"
+            doc.write_bytes(b"preserve")
+            doc.chmod(0o600)
+            os.link(doc, other)
+            self.assertEqual(srp.main([str(project), "--force"]), 0)
+            self.assertEqual(other.read_bytes(), b"preserve")
+            self.assertEqual(other.stat().st_mode & 0o777, 0o600)
+            self.assertFalse(other.samefile(doc))
+            link = root / "alias"
+            link.symlink_to(project)
+            self.assertEqual(srp.main([str(link), "--force"]), 2)
+
+
+class TestReleaseContracts(unittest.TestCase):
+    def test_readme_cli_parsers_and_preregistration_quickstart(self):
+        import shlex
+        import string
+        commands = {Path(m.__file__).resolve(): m for m in (
+            sg, rcm, cem, lmv, cmm, faa, srp, asp, lri, rs, arh, upc, prt,
+        )}
+        for filename in ("README.md", "README_zh.md"):
+            text = (REPO_ROOT / filename).read_text()
+            variables = dict(re.findall(r'^([A-Z_]+)="([^"]+)"$', text, re.MULTILINE))
+            lines = re.findall(r"^uv run (.+)$", text.replace("\\\n", " "), re.MULTILINE)
+            self.assertGreaterEqual(len(lines), 33)
+            executed = []
+            with tempfile.TemporaryDirectory() as tmp:
+                for line in lines:
+                    argv = shlex.split(string.Template(line).substitute(variables))
+                    if argv[0] == "python":
+                        argv.pop(0)
+                    script = (REPO_ROOT / argv.pop(0)).resolve()
+                    if script == Path(__file__).resolve():
+                        self.assertEqual(argv, [])
+                        continue
+                    module = commands[script]
+                    with self.subTest(doc=filename, cli=line):
+                        module.build_parser().parse_args(argv)
+                        if module is lri or (module is cmm and argv[0] in {"init-template", "check-prereg"}):
+                            run = subprocess.run(
+                                [sys.executable, str(script), *argv], cwd=tmp,
+                                capture_output=True, text=True, check=False,
+                            )
+                            self.assertEqual(run.returncode, 0, run.stderr + run.stdout)
+                            executed.append(argv[0])
+                            if argv[0] == "check-prereg":
+                                report = json.loads(run.stdout)
+                                self.assertEqual(report["reconciliation_status"], "ALIGNED")
+                                self.assertEqual(report["kill_verification_mode"], "structured_predicate_verified")
+            self.assertEqual(len(executed), 4)
+
+    def test_scenario_cli_parsers_and_yaml_budgets(self):
+        import shlex
+        scripts = {Path(mod.__file__).name: mod for mod in (
+            sg, rcm, cem, lmv, cmm, faa, srp, asp, lri, rs, arh, upc,
+        )}
+        exercised = set()
+        for path in (REPO_ROOT / "plugins").rglob("test_scenarios.yaml"):
+            for case in yaml.safe_load(path.read_text())["scenarios"]:
+                sample = case["sample_valid_output"]
+                examples = re.findall(r"`(?:uv run )?(\w+\.py) ([^`]+)`", sample)
+                for name, args in examples:
+                    with self.subTest(path=path.name, scenario=case["id"], command=name):
+                        scripts[name].build_parser().parse_args(shlex.split(args))
+                        exercised.add(name)
+                if case["expected_cli_or_agent"].endswith(".py"):
+                    self.assertIn(case["expected_cli_or_agent"], [name for name, _ in examples])
+        self.assertEqual(exercised, set(scripts))
+        for folder in ("plugins", ".claude-plugin"):
+            for path in (REPO_ROOT / folder).rglob("*.md"):
+                raw = path.read_text()
+                if raw.startswith("---\n"):
+                    meta = yaml.safe_load(raw.split("---", 2)[1])
+                    self.assertLessEqual(len(meta.get("description", "")), 1024, path)
+
+    def test_host_contracts_agent_permissions_versions_and_tag_ci(self):
+        router = (REPO_ROOT / "rules/GLOBAL_RESEARCH_ROUTER.md").read_text()
+        self.assertIn("except crucis-blind-referee on staged manuscript PDFs", router)
+        self.assertIn("tags: ['v*']", (REPO_ROOT / ".github/workflows/ci.yml").read_text())
+        html = MAP_SCRIPT.read_text()
+        self.assertIn('<script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>', html)
+        self.assertIn("<style>", html)
+        for module, prefix in ((sg, "ScholarlyGraph"), (upc, "CorpusUnpacker"), (faa, "FigureAssetAtlas")):
+            self.assertIn(f"Crucis{prefix}/{prt.RELEASE_VERSION}", Path(module.__file__).read_text())
+        badge = (REPO_ROOT / "assets/crucis-logo.svg").read_text()
+        self.assertRegex(badge, r"<title[^>]*>Crucis v1\.0\.1 ")
+        self.assertIn(">v1.0.1</text>", badge)
+        for doc in ("docs/harnesses.md", "docs/claude.md", "docs/codex.md", "README.md", "README_zh.md"):
+            self.assertIn("v" + prt.RELEASE_VERSION, (REPO_ROOT / doc).read_text())
+        for agent, plugin in prt.AGENT_PLUGINS.items():
+            src = REPO_ROOT / f"plugins/{plugin}/agents/{agent}.md"
+            self.assertEqual(src.read_bytes(), (REPO_ROOT / ".claude-plugin/agents" / src.name).read_bytes())
+            meta = yaml.safe_load(src.read_text().split("---", 2)[1])
+            for doc in ("README.md", "README_zh.md"):
+                line = next(s for s in (REPO_ROOT / doc).read_text().splitlines() if s.startswith(f"| **`{agent}`"))
+                for key in ("tools", "disallowedTools"):
+                    self.assertIn(f"{key}: [{', '.join(meta[key])}]", line)
+
+
 class TestPluginAndSkillManifests(unittest.TestCase):
     def test_plugin_manifests_and_skill_frontmatter(self) -> None:
         allowed_plugin_keys = {
@@ -114,7 +483,7 @@ class TestPluginAndSkillManifests(unittest.TestCase):
         self.assertTrue(router.is_file(), "Missing rules/GLOBAL_RESEARCH_ROUTER.md")
         router_txt = router.read_text(encoding="utf-8")
         self.assertIn("<!-- scientific-research-skills:start -->", router_txt)
-        self.assertNotIn("/Users/", router_txt)
+        self.assertNotIn("/" + "Users/", router_txt)
         self.assertLess(len(router_txt.encode("utf-8")), 4000)
 
         for scan_root in (
@@ -127,7 +496,7 @@ class TestPluginAndSkillManifests(unittest.TestCase):
             for f in scan_root.rglob("*"):
                 if f.is_file() and f.suffix in {".md", ".py", ".json", ".svg", ".yaml", ".yml", ".sh"}:
                     content = f.read_text(encoding="utf-8")
-                    self.assertNotIn("/Users/", content, f"Hardcoded /Users/ path leaked in {f}")
+                    self.assertNotIn("/" + "Users/", content, f"Hardcoded user path leaked in {f}")
 
     def test_scientific_writing_mandates_automatic_figures_coinvocation(self) -> None:
         writing_skill = REPO_ROOT / "plugins/scientific-writing/skills/scientific-writing/SKILL.md"
@@ -145,7 +514,7 @@ class TestPluginAndSkillManifests(unittest.TestCase):
     def test_always_on_plugin_rules_stay_compact_and_versions_sync(self) -> None:
         marketplace = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(marketplace["name"], "crucis")
-        self.assertEqual(marketplace["metadata"]["version"], "1.0.0")
+        self.assertEqual(marketplace["metadata"]["version"], "1.0.1")
         codex_mp = json.loads((REPO_ROOT / ".codex-plugin/marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(codex_mp["name"], "crucis")
         self.assertEqual(codex_mp["repository"], "https://github.com/lrgthu/crucis")
@@ -213,9 +582,9 @@ class TestPluginAndSkillManifests(unittest.TestCase):
         for md in REPO_ROOT.rglob("*.md"):
             txt = md.read_text(encoding="utf-8")
             self.assertNotIn(
-                "/tmp/",
+                "/" + "tmp/",
                 txt,
-                f"Ephemeral /tmp/ path found in {md.relative_to(REPO_ROOT)}; use workspace or artifact scratch paths",
+                f"Ephemeral path found in {md.relative_to(REPO_ROOT)}; use workspace or artifact scratch paths",
             )
             for m in link_re.finditer(txt):
                 target = m.group(1).strip()
@@ -824,8 +1193,8 @@ class TestProseVisualSymbiosisLinter(unittest.TestCase):
             )
             (pdir / "main.tex").write_text(main_tex, encoding="utf-8")
             (pdir / "supplementary.tex").write_text(supp_tex, encoding="utf-8")
-            (pdir / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
-            (pdir / "supplementary.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
+            (pdir / "main.pdf").write_bytes(_one_page_pdf())
+            (pdir / "supplementary.pdf").write_bytes(_one_page_pdf())
             (pdir / "metrics.json").write_text("{}", encoding="utf-8")
 
             full_t, supp_t, roots = lmv.discover_manuscript_roots(pdir)
@@ -929,11 +1298,11 @@ class TestScientificComputingTools(unittest.TestCase):
                 import tomli as tomllib  # type: ignore[no-redef]
             parsed_toml = tomllib.loads((proj_dir / "pyproject.toml").read_text(encoding="utf-8"))
             self.assertEqual(parsed_toml["project"]["authors"][0]["name"], "🧪 Unit Test Lab")
-            import shutil as _shutil
-            ruff_bin = _shutil.which("ruff")
-            if ruff_bin:
-                ruff_proc = subprocess.run([ruff_bin, "check", str(proj_dir)], capture_output=True, text=True, check=False)
-                self.assertEqual(ruff_proc.returncode, 0, msg=ruff_proc.stdout + ruff_proc.stderr)
+            ruff_proc = subprocess.run(
+                [sys.executable, "-m", "ruff", "check", str(proj_dir)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(ruff_proc.returncode, 0, msg=ruff_proc.stdout + ruff_proc.stderr)
             for gen_py in proj_dir.rglob("*.py"):
                 for idx_ln, line_s in enumerate(gen_py.read_text(encoding="utf-8").splitlines(), start=1):
                     self.assertLessEqual(
@@ -1122,10 +1491,7 @@ class TestScientificIdeationTools(unittest.TestCase):
             "DUPLICATE_IDEA_PAIR",
         }
         self.assertTrue(expected.issubset(codes), msg=f"Missing codes: {expected - codes}")
-        # slop_2 (8.5, 8.0) strictly dominates slop_1 (4.0, 3.5) -> tiers 1 and 2!
-        by_id = {r["id"]: r for r in rep["ranked_candidates"]}
-        self.assertEqual(by_id["slop_2"]["pareto_tier"], 1)
-        self.assertEqual(by_id["slop_1"]["pareto_tier"], 2)
+        self.assertEqual(rep["ranked_candidates"], [])
 
         # Fast-moving scoop window (<6 mo) paired with low weekly bandwidth (<15h/wk) warns
         scoop_p = json.loads(json.dumps(lri._STARTER_TEMPLATE))
@@ -1557,7 +1923,7 @@ class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
         prescriptive_flawed = {
             "paper_genre": "prescriptive_method",
             "provenance": {"git_sha": "deadbeef"},
-            "protocols": {"P_main": {"cohort_id": "clamped_slate"}},
+            "protocols": {"P_main": {**cmm._STARTER_TEMPLATE["protocols"]["P1"], "cohort_id": "clamped_slate"}},
             "metrics": [
                 {
                     "id": "slate_ndcg10",
@@ -1639,6 +2005,364 @@ class TestManuscriptMetricsCompilerAndDecomposer(unittest.TestCase):
         self.assertGreater(rep_bad["issues"][0]["recomputed_p"], 0.14)
 
 
+class TestLiteratureIntegrity(unittest.TestCase):
+    """Offline CLI and workflow regressions for source integrity and publication safety."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def test_positive_evidence_cjk_order_and_machine_learning_venues(self) -> None:
+        fish = {"title": "Fish Population Surveys", "authors": ["Jane Wu"], "year": 2024, "doi": "10.1234/fish"}
+        other = {"title": "Orbital Resonance", "authors": ["John Wu"], "year": 2024, "arxiv_id": "2401.12345"}
+        self.assertFalse(sg._records_represent_same_work(fish, other))
+        self.assertNotIn("arxiv_id", sg.merge_paper_records(fish, other))
+        self.assertTrue(sg._records_represent_same_work(fish, dict(other, title=fish["title"])))
+        self.assertFalse(sg._records_represent_same_work(fish, dict(other, title=fish["title"], year=2011)))
+        for key in ("doi", "arxiv_id", "pmid", "pmcid", "openalex_id", "s2_id", "openreview_id"):
+            shared = other.get(key) or fish.get(key) or "456"
+            with self.subTest(key=key):
+                self.assertTrue(sg._records_represent_same_work({**fish, key: shared}, {**other, key: shared}))
+        self.assertLess(sg.title_similarity("甲优于乙", "乙优于甲"), 0.5)
+        self.assertEqual(sg.title_similarity("甲乙", "乙甲"), 0.5)
+        self.assertEqual(sg.title_similarity("甲乙", "甲乙"), 1.0)
+        self.assertEqual(sg.title_similarity("A B C", "A B D"), 0.5)
+        self.assertTrue(sg._check_bib_author_alignment("张 三", ["李 三"])[0])
+        self.assertFalse(sg._check_bib_author_alignment("张 三", ["张三"])[0])
+        venues = {
+            "ICML": "International Conference on Machine Learning",
+            "JMLR": "Journal of Machine Learning Research",
+            "TMLR": "Transactions on Machine Learning Research",
+        }
+        for brief, full in venues.items():
+            for alias, expanded in venues.items():
+                self.assertEqual(sg._venues_are_compatible(brief, expanded, True, "article"), brief == alias)
+                self.assertEqual(sg._venues_are_compatible(full, alias, True, "article"), brief == alias)
+        resolved = {"year": 2008, "venue": "ICML", "is_published_venue": True, "doi": "10.1159/000114363"}
+        entry = {"fields": {"year": "1875", "booktitle": "ICML"}, "entry_type": "inproceedings"}
+        status, _ = sg._classify_bib_entry_status(entry, resolved, False, (None, None), False, None)
+        self.assertEqual(status, "METADATA_YEAR_MISMATCH")
+        self.assertEqual(resolved["year"], 2008)
+
+    def test_strict_bib_preserves_aliases_and_withholds_partial_bundle(self) -> None:
+        from unittest import mock
+
+        refs, out, report = (self.root / name for name in ("refs.bib", "out.bib", "report.json"))
+        refs.write_text("% original input", encoding="utf-8")
+        alias = self.root / "alias"
+        alias.symlink_to(refs)
+        args = ["--no-cache", "bib-verify", "--bib", str(refs), "--strict"]
+        for target in (refs, alias):
+            proc = subprocess.run(
+                [sys.executable, str(GRAPH_SCRIPT), *args, "--output-bib", str(target)], check=False, capture_output=True
+            )
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn(b"distinct", proc.stderr)
+            self.assertEqual(refs.read_text(encoding="utf-8"), "% original input")
+
+        fish = {
+            "title": "Fish Population Surveys", "authors": ["Jane Wu"], "year": 2024, "doi": "10.1234/fish",
+            "canonical_id": "doi:10.1234/fish", "is_published_venue": True, "venue": "JMLR",
+        }
+        other = {"title": "Orbital Resonance", "authors": ["John Wu"], "year": 2024, "arxiv_id": "2401.12345"}
+        entry = "@article{x, title={Fish Population Surveys}, doi={10.1234/fish}, eprint={2401.12345}}"
+        args.extend(["--output-bib", str(out), "--report", str(report)])
+        out.write_text("preserve", encoding="utf-8")
+        refs.write_text(entry, encoding="utf-8")
+        with mock.patch.object(sg, "resolve_paper", side_effect=[fish, other]), mock.patch.object(
+            sg, "check_crossref_integrity", return_value={"found": False}
+        ):
+            self.assertEqual(sg.main(args), 1)
+        self.assertEqual(out.read_text(encoding="utf-8"), "preserve")
+        self.assertEqual(json.loads(report.read_text())["entries"][0]["status"], "EPRINT_TARGET_MISMATCH")
+
+        refs.write_text(entry.replace(", eprint={2401.12345}", ""), encoding="utf-8")
+        for checked in (True, False):
+            with mock.patch.object(sg, "resolve_paper", return_value=fish), mock.patch.object(
+                sg, "check_crossref_integrity", return_value={"found": checked}
+            ):
+                self.assertEqual(sg.main(args), 0)
+            row = json.loads(report.read_text())["entries"][0]
+            self.assertEqual(row["retraction_checked"], checked)
+            self.assertEqual("RETRACTION_NOT_CHECKED" in row["warnings"], not checked)
+            self.assertIn("Fish Population Surveys", out.read_text())
+
+    def test_citation_audit_matches_with_or_without_cache(self) -> None:
+        import io
+        import tarfile
+        from unittest import mock
+
+        archive = io.BytesIO()
+        with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+            for name, body in (
+                ("main.tex", rb"\documentclass{article}\begin{document}We adopt \cite{fish}.\end{document}"),
+                ("refs.bib", b"@article{fish, title={Fish Population Surveys}, doi={10.1234/fish}}"),
+            ):
+                info = tarfile.TarInfo(name)
+                info.size = len(body)
+                bundle.addfile(info, io.BytesIO(body))
+        target = {"doi": "10.1234/fish", "openalex_id": "W101", "title": "Fish Population Surveys"}
+        citers = {"results": [{"title": "New survey", "doi": "10.48550/arXiv.2401.12345", "publication_year": 2025}]}
+        output = self.root / "audit.json"
+        cache = self.root / "cache"
+        with (
+            mock.patch.object(sg, "CACHE_DIR", cache),
+            mock.patch.object(sg, "CACHE_DB_PATH", cache / "audit.sqlite"),
+            mock.patch.object(sg, "ARXIV_SRC_CACHE", cache / "arxiv"),
+            mock.patch.object(sg, "resolve_paper", return_value=target),
+            mock.patch.object(sg, "check_crossref_integrity", return_value={"found": True}),
+            mock.patch.object(sg.CachedHttpClient, "request_json", return_value=citers),
+            mock.patch.object(sg.CachedHttpClient, "request_bytes", return_value=archive.getvalue()) as get,
+        ):
+            args = ["citation-audit", target["doi"], "--output", str(output)]
+            self.assertEqual(sg.main(["--no-cache", *args]), 0)
+            self.assertFalse(cache.exists())
+            expected = json.loads(output.read_text())
+            self.assertEqual(expected["citation_tally"]["sampled_with_verbatim_contexts"], 1)
+            self.assertIn("We adopt", expected["method_adoption_contexts"][0]["contexts"][0]["text"])
+            for _ in range(2):
+                self.assertEqual(sg.main(args), 0)
+                self.assertEqual(json.loads(output.read_text()), expected)
+            self.assertEqual(get.call_count, 2)
+            source = cache / "arxiv" / "2401.12345"
+            (source / ".complete").unlink()
+            (source / "main.tex").write_text("unfinished")
+            self.assertEqual(sg.main(args), 0)
+            self.assertEqual(json.loads(output.read_text()), expected)
+            self.assertEqual(get.call_count, 3)
+
+    def test_corpus_preflight_force_and_batch_rollback(self) -> None:
+        from unittest import mock
+
+        corpus = self.root / "corpus"
+        papers = [self.root / n for n in ("first.tex", "second.tex")]
+        for path in papers:
+            path.write_text(r"\documentclass{article}\begin{document}Original manuscript.\end{document}")
+        args = ["--out-dir", str(corpus), "--papers", *map(str, papers)]
+        self.assertEqual(upc.main(args), 0)
+        self.assertEqual(upc.main(args), 0)
+        manifest = corpus / "corpus_manifest.json"
+        folders = [Path(item["folder"]) for item in json.loads(manifest.read_text())["papers"]]
+
+        def snapshot():
+            return {p.relative_to(corpus): p.read_bytes() for p in corpus.rglob("*") if p.is_file()}
+
+        before = snapshot()
+        papers[0].write_text(papers[0].read_text().replace("Original", "Updated"))
+        with mock.patch.object(upc, "_populate_staged_slot") as stage:
+            self.assertEqual(upc.main([*args, str(papers[0])]), 2)
+            stage.assert_not_called()
+        self.assertEqual(snapshot(), before)
+        notes = folders[1] / "notes.md"
+        notes.write_text("handwritten")
+        self.assertEqual(upc.main(args), 2)
+        self.assertEqual(notes.read_text(), "handwritten")
+        notes.unlink()
+        self.assertEqual(snapshot(), before)
+
+        original = Path.rename
+
+        def break_swap(src, dst):
+            if dst == folders[1] and src.parent.name.startswith(".corpus-"):
+                raise OSError("simulated failed second slot installation")
+            return original(src, dst)
+
+        with mock.patch.object(Path, "rename", break_swap):
+            self.assertEqual(upc.main(args), 2)
+        self.assertEqual(snapshot(), before)
+        with mock.patch.object(upc.os, "replace", side_effect=OSError("manifest unavailable")):
+            self.assertEqual(upc.main(args), 2)
+        self.assertEqual(snapshot(), before)
+        text = folders[1] / "raw_tex/main.tex"
+        text.write_text("local edits")
+        self.assertEqual(upc.main(args), 2)
+        self.assertEqual(text.read_text(), "local edits")
+        (folders[1] / "metadata.json").unlink()
+        self.assertEqual(upc.main(args), 2)
+        self.assertEqual(upc.main([*args, "--force"]), 0)
+        self.assertIn("Updated", (folders[0] / "fulltext.tex").read_text())
+        self.assertFalse(list(corpus.glob(".corpus-*")))
+
+    def test_json_local_consent_partial_tex_and_unresolved_inputs(self) -> None:
+        from unittest import mock
+
+        source = self.root / "main.tex"
+        source.write_text(r"\documentclass{article}\begin{document}\input{results}\end{document}")
+        graph = self.root / "upstream.json"
+        out = self.root / "corpus"
+        args = ["--from-json", str(graph), "--out-dir", str(out)]
+        for field in ("local_pdf", "local_tex_archive"):
+            resolved = {"title": "Fixture", "canonical_id": "local:x", field: source.name}
+            graph.write_text(json.dumps({"results": [{"input": "failed", "resolved": None}, {"resolved": resolved}]}))
+            self.assertEqual(upc.main(args), 2)
+            self.assertFalse(out.exists())
+        self.assertEqual(upc.main([*args, "--allow-local-from-json"]), 0)
+        payload = json.loads((out / "corpus_manifest.json").read_text())
+        self.assertEqual(payload["unresolved_inputs"], ["failed"])
+        item = payload["papers"][0]
+        self.assertEqual(item["missing_tex_includes"], ["results"])
+        self.assertEqual(item["source_completeness"], "partial")
+        self.assertEqual(item["parsed_tex_file_count"], 1)
+        with (
+            mock.patch.object(sg, "resolve_paper", side_effect=[{"canonical_id": "s"}, None, None]),
+            mock.patch.object(sg, "_collect_lineage_ancestors", return_value=[]),
+            mock.patch.object(sg, "_collect_lineage_frontier", return_value=[]),
+            mock.patch.object(sg, "_collect_semantic_siblings", return_value=[]),
+        ):
+            self.assertEqual(sg.main([
+                "--no-cache", "lineage", "--seeds", "s", "missing", "--negatives", "n", "--output", str(graph)
+            ]), 0)
+        summary = json.loads(graph.read_text())["summary"]
+        self.assertEqual(summary["unresolved_seeds"], ["missing"])
+        self.assertEqual(summary["unresolved_negatives"], ["n"])
+
+    def test_public_download_boundaries_and_exact_auth_hosts(self) -> None:
+        import ipaddress
+        import socket
+        from unittest import mock
+
+        public = str(ipaddress.ip_address(0x08080808))
+        blocked = str(ipaddress.ip_address(socket.INADDR_LOOPBACK))
+        url = sg.OPENALEX_BASE + "/paper.pdf"
+
+        def results(*addresses):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (address, 443)) for address in addresses]
+
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return upc.httpx.Response(302, headers={"Location": "/redirect"})
+            return upc.httpx.Response(200, content=b"123")
+
+        with upc.httpx.Client(transport=upc.httpx.MockTransport(handler), follow_redirects=True) as client:
+            with mock.patch.object(socket, "getaddrinfo", return_value=results(public, blocked)):
+                self.assertIsNone(upc._download_bounded_bytes(client, url, 3))
+            self.assertFalse(calls)
+            for addr, expected in ((blocked, None), (public, b"123")):
+                calls.clear()
+                with mock.patch.object(socket, "getaddrinfo", side_effect=[results(public), results(addr)]):
+                    self.assertEqual(upc._download_bounded_bytes(client, url, 3), expected)
+                self.assertEqual(len(calls), 1 if addr == blocked else 2)
+                self.assertEqual(calls[0].url.host, public)
+                self.assertEqual(calls[0].headers["host"], upc.httpx.URL(url).host)
+        with sg.CachedHttpClient(use_cache=False) as http, mock.patch.dict(
+            sg.os.environ, {"S2_API_KEY": "sample", "OPENALEX_API_KEY": "sample"}
+        ):
+            for base in (sg.S2_GRAPH_BASE, sg.OPENALEX_BASE):
+                host = upc.httpx.URL(base).host
+                self.assertEqual(http._prepare_host_auth("other." + host, None, None, 0)[:2], (None, {}))
+                self.assertNotEqual(http._prepare_host_auth(host, None, None, 0)[:2], (None, {}))
+
+
+    def test_extractor_retries_bad_identity_tier_and_non_ok_status(self) -> None:
+        import ast
+        import asyncio
+        from unittest import mock
+
+        workflow = MATRIX_SCRIPT.parents[1] / "references/evidence_matrix_workflow_template.py"
+        manifest = self.root / "manifest.json"
+        out = self.root / "extractions.json"
+        paper = {"canonical_id": "local:fish", "provenance_tier": "latex_source", "primary_text_path": "fish.tex"}
+        manifest.write_text(json.dumps({"papers": [paper]}))
+        good = {**paper, "citation_label": "Fish", "status": "ok", "included": False, "exclusion_reason": "Off topic"}
+        args = {
+            "manifest_path": str(manifest), "output_json_path": str(out),
+            "research_question": "Testing", "inclusion_rubric": "Testing",
+        }
+
+        async def parallel(batch, extract):
+            return [await extract(p) for p in batch]
+
+        # Execute the host template with a deterministic in-memory host and no remote workers.
+        script = compile(workflow.read_text(), str(workflow), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        for invalid, recovered in (
+            (dict(good, status="not_run"), False),
+            (dict(good, status="not_run", included=None), False),
+            (dict(good, status="completed"), False),
+            (dict(good, canonical_id="local:orbit"), False),
+            (dict(good, provenance_tier="abstract_only"), False),
+            (dict(good, canonical_id="local:orbit"), True),
+        ):
+            agent = mock.AsyncMock(side_effect=[invalid, good if recovered else invalid])
+            host = {"args": args, "agent": agent, "log": mock.Mock(), "phase": mock.Mock(), "parallel": parallel}
+            asyncio.run(eval(script, host))
+            self.assertEqual(agent.await_count, 2)
+            data = json.loads(out.read_text())
+            row = data["rows"][0]
+            self.assertEqual(data["not_run_count"], int(not recovered))
+            if recovered:
+                self.assertEqual(row, good)
+            else:
+                self.assertEqual(row["status"], "not_run")
+                self.assertIsNone(row["included"])
+                self.assertEqual(row["canonical_id"], paper["canonical_id"])
+                self.assertNotIn("exclusion_reason", row)
+
+    def test_matrix_status_contract_strict_table_and_csv_cells(self) -> None:
+        import csv
+
+        row = {
+            "canonical_id": "local:x", "citation_label": "=1+1", "status": "ok", "included": True,
+            "provenance_tier": "latex_source", "provenance_anchor": "Table 1", "verbatim_quote": "  @formula",
+            "positive": "+SUM(A1)", "negative": "-1+2", "delta": "-0.25", "ci": "+1.2e-3", "=header": "data",
+        }
+        source = self.root / "extractions.json"
+        out = self.root / "matrix"
+        args = [str(source), "--strict", "--out-dir", str(out)]
+        tex = out / "comparison_table.tex"
+        source.write_text(json.dumps([row]))
+        subprocess.run([sys.executable, str(MATRIX_SCRIPT), *args], capture_output=True, check=True)
+        self.assertTrue(tex.is_file())
+        with (out / "evidence_matrix.csv").open(newline="", encoding="utf-8") as stream:
+            result = next(csv.DictReader(stream))
+        self.assertEqual(result["'=header"], "data")
+        for key in ("citation_label", "verbatim_quote", "positive", "negative"):
+            self.assertEqual(result[key], "'" + row[key])
+        for key in ("delta", "ci"):
+            self.assertEqual(result[key], row[key])
+        self.assertEqual(cem._validate_extraction_rows([dict(row, status="completed")])[0][0]["status"], "ok")
+        for status, included, code in (
+            ("not_run", None, 1), ("not_run", False, 2), ("not_run", True, 2), ("error", False, 2),
+            ("failed", False, 2), ("ok", None, 2), ("completed", None, 2), (None, False, 2),
+        ):
+            with self.subTest(status=status, included=included):
+                tex.write_text("previous table")
+                source.write_text(json.dumps([dict(row, status=status, included=included)]))
+                proc = subprocess.run([sys.executable, str(MATRIX_SCRIPT), *args], check=False, capture_output=True)
+                self.assertEqual(proc.returncode, code, proc.stderr)
+                self.assertFalse(tex.exists())
+        tex.write_text("previous table")
+        source.write_text("malformed")
+        self.assertEqual(cem.main(args), 2)
+        self.assertFalse(tex.exists())
+
+    def test_citation_map_reserves_explicit_ids_and_bounds_years_and_edges(self) -> None:
+        graph = {
+            "nodes": [{"id": "node_1", "year": 10**12}, {"year": -2}, {"id": "node_1_"}, {}],
+            "edges": [{"source": "node_1", "target": "node_1_"}, {"source": "node_1", "target": "absent"}],
+        }
+        data, count = rcm._compact_graph_payload(graph)
+        self.assertEqual(len({item["canonical_id"] for item in data["nodes"]}), count)
+        self.assertEqual([n["year"] for n in data["nodes"]], [2100, 1500, None, None])
+        self.assertEqual(len(data["edges"]), 1)
+        source, out = self.root / "graph.json", self.root / "map.html"
+        source.write_text(json.dumps(graph))
+        args = [str(source), "--output", str(out)]
+        self.assertEqual(rcm.main(args), 0)
+        page = out.read_text()
+        self.assertIn("gstatic.com/antigravity/web/dev/tailwindcss.min.js", page)
+        self.assertIn("<style>", page)
+        self.assertIn("Math.ceil(spanY / 12)", page)
+        self.assertNotIn("absent", page)
+        for malformed in ([{}, None], [{"canonical_id": "a"}, {"paper_id": "a"}]):
+            source.write_text(json.dumps({"nodes": malformed}))
+            self.assertEqual(rcm.main(args), 2)
+            self.assertEqual(out.read_text(), page)
+
+
 class TestAuditRegressionSuiteV27(unittest.TestCase):
     def test_all_13_repo_python_files_pass_strict_scientific_audit(self) -> None:
         rep = asp.audit_target(REPO_ROOT / "plugins")
@@ -1665,11 +2389,11 @@ class TestAuditRegressionSuiteV27(unittest.TestCase):
             self.assertLessEqual(len(desc), 1024, f"Description >1024 chars in {skill_md}: {len(desc)}")
 
         mp = json.loads((REPO_ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-        self.assertEqual(mp["metadata"]["version"], "1.0.0")
+        self.assertEqual(mp["metadata"]["version"], "1.0.1")
         for entry in mp["plugins"]:
             pjson = json.loads((REPO_ROOT / "plugins" / entry["name"] / "plugin.json").read_text(encoding="utf-8"))
             self.assertEqual(entry["description"], pjson["description"], f"Description drift on {entry['name']}")
-            self.assertEqual(entry["version"], "1.0.0")
+            self.assertEqual(entry["version"], "1.0.1")
 
     def test_bib_verify_rejects_short_hallucinated_titles_gates_export_and_upgrades_doi(self) -> None:
         class FakeHttp:
@@ -1789,7 +2513,7 @@ class TestAuditRegressionSuiteV27(unittest.TestCase):
         reg = {
             "paper_genre": "prescriptive_method",
             "provenance": {"git_sha": "111aaaa"},
-            "protocols": {"P1": {"cohort_id": "c1"}},
+            "protocols": cmm._STARTER_TEMPLATE["protocols"],
             "metrics": [
                 {
                     "id": "m_main",
@@ -1875,8 +2599,8 @@ class TestAuditRegressionSuiteV27(unittest.TestCase):
             pack_no_pdf = lmv.stage_blind_pdf_pack(pdir, pack_dir, [pdir / "main.tex"])
             self.assertFalse(pack_no_pdf["clean"])
             # Now add main.pdf + response.pdf (rebuttal leak candidate) and verify ONLY main.pdf is copied!
-            (pdir / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
-            (pdir / "response.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
+            (pdir / "main.pdf").write_bytes(_one_page_pdf())
+            (pdir / "response.pdf").write_bytes(_one_page_pdf())
             pack_ok = lmv.stage_blind_pdf_pack(pdir, pack_dir, [pdir / "main.tex"])
             self.assertTrue(pack_ok["clean"], msg=json.dumps(pack_ok, indent=2))
             self.assertEqual(pack_ok["staged_pdfs"], ["main.pdf"])
@@ -2050,6 +2774,246 @@ def summarize_batches(
             self.assertEqual(chk_after.returncode, 0, msg=chk_after.stderr + chk_after.stdout)
 
 
+class TestVisualAndReviewChecks(unittest.TestCase):
+    """Run visual and review gates on real command lines and inspect their final artifacts."""
+
+    def _run(self, expected: int, script: Path, *args: Path | str) -> dict:
+        proc = subprocess.run(
+            [sys.executable, str(script), *map(str, args), "--strict"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, expected, msg=f"{proc.stderr}\n{proc.stdout}")
+        self.assertNotIn("Traceback", proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+    def test_pack_manifest_preflight_and_alias_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, pack = root / "source", root / "pack"
+            source.mkdir()
+            pack.mkdir()
+            main, pdf = source / "main.tex", source / "main.pdf"
+            main.write_text(r"\section{Results} Results hold.", encoding="utf-8")
+            pdf.write_bytes(_one_page_pdf())
+            prompt, staged = pack / "BLIND_REFEREE_PROMPT.md", pack / "main.pdf"
+            prompt.write_text("Hand-written instructions.", encoding="utf-8")
+            staged.write_bytes(b"Unmanaged PDF")
+            args = [VISUAL_LINT_SCRIPT, main, "--stage-blind-pdf-pack", pack]
+            self._run(2, *args)
+            self.assertEqual(staged.read_bytes(), b"Unmanaged PDF")
+            self.assertEqual(prompt.read_text(), "Hand-written instructions.")
+            staged.unlink()
+            prompt.unlink()
+            alias = root / "alias"
+            alias.symlink_to(pack, target_is_directory=True)
+            for bad in (staged, prompt, pack / "nested/report.json", alias / "audit.json", pdf, main):
+                self._run(2, *args, "--output", bad)
+                self.assertEqual(list(pack.iterdir()), [])
+            self.assertEqual(pdf.read_bytes(), _one_page_pdf())
+            report = self._run(0, *args)["blind_pdf_pack"]
+            self.assertTrue(report["zero_source_leakage_verified"])
+            self.assertIn("srs_pdf_sha256", prompt.read_text())
+            self._run(0, *args)
+            staged.write_bytes(b"Local edit")
+            self._run(2, *args)
+            self.assertEqual(staged.read_bytes(), b"Local edit")
+            (root / "AGENTS.md").write_text("Must be isolated.", encoding="utf-8")
+            blocked = root / "inside"
+            refusal = self._run(1, VISUAL_LINT_SCRIPT, main, "--stage-blind-pdf-pack", blocked)
+            self.assertFalse(refusal["blind_pdf_pack"]["outside_repo_context_verified"])
+            self.assertFalse(blocked.exists())
+
+    def test_pdf_reachability_anonymity_and_neutral_names(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            src, pack = root / "paper", root / "pack"
+            src.mkdir()
+            tex, pdf = src / "Jane_Doe_main.tex", src / "Jane_Doe_main.pdf"
+            tex.write_text("The effect holds.", encoding="utf-8")
+            valid = _one_page_pdf()
+            for damaged in (
+                b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n",
+                valid.replace(b"/Catalog", b"/NoRootX"),
+                valid.replace(b"/Count 1", b"/Count 2"),
+                valid.replace(b"/Type /Page\n", b"/Type /Fake\n"),
+            ):
+                self.assertNotEqual(damaged, valid)
+                pdf.write_bytes(damaged)
+                report = self._run(1, VISUAL_LINT_SCRIPT, tex, "--pdf", pdf, "--stage-blind-pdf-pack", pack)
+                self.assertFalse(report["pdf_and_log_audit"]["clean"])
+                self.assertFalse(report["blind_pdf_pack"]["pdf_page_tree_verified"])
+                self.assertFalse(pack.exists())
+            leak = valid.replace(b"/Producer (pypdf)", b"/Au#74hor (Q)".ljust(len(b"/Producer (pypdf)")))
+            self.assertNotEqual(valid, leak)
+            pdf.write_bytes(leak)
+            bad = self._run(1, VISUAL_LINT_SCRIPT, tex, "--stage-blind-pdf-pack", pack)["blind_pdf_pack"]
+            self.assertTrue(bad["pdf_page_tree_verified"])
+            self.assertFalse(bad["anonymity_metadata_verified"])
+            self.assertFalse(pack.exists())
+            pdf.write_bytes(valid)
+            good = self._run(0, VISUAL_LINT_SCRIPT, tex, "--pdf", pdf, "--stage-blind-pdf-pack", pack)
+            self.assertEqual(good["blind_pdf_pack"]["staged_pdfs"], ["main.pdf"])
+            self.assertEqual((pack / "main.pdf").read_bytes(), valid)
+
+    def test_all_superior_rows_and_whole_rebuttal_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            tex, response = Path(temp) / "main.tex", Path(temp) / "response.tex"
+            document = (
+                r"Accuracy rose (Table~\ref{tab:acc}). Alpha reaches 95.0. "
+                r"\begin{table}\caption{Accuracy rises.}\label{tab:acc}"
+                r"\begin{tabular}{lr} Method & Accuracy ↑ \\ Mine & \textbf{90.0} \\"
+                r" Alpha & 95.0 \\ Beta & 94.0 \\ \end{tabular}\end{table}"
+            )
+            tex.write_text(document, encoding="utf-8")
+            bad = self._run(1, VISUAL_LINT_SCRIPT, tex)
+            self.assertEqual([i["winning_row"] for i in bad["unexplained_superior_rows"]], ["Beta"])
+            tex.write_text(document + " Beta reaches 94.0.", encoding="utf-8")
+            self._run(0, VISUAL_LINT_SCRIPT, tex)
+            tex.write_text("Accuracy reached 95.8.", encoding="utf-8")
+            args = [VISUAL_LINT_SCRIPT, tex, "--response-tex", response, "--marked-tex", tex]
+            for letter, code in (
+                (r"\RevisedExcerpt{Accuracy reached 95}", "QUOTE_NOT_IN_MANUSCRIPT"),
+                (r"\RevisedExcerpt{Accuracy reached 95.}", "QUOTE_NOT_IN_MANUSCRIPT"),
+                (r"\RevisedExcerpt{Accuracy reach}", "QUOTE_NOT_IN_MANUSCRIPT"),
+                (r"\AuthorResponse{Done}\ReviewerComment{Check}", "COMMENT_RESPONSE_ORDER_MISMATCH"),
+                ("Plain text without revision macros.", "NO_RESPONSE_MACROS"),
+            ):
+                response.write_text(letter, encoding="utf-8")
+                findings = self._run(1, *args)["revision_package_audit"]["issues"]
+                self.assertIn(code, {f["code"] for f in findings})
+            response.write_text(r"\ReviewerComment{Check}\AuthorResponse{\RevisedExcerpt{Accuracy reached 95.8}}")
+            self._run(0, *args)
+
+    def test_supplement_value_and_cross_root_links(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tex, supplement = root / "main.tex", root / "supplement.tex"
+            tex.write_text(r"\documentclass{article} Mine reached 95.8 (Companion Table~S1).")
+            table = (
+                r"\documentclass{article}\begin{table}\caption{Accuracy improves.}\label{tab:s1}"
+                r"\begin{tabular}{lr} Method & Accuracy \\ Mine & 94.8 \\ Beta & 95.8 \\"
+                r"\end{tabular}\end{table}"
+            )
+            supplement.write_text(table + r" See \ref{fig:absent}.\begin{figure}\label{fig:unused}\end{figure}")
+            args = [VISUAL_LINT_SCRIPT, root, "--supplement-tex", supplement]
+            report = self._run(1, *args)
+            self.assertIn("fig:absent", report["undefined_visual_refs"])
+            self.assertEqual([i["label"] for i in report["orphan_visuals"]], ["fig:unused"])
+            self.assertEqual(report["companion_supplement_issues"][0]["code"], "SUPPLEMENT_CALLOUT_NUMBER_MISMATCH")
+            supplement.write_text(table.replace("94.8", "95.8"))
+            self._run(0, *args)
+
+    def test_svg_css_cascade_symbol_instance_and_five_stop_palette(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "plot.svg"
+            for body, point_size in (
+                ('<text style="font-size:12px;font:3px sans-serif">ABC</text>', 3.0),
+                ('<text style="font-size:3px!important;font-size:12px">ABC</text>', 3.0),
+                ('<style>text {font: 3px Arial !important}</style><text style="font-size:12px">ABC</text>', 3.0),
+                ('<text style="font:3px Arial;font-size:12px">ABC</text>', 12.0),
+                ('<text transform="scale(0.25)" style="transform:scale(1);font-size:8px">ABC</text>', 8.0),
+                ('<symbol id="s" viewBox="0 0 100 100"><text font-size="10">A</text></symbol><use href="#s" width="10" height="10"/>', 1.0),
+                ('<symbol id="s" viewBox="0 0 100 100" font-size="10"><text>A</text></symbol><use href="#s" width="80" height="80"/>', 8.0),
+            ):
+                path.write_text(f'<svg width="100pt" height="100pt" viewBox="0 0 100 100">{body}</svg>')
+                rep = self._run(int(point_size < 5), FIG_ATLAS_SCRIPT, "audit-render", path)
+                self.assertAlmostEqual(rep["min_effective_font_pt"], point_size)
+        args = [FIG_ATLAS_SCRIPT, "audit-palette", "--mode", "sequential", "--colors"]
+        report = self._run(1, *args, "#000000,#191919,#303030,#454545,#606060")
+        self.assertAlmostEqual(report["min_pairwise_delta_lstar"], 8.76, places=2)
+        self._run(0, *args, "#000000,#303030,#606060,#909090,#C0C0C0")
+
+    def test_review_reference_ledger_pair_and_previous_schema(self) -> None:
+        ref = REVIEW_TRIAGE_SCRIPT.parents[1] / "references/lrm-critic-pathologies-and-ac-triage.md"
+        examples = re.findall(r"```json\n(.*?)\n```", ref.read_text(), re.DOTALL)
+        previous, current = map(json.loads, examples)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            prev, now = root / "round1_ledger.json", root / "round2_ledger.json"
+            prev.write_text(json.dumps(previous))
+            now.write_text(json.dumps(current))
+            args = [REVIEW_TRIAGE_SCRIPT, "summarize-ledger"]
+            self._run(0, *args, prev)
+            pair = [*args, now, "--prev-ledger", prev]
+            report = self._run(0, *pair)
+            self.assertEqual(report["cross_round_transitions"][0]["state"], "CHURN_ESCALATED")
+            duplicate = {**previous, "comments": previous["comments"] * 2}
+            for malformed, code in (
+                ([], "INVALID_PREVIOUS_LEDGER"),
+                ({"comments": 1}, "INVALID_PREVIOUS_LEDGER"),
+                (duplicate, "DUPLICATE_COMMENT_ID"),
+                (current, "NONCONSECUTIVE_REVIEW_ROUNDS"),
+                ({**previous, "manuscript_title": "Other"}, "MANUSCRIPT_IDENTITY_MISMATCH"),
+            ):
+                prev.write_text(json.dumps(malformed))
+                self.assertIn(code, {i["code"] for i in self._run(1, *pair)["issues"]})
+            self.assertIn("DUPLICATE_COMMENT_ID", {i["code"] for i in arh.summarize_triage_ledger(duplicate)["issues"]})
+            prev.write_text(json.dumps(previous))
+            item = current["comments"][0]
+            item.update(bucket="DO_NOW_SUBSTANCE", objective_bug=True, planned_action="Revert the baseline sweep.")
+            item["critical_audit"]["survives_scrutiny"] = True
+            now.write_text(json.dumps(current))
+            self.assertIn("CROSS_ROUND_CHURN_DETECTED", {i["code"] for i in self._run(1, *pair)["issues"]})
+
+    def test_review_requires_explicit_evidence_and_valid_dispositions(self) -> None:
+        ledger = json.loads(json.dumps(arh._STARTER_LEDGER))
+        ledger["soul_anchor"]["round_index"] = 3
+        item = ledger["comments"][0]
+        item["summary"] = "The paper is worse than random."
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "round3_ledger.json"
+            args = [REVIEW_TRIAGE_SCRIPT, "summarize-ledger", path]
+            for bucket, fatal, code in (
+                ("DO_NOW_SUBSTANCE", False, "ROUND_3_DRIFT_RISK"),
+                ("DO_NOW_SUBSTANCE", True, "ROUND_3_DRIFT_RISK"),
+                ("PIVOT_GENRE_OR_THESIS", False, "UNGROUNDED_LATE_ROUND_PIVOT"),
+            ):
+                item.update(bucket=bucket, fatal_falsification=fatal)
+                path.write_text(json.dumps(ledger))
+                self.assertIn(code, {i["code"] for i in self._run(1, *args)["issues"]})
+            item["fatal_falsification"] = True
+            path.write_text(json.dumps(ledger))
+            self._run(0, *args)
+        ledger["soul_anchor"]["round_index"] = 1
+        item.update(bucket="DO_NOW_SUBSTANCE", fatal_falsification=False, summary="Define the baseline more clearly.")
+        item["pathology_tag"] = "COMPREHENSION_GAP"
+        self.assertFalse(arh.summarize_triage_ledger(ledger)["clean"])
+        item.update(bucket="ESCALATE_TO_AUTHOR", planned_action="Should we explain the baseline in Table 2?")
+        self.assertTrue(arh.summarize_triage_ledger(ledger)["clean"])
+        item.update(bucket="DO_NOW_SUBSTANCE", pathology_tag="NONE", disposition="CONTEST")
+        self.assertFalse(arh.summarize_triage_ledger(ledger)["clean"])
+        item.update(bucket="REJECTED_AT_AUDIT", planned_action="None")
+        item["critical_audit"]["survives_scrutiny"] = False
+        for anchor in ("第3节", "表S2", "Eq. 1", "supplement only"):
+            item["manuscript_evidence_anchor"] = anchor
+            self.assertEqual(arh.summarize_triage_ledger(ledger)["clean"], anchor != "supplement only")
+
+    def test_review_decimal_year_units_and_existing_hedges(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ms, review, bib = root / "main.md", root / "review.md", root / "refs.bib"
+            ms.write_text("实验结果表明准确率达到9.5%。", encoding="utf-8")
+            review.write_text("论文写道“实验结果表明准确率达到95%”。See Jones (2024).", encoding="utf-8")
+            bib.write_text("@article{jones2024, title={A {2024} Survey}, author={Jones, Max}, year={2020}}")
+            args = [REVIEW_TRIAGE_SCRIPT, "verify-review", review, "--tex", ms, "--bib", bib]
+            rep = self._run(1, *args)
+            self.assertEqual(len(rep["unverified_reviewer_quotes"]), 1)
+            self.assertEqual(len(rep["unverified_author_year_citations"]), 1)
+            self.assertFalse(arh.verify_external_review("论文写道“95%”。", ms.read_text())["clean"])
+            review.write_text("论文写道“实验结果表明准确率达到9.5%”。See Jones (2020).", encoding="utf-8")
+            self._run(0, *args)
+            before, after = root / "before.md", root / "after.md"
+            text = "A might potentially work\n\nA claim\n\nLatency was 15ms."
+            before.write_text(text)
+            args = [REVIEW_TRIAGE_SCRIPT, "diff-audit", before, after, "--lock-invariants"]
+            after.write_text(text)
+            self._run(0, *args)
+            after.write_text(text.replace("15ms", "25ms"))
+            self.assertEqual(self._run(1, *args)["token_conservation"]["removed_numbers"], ["15ms"])
+            after.write_text(text.replace("potentially", "potentially appear to"))
+            self.assertIn("STACKED_HEDGE_CHAIN", {i["code"] for i in self._run(1, *args)["findings"]})
+
+
 class TestAuditRegressionSuiteV28(unittest.TestCase):
     def test_install_sh_preserves_unmanaged_skills_symlinks_0600_and_gemini_pin(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2106,7 +3070,7 @@ class TestAuditRegressionSuiteV28(unittest.TestCase):
             ms_dir.mkdir()
             (ms_dir / "main.tex").write_text(r"\documentclass{article}\begin{document}Hi\end{document}", encoding="utf-8")
             (ms_dir / "supplementary.tex").write_text(r"\documentclass{article}\begin{document}S\end{document}", encoding="utf-8")
-            (ms_dir / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Pages /Count 1 >> endobj\n2 0 obj << /Type /Page >> endobj\n")
+            (ms_dir / "main.pdf").write_bytes(_one_page_pdf())
 
             with self.assertRaises(ValueError):
                 lmv.stage_blind_pdf_pack(ms_dir, foreign, [ms_dir / "main.tex"])
@@ -2136,11 +3100,7 @@ class TestAuditRegressionSuiteV28(unittest.TestCase):
             self.assertEqual(bad_pdf_rep["issues"][0]["code"], "INVALID_OR_CORRUPT_PDF")
 
             nested_pdf = tdir / "nested.pdf"
-            nested_pdf.write_bytes(
-                b"%PDF-1.5\n0 0 obj << /Type /Catalog /Pages 1 0 R >> endobj\n"
-                b"1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n"
-                b"2 0 obj << /Resources << /Font << /F1 3 0 R >> >> /Parent 1 0 R /Type /Page >> endobj\n"
-            )
+            nested_pdf.write_bytes(_one_page_pdf())
             nested_rep = lmv.audit_compiled_pdf_and_log(nested_pdf)
             self.assertTrue(nested_rep["clean"], msg=json.dumps(nested_rep, indent=2))
 
@@ -2239,7 +3199,7 @@ class TestAuditRegressionSuiteV28(unittest.TestCase):
         base_reg = {
             "paper_genre": "prescriptive_method",
             "provenance": {"git_sha": "abc1"},
-            "protocols": {"P1": {"cohort_id": "c1"}},
+            "protocols": cmm._STARTER_TEMPLATE["protocols"],
             "metrics": [{
                 "id": "m1",
                 "protocol_id": "P1",
@@ -2453,6 +3413,7 @@ class TestAuditRegressionSuiteV28(unittest.TestCase):
             "manuscript_title": "Watch-Time Benchmark Audit",
             "soul_anchor": {
                 "core_thesis_kabt": "Curated watch-time slates suffer collider inversion below uniform random expectation.",
+                "disclosed_limitations": [],
                 "paper_archetype": "diagnostic_refutation",
                 "appendix_vs_abstract_verified": False,
                 "round_index": 2,
@@ -2591,11 +3552,7 @@ class TestAuditRegressionSuiteV29(unittest.TestCase):
             tdir = Path(tmp)
             ms_dir = tdir / "ms"
             ms_dir.mkdir()
-            valid_pdf = (
-                b"%PDF-1.5\n0 0 obj << /Type /Catalog /Pages 1 0 R >> endobj\n"
-                b"1 0 obj << /Type /Pages /Count 1 /Kids [2 0 R] >> endobj\n"
-                b"2 0 obj << /Type /Page /Parent 1 0 R >> endobj\n"
-            )
+            valid_pdf = _one_page_pdf()
             (ms_dir / "main.tex").write_text(r"\documentclass{article}\begin{document}Anon\end{document}", encoding="utf-8")
             (ms_dir / "main.pdf").write_bytes(valid_pdf)
             pack_dir = tdir / "blind_pack"
@@ -3142,6 +4099,303 @@ class TestAuditRegressionSuiteV29(unittest.TestCase):
         self.assertIn("ILLEGAL_BOOMERANG_ON_SELF_FALSIFICATION", {i["code"] for i in brep["issues"]})
 
 
+class TestPreregistrationAndStatistics(unittest.TestCase):
+    """Cover the actual Stage-0 to Stage-3 CLI contract, including strict exits."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.ideas = self.root / "ideas_spec.json"
+        self.registry = self.root / "metrics_registry.json"
+        self.report = self.root / "report.json"
+
+    def _check(self, *args, exit_code=0):
+        rc = cmm.main([*map(str, args), "--strict", "--report", str(self.report)])
+        self.assertEqual(rc, exit_code)
+        return json.loads(self.report.read_text(encoding="utf-8"))
+
+    def test_prereg_cli_matching_missing_metric_trigger_and_author_signoff(self) -> None:
+        self.assertEqual(lri.main(["--init-template", str(self.ideas)]), 0)
+        self.assertEqual(cmm.main(["init-template", str(self.registry), "--domain", "kv"]), 0)
+        cmd = ["check-prereg", self.ideas, self.registry]
+        aligned = self._check(*cmd)
+        self.assertEqual(aligned["kill_verification_mode"], "structured_predicate_verified")
+        self.assertEqual(aligned["kill_status"], "NOT_TRIGGERED")
+        reg = json.loads(self.registry.read_text(encoding="utf-8"))
+        self._check("compile", self.registry)
+        reg["claims"] = []
+        reg["metrics"][0].update(unit_deltas=[3.5] * 5, ci95_lo=3, ci95_hi=4)
+        self.registry.write_text(json.dumps(reg), encoding="utf-8")
+        triggered = self._check(*cmd, exit_code=1)
+        self.assertEqual(triggered["kill_status"], "TRIGGERED")
+        self.assertEqual(triggered["reconciliation_status"], "KILL_TRIGGERED_UNPIVOTED")
+        self.assertTrue(triggered["registry_clean"])
+        reg.update(paper_genre="diagnostic_refutation", pivot_rationale="The oracle failed to reach 5 pp.")
+        self.registry.write_text(json.dumps(reg), encoding="utf-8")
+        self.assertTrue(self._check(*cmd, exit_code=1)["requires_author_signoff"])
+        self.assertTrue(self._check(*cmd, "--ack-author-signoff")["clean"])
+        reg["metrics"][0]["id"] = "ruler_32k_2hop_recall_gain_pp"
+        reg["preregistered_metric_ids"] = [reg["metrics"][0]["id"]]
+        self.registry.write_text(json.dumps(reg), encoding="utf-8")
+        missing = self._check(*cmd, "--ack-author-signoff", exit_code=1)
+        self.assertFalse(missing["clean"])
+        self.assertEqual(missing["kill_status"], "UNVERIFIABLE")
+        self.assertEqual(missing["reconciliation_status"], "UNVERIFIABLE_KILL_CRITERIA")
+        self.assertIn("PREREG_KILL_METRIC_MISSING", {f["code"] for f in missing["drift_findings"]})
+        reg.update(paper_genre="prescriptive_method")
+        self.registry.write_text(json.dumps(reg), encoding="utf-8")
+        self.assertEqual(self._check(*cmd, exit_code=1)["reconciliation_status"], "UNVERIFIABLE_KILL_CRITERIA")
+
+    def test_invalid_or_narrative_kill_and_generic_baselines(self) -> None:
+        ideas = json.loads(json.dumps(lri._STARTER_TEMPLATE))
+        reg = json.loads(json.dumps(cmm._KV_TEMPLATE))
+        reg["evaluated_baselines"] = ["SnapKV", "FP16 KV cache model network layer attention score tokens"]
+        result = cmm.reconcile_preregistration(ideas, reg)
+        self.assertIn("DROPPED_COMPUTE_MATCHED_BASELINE", {f["code"] for f in result["drift_findings"]})
+        crucial = ideas["candidates"][0]["crucial_experiment"]
+        rule = crucial.pop("kill_criteria")
+        for changes in (None, {"operator": "!"}, {"threshold": True}, {"threshold": float("nan")}):
+            if changes:
+                crucial["kill_criteria"] = {**rule, **changes}
+            result = cmm.reconcile_preregistration(ideas, cmm._KV_TEMPLATE)
+            self.assertEqual(result["kill_status"], "UNVERIFIABLE")
+            self.assertFalse(result["clean"])
+
+    def test_protocol_aliases_missing_fields_dynamic_floor_and_duplicate_ids(self) -> None:
+        reg = json.loads(json.dumps(cmm._STARTER_TEMPLATE))
+        proto = reg["protocols"]["P1"]
+        for key in ("mask", "feature_rank", "split", "aggregation", "seeds_n", "uncertainty", "source_artifact"):
+            with self.subTest(key=key):
+                incomplete = {**reg, "protocols": {"P1": {**proto, key: " "}}}
+                self.assertFalse(cmm.compile_registry(incomplete)["clean"])
+        self.registry.write_text(json.dumps({**reg, "protocols": {"P1": {"cohort_id": "x"}}}), encoding="utf-8")
+        incomplete = self._check("compile", self.registry, exit_code=1)
+        self.assertIn("INCOMPLETE_PROTOCOL_SPEC", {w["code"] for w in incomplete["warnings"]})
+        proto["split_or_holdout"] = proto.pop("split")
+        proto["seed_count_or_ci"] = f"{proto.pop('seeds_n')} seeds, {proto.pop('uncertainty')}"
+        self.assertTrue(cmm.compile_registry(reg)["clean"])
+        for key in ("metrics", "claims"):
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                cmm.compile_registry({**reg, key: reg[key] + [reg[key][0]]})
+        metric = reg["metrics"][0]
+        for key in ("uniform_random_floor", "zero_param_prior_floor", "holm_p_vs_floor"):
+            del metric[key]
+        metric.update(t0_gap=0, tend_gap=0.018, heldout_holm_p=0.01)
+        self.assertFalse(cmm.compile_registry(reg)["clean"])
+        metric["heldout_endpoint_ci95"] = [0.014, 0.022]
+        self.assertTrue(cmm.compile_registry(reg)["clean"])
+
+    def test_loco_and_diff_cover_weights_both_means_and_intervals(self) -> None:
+        loco = cmm.decompose_unit_effects([4.0])
+        self.assertEqual(loco.loco_status, "insufficient_units")
+        self.assertIsNone(loco.loco_min_macro)
+        self.assertIsNone(loco.loco_max_pooled)
+        self.assertIsNone(loco.loco_sign_flip)
+        reg = json.loads(json.dumps(cmm._STARTER_TEMPLATE))
+        self.assertTrue(cmm.diff_registries(reg, reg)["identical_stale_snapshot_warning"])
+        for key, value, expected in (
+            ("unit_weights", [1000] + [1] * 7, {"unit_weights", "pooled_mean"}),
+            ("unit_deltas", [0.022] * 8, {"macro_mean", "pooled_mean"}),
+            ("ci95_hi", 0.025, {"ci95_hi"}),
+            ("heldout_endpoint_ci95", [0.012, 0.025], {"heldout_endpoint_ci95"}),
+        ):
+            with self.subTest(key=key):
+                changed = {**reg, "metrics": [{**reg["metrics"][0], key: value}]}
+                diff = cmm.diff_registries(reg, changed)
+                self.assertFalse(diff["identical_stale_snapshot_warning"])
+                self.assertTrue(expected.issubset(diff["changed_metrics"][0]["changed_fields"]))
+
+    def test_chi_square_exact_tail_latex_spacing_and_zero_coverage(self) -> None:
+        # Independent oracle: chi-square with even df is a finite Poisson sum.
+        import decimal
+        x = decimal.Decimal("8211.2161") / 2
+        term = (-x).exp()
+        oracle = term
+        for i in range(1, 4001):
+            term *= x / i
+            oracle += term
+        self.assertAlmostEqual(cmm.recompute_two_sided_p("chi2", 8211.2161, 8002), float(oracle), places=12)
+        prose = self.root / "main.tex"
+        prose.write_text("chi2(8002)=8211.2161, p < .05", encoding="utf-8")
+        self.assertTrue(self._check("statcheck", prose, exit_code=1)["records"][0]["decision_error_0_05"])
+        for p, rc in (("1.92e-6", 0), ("1.93e-6", 1)):
+            prose.write_text(f"chi2(8002)=8600.000, p={p}", encoding="utf-8")
+            self._check("statcheck", prose, exit_code=rc)
+        for spacing in (r"\,", r"\;", r"\:", r"\!", "\\ ", r"\quad", r"\qquad", "~"):
+            prose.write_text(f"$t(18)=0.3,{spacing} p<.001$", encoding="utf-8")
+            rep = self._check("statcheck", prose, "--allow-empty", exit_code=1)
+            self.assertEqual(rep["checked_count"], 1)
+        prose.write_text("No inferential tests.", encoding="utf-8")
+        self.assertTrue(self._check("statcheck", prose, exit_code=1)["zero_tuples_detected"])
+        self._check("statcheck", prose, "--allow-empty")
+        prose.write_text("The continuous score M = 1.23, N = 3.", encoding="utf-8")
+        self._check("statcheck", prose, "--check-grim", "--allow-empty")
+        prose.write_text("The Likert score M = 1.23, N = 3.", encoding="utf-8")
+        self._check("statcheck", prose, "--check-grim", "--allow-empty", exit_code=1)
+
+
+class TestIdeaEligibilityAndResearchStatus(unittest.TestCase):
+    """Check eligibility before ranking and coverage before accepting results."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "study"
+        self.root.mkdir()
+        self.payload = json.loads(json.dumps(lri._STARTER_TEMPLATE))
+
+    def test_triz_and_kill_condition_alternatives(self) -> None:
+        cand = self.payload["candidates"][0]
+        cand["archetype"] += " "
+        target = cand.pop("false_compromise_targeted")
+        rep = lri.audit_portfolio(self.payload)
+        self.assertIn("MISSING_FALSE_COMPROMISE_SPEC", {i["code"] for i in rep["issues"]})
+        cand["false_compromise_targeted"] = "No false compromise detected"
+        self.assertFalse(lri.audit_portfolio(self.payload)["clean"])
+        cand["archetype"] = "benchmark_audit"
+        self.assertFalse(lri.audit_portfolio(self.payload)["clean"])
+        cand["archetype"] = "scaling_law_or_boundary"
+        self.assertTrue(lri.audit_portfolio(self.payload)["clean"])
+        cand.update(archetype="algorithmic_mechanism", false_compromise_targeted=target)
+        exp = cand["crucial_experiment"]
+        exp.pop("kill_condition")
+        self.assertTrue(lri.audit_portfolio(self.payload)["clean"])
+        exp.pop("kill_criteria")
+        for text in ("Falsify if results for n = 10 disappoint us.", "End after 4 h with 20% KV budget."):
+            exp["kill_condition"] = text
+            self.assertFalse(lri.audit_portfolio(self.payload)["clean"])
+        exp["kill_condition"] = "Kill if the recall gain falls below 5 pp."
+        self.assertTrue(lri.audit_portfolio(self.payload)["clean"])
+
+    def test_unqualified_candidates_cannot_dominate_or_publish(self) -> None:
+        cand = self.payload["candidates"][0]
+        cand["scores"].update(knowledge_gain=10, feasibility=10, attack_clarity=None)
+        rep = lri.audit_portfolio(self.payload)
+        self.assertEqual(rep["counts"]["pareto_optimal"], 1)
+        self.assertEqual([r["id"] for r in rep["ranked_candidates"]], ["idea_2_diagnostic"])
+        self.assertEqual(rep["ranked_candidates"][0]["pareto_tier"], 1)
+        source, md = self.root / "ideas_spec.json", self.root / "board.md"
+        source.write_text(json.dumps(self.payload), encoding="utf-8")
+        cmd = [str(source), "--strict", "--markdown-out", str(md)]
+        self.assertEqual(lri.main(cmd), 1)
+        self.assertFalse(md.exists())
+        source.write_text(json.dumps(lri._STARTER_TEMPLATE), encoding="utf-8")
+        self.assertEqual(lri.main(cmd), 0)
+        self.assertTrue(md.exists())
+
+    def test_workspace_multiple_corpora_and_invalid_extraction_statuses(self) -> None:
+        rows = []
+        for directory in ("alpha", "beta"):
+            folder = self.root / directory / "corpus"
+            folder.mkdir(parents=True)
+            cid = f"local:{directory}"
+            (folder / "corpus_manifest.json").write_text(
+                json.dumps({"papers": [{"canonical_id": cid}]}), encoding="utf-8"
+            )
+            ext = folder.parent / "extractions.json"
+            ext.write_text(json.dumps([{"canonical_id": cid, "included": False}]), encoding="utf-8")
+            rows.append(ext)
+        report = self.root.parent / "report.json"
+        cmd = [str(self.root), "--strict", "-o", str(report)]
+        self.assertEqual(rs.main(cmd), 0)
+        for status, included, rc in (
+            ("ok", True, 0), ("completed", False, 0), ("failed", True, 1),
+            ("timeout", False, 1), ("not_run", None, 1), ("ok", "false", 1),
+            ("done", True, 1), (None, True, 1),
+        ):
+            with self.subTest(status=status, included=included):
+                row = {"canonical_id": "local:beta", "included": included, "status": status}
+                rows[1].write_text(json.dumps({"rows": [row]}), encoding="utf-8")
+                self.assertEqual(rs.main(cmd), rc)
+                result = json.loads(report.read_text(encoding="utf-8"))
+                s1 = result["stages"]["stage_1_literature"]
+                self.assertEqual(s1["corpus_manifest_papers"], 2)
+                self.assertEqual(s1["extracted_records"], 2 - rc)
+                self.assertEqual(s1["not_run_records"], rc)
+                if rc:
+                    cmd_args = result["recommended_next_actions"][0]["args"]
+                    self.assertIn("beta/corpus/corpus_manifest.json", cmd_args)
+                    self.assertIn("beta/extractions.json", cmd_args)
+                    cem.build_parser().parse_args(cmd_args)
+        rows[1].write_text("{", encoding="utf-8")
+        self.assertEqual(rs.main(cmd), 1)
+        with rows[1].open("wb") as stream:
+            stream.truncate(8 * 1024 * 1024 + 1)
+        self.assertEqual(rs.main(cmd), 1)
+        rows[1].unlink()
+        self.assertEqual(rs.main(cmd), 1)
+        (self.root / "beta/corpus/corpus_manifest.json").write_text("{", encoding="utf-8")
+        self.assertEqual(rs.main(cmd), 1)
+        bad = json.loads(report.read_text(encoding="utf-8"))
+        self.assertIn("UNVERIFIABLE_JSON_ARTIFACT", {a["code"] for a in bad["gate_alerts"]})
+
+    def test_workspace_discovers_only_review_and_manuscript_artifacts(self) -> None:
+        manuscript = self.root / "manuscript"
+        manuscript.mkdir()
+        (manuscript / "metadata.json").write_text('{"title":"Example"}', encoding="utf-8")
+        (manuscript / "main.tex").write_text("Paper", encoding="utf-8")
+        pdf = _one_page_pdf()
+        (manuscript / "main.pdf").write_bytes(pdf)
+        (manuscript / "BLIND_REFEREE_PROMPT.md").write_text("Review", encoding="utf-8")
+        corpus = self.root / "source"
+        corpus.mkdir()
+        (corpus / "paper.pdf").write_bytes(b"%PDF-1.4")
+        (corpus / "metadata.json").write_text(
+            '{"canonical_id":"local:one","provenance_tier":"LOCAL"}', encoding="utf-8"
+        )
+        ledger = self.root / "round1_ledger.json"
+        for body in ({"comments": []}, {"comments": [{"id": "R1"}]}, {"soul_anchor": {"round_index": 1}}):
+            ledger.write_text(json.dumps(body), encoding="utf-8")
+            result = rs.inspect_workspace_status(self.root)
+            self.assertEqual(result["detected_stage"], "STAGE_3_WRITING_AND_VISUALS")
+            stage3 = result["stages"]["stage_3_writing"]
+            self.assertEqual(stage3["tex_file_count"], 1)
+            self.assertEqual(stage3["pdf_file_count"], 1)
+            self.assertFalse(stage3["blind_pdf_pack_ready"])
+        ledger.write_text('{"comments":[{"id":"R1"}],"soul_anchor":{"round_index":1}}', encoding="utf-8")
+        pack = self.root.parent / "study_blind_pdf_pack"
+        lmv.stage_blind_pdf_pack(manuscript, pack, [manuscript / "main.tex"])
+        result = rs.inspect_workspace_status(self.root)
+        self.assertEqual(result["detected_stage"], "STAGE_3_REVIEW_TRIAGE")
+        self.assertTrue(result["stages"]["stage_3_writing"]["blind_pdf_pack_ready"])
+        (pack / "main.pdf").write_bytes(b"%PDF-1.4 modified")
+        self.assertFalse(rs.inspect_workspace_status(self.root)["stages"]["stage_3_writing"]["blind_pdf_pack_ready"])
+        (pack / "main.pdf").write_bytes(pdf)
+        (pack / "notes.md").touch()
+        self.assertFalse(rs.inspect_workspace_status(self.root)["stages"]["stage_3_writing"]["blind_pdf_pack_ready"])
+
+    def test_workspace_cli_recommendations_round_trip_and_nested_src(self) -> None:
+        import shlex
+        folder = self.root / "doctor's `notes` | latest"
+        folder.mkdir()
+        (folder / "ideas_spec.json").write_text(json.dumps(self.payload), encoding="utf-8")
+        result = rs.inspect_workspace_status(self.root)
+        cmd = result["recommended_next_commands"][0]
+        action = result["recommended_next_actions"][0]
+        self.assertEqual(shlex.split(cmd), [action["script"], *action["args"]])
+        self.assertIn(cmd, rs.render_status_markdown(result))
+        lri.build_parser().parse_args(action["args"])
+        (folder / "murder_board.md").touch()
+        lineage = rs.inspect_workspace_status(self.root)["recommended_next_actions"][0]
+        self.assertEqual(lineage["script"], "scholarly_graph.py")
+        sg.build_parser().parse_args(lineage["args"])
+        (folder / "dpo_lineage.json").write_text("{}", encoding="utf-8")
+        (folder / "dpo_citation_map.html").touch()
+        result = rs.inspect_workspace_status(self.root)
+        self.assertTrue(result["stages"]["stage_1_literature"]["citation_map_present"])
+        scaffold = result["recommended_next_actions"][0]
+        self.assertEqual(scaffold["script"], "scaffold_research_project.py")
+        self.assertEqual(scaffold["args"], [".", "--name", "research_study"])
+        srp.build_parser().parse_args(scaffold["args"])
+        (self.root / "my-experiment/src").mkdir(parents=True)
+        result = rs.inspect_workspace_status(self.root)
+        self.assertEqual(result["detected_stage"], "STAGE_2_SCIENTIFIC_COMPUTING")
+        action = result["recommended_next_actions"][0]
+        self.assertIn("my-experiment/src", action["args"])
+        asp.build_parser().parse_args(action["args"])
+
+
 class TestEgmInspiredArchitectureV30(unittest.TestCase):
     def test_v30_triz_false_compromise_theoretical_invariants_and_liabilities(self) -> None:
         tpl = json.loads(json.dumps(lri._STARTER_TEMPLATE))
@@ -3177,14 +4431,14 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
         reg = {
             "paper_genre": "prescriptive_method",
             "preregistered_candidate_id": "idea_1_mechanism",
-            "preregistered_metric_ids": ["ruler_32k_2hop_recall_gain_pp"],
+            "preregistered_metric_ids": ["ruler_2hop_recall_gain_pp"],
             "evaluated_baselines": ["SnapKV", "H2O", "INT4 KV quantization"],
             "provenance": {"git_sha": "a1b2c3d", "source_script": "scripts/eval_ruler32k.py"},
             "protocols": {
                 "P1": {
                     "dataset": "RULER-32k",
-                    "cohort_id": "llama3_8b_ruler500",
-                    "mask": "500 stratified 2-hop needle probes at 16% KV budget",
+                    "cohort_id": "llama3_8b_ruler200",
+                    "mask": "200 stratified 2-hop needle probes at 20% KV budget",
                     "feature_rank": 32,
                     "split": "official held-out evaluation seeds",
                     "aggregation": "macro mean across 5 evaluation seeds (percentage points)",
@@ -3195,7 +4449,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
             },
             "metrics": [
                 {
-                    "id": "ruler_32k_2hop_recall_gain_pp",
+                    "id": "ruler_2hop_recall_gain_pp",
                     "protocol_id": "P1",
                     "digits": 2,
                     "primary_benchmark": True,
@@ -3212,7 +4466,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
                 {
                     "id": "C_ruler",
                     "statement": "Rank-32 key sketching improves RULER-32k 2-hop recall by >5 pp over INT4 KV.",
-                    "metric_id": "ruler_32k_2hop_recall_gain_pp",
+                    "metric_id": "ruler_2hop_recall_gain_pp",
                     "predicate": "ci95_lo_gt_threshold",
                     "threshold": 5.0,
                 }
@@ -3221,6 +4475,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
 
         aligned = cmm.reconcile_preregistration(ideas, reg)
         self.assertTrue(aligned["clean"], msg=json.dumps(aligned, indent=2))
+        self.assertEqual(aligned["kill_verification_mode"], "structured_predicate_verified")
         self.assertEqual(aligned["reconciliation_status"], "ALIGNED")
 
         # Dropped compute-matched baseline (even if 1 of 3 remains!) + undeclared post-hoc primary metric
@@ -3264,7 +4519,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
             ms = Path(tmp) / "ms"
             ms.mkdir()
             (ms / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
-            (ms / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
+            (ms / "main.pdf").write_bytes(_one_page_pdf())
             pack = Path(tmp) / "pack"
             rep = lmv.stage_blind_pdf_pack(ms, pack, [ms / "main.tex"])
             self.assertTrue(rep["clean"], msg=json.dumps(rep, indent=2))
@@ -3461,7 +4716,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
 
         codex_mp = json.loads((REPO_ROOT / ".codex-plugin/marketplace.json").read_text(encoding="utf-8"))
         self.assertEqual(codex_mp["displayName"], "Crucis — Scientific Research Skills")
-        self.assertEqual(codex_mp["version"], "1.0.0")
+        self.assertEqual(codex_mp["version"], "1.0.1")
         self.assertEqual(len(codex_mp["skills"]), 7)
         self.assertEqual(len(codex_mp["agents"]), 3)
 
@@ -3476,7 +4731,7 @@ class TestEgmInspiredArchitectureV30(unittest.TestCase):
 
             scen = yaml.safe_load((sdir / "test_scenarios.yaml").read_text(encoding="utf-8"))
             self.assertEqual(scen["skill"], sdir.name)
-            self.assertEqual(scen["version"], "1.0.0")
+            self.assertEqual(scen["version"], "1.0.1")
             self.assertGreaterEqual(len(scen["scenarios"]), 2)
             for item in scen["scenarios"]:
                 req_pats = item["required_patterns"]
@@ -3528,7 +4783,7 @@ class TestCrucisV10AuditHardening(unittest.TestCase):
             ms = root / "ms"
             ms.mkdir()
             (ms / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
-            (ms / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
+            (ms / "main.pdf").write_bytes(_one_page_pdf())
 
             # 1. Poisoned srs_staged_pdfs manifest pointing outside pack MUST raise before deleting anything
             pack = root / "pack"
@@ -3578,7 +4833,7 @@ class TestCrucisV10AuditHardening(unittest.TestCase):
             sub_ms = repo_dir / "paper"
             sub_ms.mkdir()
             (sub_ms / "main.tex").write_text("\\documentclass{article}\\begin{document}Hi\\end{document}\n", encoding="utf-8")
-            (sub_ms / "main.pdf").write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Page >> endobj\n%%EOF\n")
+            (sub_ms / "main.pdf").write_bytes(_one_page_pdf())
             in_repo_pack = lmv.stage_blind_pdf_pack(sub_ms, repo_dir / "blind_pack", [sub_ms / "main.tex"])
             self.assertFalse(in_repo_pack["outside_repo_context_verified"])
             self.assertFalse(in_repo_pack["clean"])
@@ -3719,8 +4974,8 @@ class TestCrucisV10AuditHardening(unittest.TestCase):
                 "id": "C_same",
                 "summary": "Add tuned baseline grid.",
                 "critical_audit": {
-                    "manuscript_fact_check": "Checked Table 2.",
-                    "premise_validity_challenge": "Valid.",
+                    "manuscript_fact_check": "Checked the parameter grid in Table 2.",
+                    "premise_validity_challenge": "Table 2 uses unequal tuning budgets.",
                     "first_order_impact": "2 pp shift.",
                     "survives_scrutiny": True,
                 },
@@ -3736,9 +4991,9 @@ class TestCrucisV10AuditHardening(unittest.TestCase):
                 "id": "C_same",
                 "summary": "Revert and undo the tuned grid added in Table 2.",
                 "critical_audit": {
-                    "manuscript_fact_check": "Checked Table 2.",
-                    "premise_validity_challenge": "Flip-flop.",
-                    "first_order_impact": "Churn.",
+                    "manuscript_fact_check": "Checked the parameter grid in Table 2.",
+                    "premise_validity_challenge": "This request reverses the prior decision.",
+                    "first_order_impact": "The comparison would become unfair.",
                     "survives_scrutiny": True,
                 },
                 "pathology_tag": "NONE",

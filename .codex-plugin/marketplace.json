@@ -1,7 +1,7 @@
 {
   "name": "crucis",
   "displayName": "Crucis — Scientific Research Skills",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "license": "MIT",
   "repository": "https://github.com/lrgthu/crucis",
   "description": "Crucis: End-to-end Stage 0–3 Strong-Inference scientific research skills, 2 read-only isolated subagents + 1 Artifact-First synthesizer, and Area-Chair AI-review triage.",
@@ -9,37 +9,37 @@
     {
       "name": "scientific-ideation",
       "path": "./plugins/scientific-ideation/skills/scientific-ideation",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "scholarly-graph-audit",
       "path": "./plugins/research-literature/skills/scholarly-graph-audit",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "literature-evidence-workflow",
       "path": "./plugins/research-literature/skills/literature-evidence-workflow",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "scientific-computing",
       "path": "./plugins/scientific-computing/skills/scientific-computing",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "scientific-writing",
       "path": "./plugins/scientific-writing/skills/scientific-writing",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "scientific-figures",
       "path": "./plugins/scientific-writing/skills/scientific-figures",
-      "version": "1.0.0"
+      "version": "1.0.1"
     },
     {
       "name": "llm-review-triage",
       "path": "./plugins/llm-review-triage/skills/llm-review-triage",
-      "version": "1.0.0"
+      "version": "1.0.1"
     }
   ],
   "agents": [

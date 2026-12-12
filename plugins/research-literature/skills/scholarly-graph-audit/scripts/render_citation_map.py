@@ -2,7 +2,7 @@
 """Compiles a lineage graph JSON into a CSP-compliant interactive HTML citation map.
 
 Follows Antigravity Generative UI conventions:
-- Zero external JS CDNs (only allowlisted gstatic Tailwind CSS)
+- Host-allowlisted gstatic Tailwind script with an inline offline style fallback
 - Semantic CSS theme tokens (`--background`, `--card`, `--border`, `--foreground`, `--muted-foreground`, `--primary`)
 - Live `themechange` Canvas redraw listener
 - Supports both `standalone` (side-pane full explorer) and `inline` (<=430px chat embed) modes
@@ -195,14 +195,14 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
       const padX = 64, padY = 42;
 
       // 1. Chronological Timeline Layout (X = Year, Y = Role band + deterministic spread)
-      const years = nodes.map(n => n.year).filter(y => y && y >= 1800);
+      const years = nodes.map(n => n.year).filter(y => y && y >= 1500 && y <= 2100);
       const minY = years.length ? Math.min(...years) : 2018;
       const maxY = years.length ? Math.max(...years) : 2026;
       const spanY = Math.max(1, maxY - minY);
 
       const byYear = new Map();
       nodes.forEach(n => {
-        const y = (n.year && n.year >= 1800) ? n.year : Math.round((minY + maxY) / 2);
+        const y = (n.year && n.year >= 1500 && n.year <= 2100) ? n.year : Math.round((minY + maxY) / 2);
         if (!byYear.has(y)) byYear.set(y, []);
         byYear.get(y).push(n);
       });
@@ -313,11 +313,11 @@ HTML_TEMPLATE = r"""<!DOCTYPE html>
 
       // Draw subtle year ticks in timeline mode
       if (layoutMode === 'timeline') {
-        const years = nodes.map(n => n.year).filter(y => y && y >= 1800);
+        const years = nodes.map(n => n.year).filter(y => y && y >= 1500 && y <= 2100);
         if (years.length) {
           const minY = Math.min(...years), maxY = Math.max(...years);
           const spanY = Math.max(1, maxY - minY);
-          const step = spanY > 14 ? 3 : (spanY > 7 ? 2 : 1);
+          const step = spanY > 14 ? Math.ceil(spanY / 12) : (spanY > 7 ? 2 : 1);
           ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
           ctx.fillStyle = theme.muted;
           ctx.textAlign = 'center';
@@ -661,13 +661,37 @@ def _fail_map_input(msg: str) -> NoReturn:
     raise ValueError(msg)
 
 
-def _resolve_node_id(node: Mapping[str, Any], fallback_idx: int) -> str:
-    """Resolves a non-empty canonical node identifier (`canonical_id` -> `paper_id` -> `id`)."""
+def _node_id(node: Mapping[str, Any]) -> str:
+    """Reads explicit canonical IDs first, then legacy paper_id and id fields."""
     for key in ("canonical_id", "paper_id", "id"):
         val = node.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
-    return f"node_{fallback_idx}"
+    return ""
+
+
+def _unique_node_ids(nodes: Sequence[Any]) -> list[str]:
+    """Reserves explicit identifiers before allocating collision-free synthetic IDs."""
+    if any(not isinstance(n, Mapping) for n in nodes):
+        _fail_map_input("Every graph node must be a JSON object.")
+    ids = [_node_id(n) for n in nodes]
+    used = set(ids) - {""}
+    if len(used) != sum(bool(x) for x in ids):
+        _fail_map_input("Duplicate explicit graph node ID.")
+    for idx, node_id in enumerate(ids):
+        if not node_id:
+            fallback = f"node_{idx}"
+            while fallback in used:
+                fallback += "_"
+            ids[idx] = fallback
+            used.add(fallback)
+    return ids
+
+
+def _timeline_year(raw: Any) -> int | None:
+    """Bounds timeline ticks to the supported year range."""
+    year = _safe_opt_int(raw, default=None)
+    return min(2100, max(1500, year)) if year is not None else None
 
 
 def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
@@ -685,13 +709,15 @@ def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
         _fail_map_input("'edges' in lineage JSON must be a list of edge objects.")
     seeds_seq = raw_seeds if isinstance(raw_seeds, Sequence) and not isinstance(raw_seeds, (str, bytes)) else []
     edges_seq = raw_edges if isinstance(raw_edges, Sequence) and not isinstance(raw_edges, (str, bytes)) else []
+    node_ids = _unique_node_ids(raw_nodes)
+    valid_ids = set(node_ids)
     compact_nodes = [
         {
-            "canonical_id": _resolve_node_id(n, idx),
+            "canonical_id": node_ids[idx],
             "role": str(n.get("role") or "semantic_sibling"),
             "title": str(n.get("title") or ""),
             "authors": _normalize_authors_list(n.get("authors")),
-            "year": _safe_opt_int(n.get("year"), default=None),
+            "year": _timeline_year(n.get("year")),
             "venue": str(n.get("venue") or "") or None,
             "is_published_venue": n.get("is_published_venue") is True,
             "doi": str(n.get("doi") or "") or None,
@@ -705,23 +731,26 @@ def _compact_graph_payload(graph_data: Any) -> tuple[dict[str, Any], int]:
             "url": _sanitize_http_url(n.get("url")),
         }
         for idx, n in enumerate(raw_nodes)
-        if isinstance(n, Mapping)
     ]
     clean_edges = [
         {
-            "source": str(e["source"]),
-            "target": str(e["target"]),
+            "source": e["source"].strip(),
+            "target": e["target"].strip(),
             "type": str(e.get("type") or e.get("kind") or "cites"),
             "influential": e.get("influential") is True,
         }
         for e in edges_seq
-        if isinstance(e, Mapping) and isinstance(e.get("source"), str) and isinstance(e.get("target"), str)
+        if isinstance(e, Mapping) and all(
+            isinstance(e.get(k), str) and e[k].strip() in valid_ids for k in ("source", "target")
+        )
     ]
+    if len(clean_edges) != len(edges_seq):
+        sys.stderr.write(f"Skipped {len(edges_seq) - len(clean_edges)} invalid or dangling graph edge(s).\n")
     payload = {
         "seeds": [
-            {"canonical_id": _resolve_node_id(s, s_idx)}
-            for s_idx, s in enumerate(seeds_seq)
-            if isinstance(s, Mapping)
+            {"canonical_id": _node_id(s)}
+            for s in seeds_seq
+            if isinstance(s, Mapping) and _node_id(s) in valid_ids
         ],
         "nodes": compact_nodes,
         "edges": clean_edges,
@@ -772,8 +801,8 @@ def render_html(
     )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """CLI entrypoint."""
+def build_parser() -> argparse.ArgumentParser:
+    """Builds the command-line parser for clients and example validation."""
     parser = argparse.ArgumentParser(description="Render interactive citation map HTML from lineage JSON.")
     parser.add_argument("graph_json", help="Input JSON generated by scholarly_graph.py lineage")
     parser.add_argument("--output", "-o", required=True, help="Output HTML file path")
@@ -784,7 +813,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="standalone (560px side-pane explorer) or inline (<=395px total height for <agent-embed>)",
     )
     parser.add_argument("--title", default="Citation Lineage & Discovery Map", help="Document title")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """CLI entrypoint."""
+    args = build_parser().parse_args(argv)
 
     src = pathlib.Path(args.graph_json).expanduser()
     if not src.is_file():
